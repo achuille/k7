@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
+import { setTimeout as wait } from 'node:timers/promises';
+import { rankSongs, sameEdition } from '../dist/discovery.js';
+import { autocomplete, suggestions } from '../dist/suggestions.js';
+import { ReplayCache } from '../dist/replay.js';
+import { PublicAudio } from '../dist/external.js';
+import { mixFrame, FRAME_BYTES } from '../dist/mixer.js';
+
+const song=(title,url,rank,provider='music')=>({artist:'Daft Punk',title,url,provider,rank,duration:321,official:true});
+const edit=song('One More Time (Radio Edit)','edit',0);
+const album=song('One More Time','album',7,'video');
+const official=song('Daft Punk - One More Time (Official Audio)','audio',1,'video');
+const namesake={...song('One More Time','other',1),artist:'Other Artist'};
+const clip=song('Daft Punk - One More Time (Official Video)','clip',0,'video');
+
+test('One More Time keeps the artist and excludes same-length edits and pitch changes',()=>{
+  const results=[edit,namesake,album,official,clip];
+  for (const q of ['one more time','one more time de daft punk','One More Time — Daft Punk','daft punk one more time']) {
+    assert.ok(['audio','album'].includes(rankSongs(q,results)[0]?.url),q);
+  }
+  assert.deepEqual(rankSongs('one more time',[edit,namesake]),[]);
+  assert.equal(rankSongs('daft punk one more time radio edit',results)[0]?.url,'edit');
+  assert.equal(sameEdition(album,edit),false);
+  assert.equal(sameEdition(album,official),true);
+  assert.equal(sameEdition(album,namesake),false);
+  for(const name of ['Radio Edit','12 Mix','Pitch Up','Sped Up','Slowed','Live','Cover','Lullaby Version','Club Mix','DJ Edit']){
+    assert.deepEqual(rankSongs('Daft Punk One More Time',[song('One More Time ('+name+')','x',0)]),[],name);
+  }
+});
+
+test('autocomplete is bounded even when both providers hang and responds to every key',async t=>{
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return new Promise(()=>{});});
+  const replies=[];
+  const request={guildId:'g',user:{id:'u'},respond:c=>replies.push(c)};
+  const start=performance.now();
+  await Promise.all(['pop','popl','popli','poplif','poplife'].map(q=>autocomplete(request,q,false)));
+  assert.equal(replies.length,5);
+  assert.equal(calls,2);
+  assert.equal(replies.at(-1)[0].value,'poplife');
+  assert.ok(performance.now()-start<1050);
+});
+
+test('partial provider replies can be used without waiting for a stalled search',async t=>{
+  const videoRenderer={title:{simpleText:'Single'},lengthText:{simpleText:'4:00'},videoId:'ABCDEFGHIJK',
+    ownerText:{simpleText:'Artist - Topic'}};
+  t.mock.method(globalThis,'fetch',async url=>url.includes('music.') ? new Promise(()=>{}) : Response.json({contents:[{videoRenderer}]}));
+  const result=await suggestions('guild','single artist');
+  assert.ok(result[0].value.endsWith('ABCDEFGHIJK'));
+});
+
+test('a failed or truncated recording never switches services',async t=>{
+  const provider=new PublicAudio('stub');
+  const lookup=t.mock.method(globalThis,'fetch',async()=>{throw Error('unexpected network request')});
+  for (const duration of [30,200,321]) {
+    provider.openResolved=(url,signal,describe)=>{
+      assert.equal(url,album.url);
+      describe({...album,duration});
+      return Readable.from(['abc']);
+    };
+    const source=buffer(provider.search('Daft Punk One More Time',t.signal,null,false,[album]));
+    if(duration===321) assert.equal((await source).toString(),'abc');
+    else await assert.rejects(source,/matching official recording/);
+  }
+  provider.openResolved=()=>{throw Error('unavailable')};
+  await assert.rejects(buffer(provider.search('title',t.signal,null,false,[album])), /unavailable/);
+  assert.equal(lookup.mock.callCount(),0);
+});
+
+test('replays are keyed by URL, bounded, and never cache a canceled or failed download',async t=>{
+  const cache=new ReplayCache();
+  const data=Buffer.alloc(1024*1024,23);
+  const meta={sourcePage:'page',duration:321};
+  const ctrl=new AbortController();
+  const stream=cache.capture('aborted',Readable.from((async function*(){yield data;await wait(20);yield data;})()),ctrl.signal,meta);
+  for await (const chunk of stream){ctrl.abort();break;}
+  assert.equal(cache.get('aborted',t.signal),undefined);
+  await assert.rejects(buffer(cache.capture('broken',Readable.from((async function*(){yield data;throw Error('offline');})()),t.signal,meta)));
+  assert.equal(cache.get('broken',t.signal),undefined);
+  for (const id of ['one','two','three']) {
+    await buffer(cache.capture(id,Readable.from(Array(7).fill(data)),t.signal,meta));
+  }
+  assert.equal(cache.get('one',t.signal),undefined);
+  assert.equal((await buffer(cache.get('two',t.signal))).length,7*data.length);
+  assert.equal(cache.calculatedSize,14*data.length);
+});
+
+test('optimized mixer keeps exactly the signed PCM of the scalar reference',()=>{
+  const tone=Buffer.alloc(FRAME_BYTES+1).subarray(1);
+  for (let i=0;i<tone.length;i+=2) tone.writeInt16LE((i*37)%65536-32768,i);
+  const mixed=mixFrame(tone);
+  for(let i=0;i<tone.length;i+=2) assert.equal(mixed.readInt16LE(i),Math.round(tone.readInt16LE(i)*0.8)||0);
+});
+
+test('finishing an exact artist and title can reuse an album suggestion without another lookup',async t=>{
+  const { discover, rememberSuggestion }=await import('../dist/discovery.js');
+  const song={artist:'K7 Test',title:'Satellite',rank:0,provider:'music',videoType:'MUSIC_VIDEO_TYPE_ATV',url:'first'};
+  const network=t.mock.method(globalThis,'fetch',async()=>Response.json({contents:[]}));
+  rememberSuggestion(song);
+  for(const q of ['K7 Test Satellite','Satellite — K7 Test']) assert.deepEqual(await discover(q),[song]);
+  assert.equal(network.mock.callCount(),0);
+  for(const q of ['Satellite','K7 Test Satellite edit','K7 Tsst Satellite']) assert.deepEqual(await discover(q),[]);
+  rememberSuggestion({...song,url:'second'});
+  assert.deepEqual(await discover('K7 Test Satellite'),[]);
+});
+
+import { instant } from '../dist/discovery.js';
+
+test('fast start requires a single verified original, with no clip, edit or preview', async t => {
+  const title = 'Generator';
+  const artist = 'Justice';
+  const videoId = 'H9nZgVYxh9M';
+  const config = { musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' };
+  const row = {
+    playlistItemData: { videoId },
+    flexColumns: [[title], ['Titre', ' • ', artist]].map(parts => ({
+      musicResponsiveListItemFlexColumnRenderer: {text:{runs:parts.map(text => ({text}))}}
+    })),
+    overlay: {musicItemThumbnailOverlayRenderer: {content: {musicPlayButtonRenderer: {
+      playNavigationEndpoint: {watchEndpoint: {watchEndpointMusicSupportedConfigs: {watchEndpointMusicConfig: config}}}
+    }}}}
+  };
+  const contents = [{ musicResponsiveListItemRenderer: row }];
+  t.mock.method(globalThis, 'fetch', async () => Response.json({contents}));
+  const track = {title, uploader: artist+' - Topic', duration:283, id:videoId};
+  let meta = track;
+  const resolver = {resolve(url, speculative, signal) {
+    assert.equal(url, 'https://www.youtube.com/watch?v='+videoId);
+    assert.equal(speculative, false);
+    assert.equal(signal, t.signal);
+    return meta;
+  }};
+  const select = (query='Justice Generator') => instant(query, resolver, t.signal);
+  assert.equal((await select())[0].duration,283);
+  assert.equal((await select('Generator — Justice'))[0].artist,artist);
+  assert.equal(await select('Justice Genesis'),undefined);
+  for (const change of [{title:'Generator (Radio Edit)'}, {uploader:'Cover'}, {duration:30}]) {
+    meta = {...track,...change};
+    assert.equal(await select(),undefined);
+  }
+  meta = track;
+  contents.push(contents[0]);
+  assert.equal(await select(),undefined);
+  contents.pop();
+  config.musicVideoType = 'MUSIC_VIDEO_TYPE_OMV';
+  assert.equal(await select(),undefined);
+});
+
+test('an exact fast result starts before a stalled full search and wins just once',async t=>{
+  const {PublicAudio} = await import('../dist/external.js');
+  const audio = new PublicAudio();
+  t.after(()=>{ audio.youtube.close(); });
+  const slow = Promise.withResolvers();
+  let resolveCount = 0;
+  const artist = 'K7 Test';
+  const title = 'Early Start';
+  const videoId = '12345678901';
+  const watchEndpointMusicConfig = {musicVideoType:'MUSIC_VIDEO_TYPE_ATV'};
+  const watchEndpoint = {watchEndpointMusicSupportedConfigs:{watchEndpointMusicConfig}};
+  const row = {
+    flexColumns:[[title],['Titre',' • ',artist]].map(runs=>({
+      musicResponsiveListItemFlexColumnRenderer:{text:{runs:runs.map(text=>({text}))}}
+    })),
+    playlistItemData:{videoId},
+    overlay:{musicItemThumbnailOverlayRenderer:{content:{musicPlayButtonRenderer:{playNavigationEndpoint:{watchEndpoint}}}}}
+  };
+  t.mock.method(globalThis,'fetch',async url=>{
+    if (url.includes('get_search_suggestions')) return Response.json({contents:[{musicResponsiveListItemRenderer:row}]});
+    await slow.promise;
+    return Response.json({contents:[]});
+  });
+  audio.youtube.lookup=async id=>{resolveCount++;return {id,title,uploader:artist,duration:210}};
+  try {
+    const track=await audio.pick(artist+' '+title,AbortSignal.timeout(1000));
+    assert.equal(track.externalUrl,'https://www.youtube.com/watch?v='+videoId);
+    assert.equal(track.name,artist+' — '+title);
+  } finally {slow.resolve()}
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(resolveCount,1);
+});
+
+test('artist-only fast start skips a clip and verifies the album artist before committing', async t => {
+  const renderer = (id,type,title) => ({musicResponsiveListItemRenderer:{
+    playlistItemData:{videoId:id},
+    flexColumns:[[title],['Titre',' • ','Plastikman']].map(parts => ({
+      musicResponsiveListItemFlexColumnRenderer:{text:{runs:parts.map(text=>({text}))}}
+    })),
+    overlay:{musicItemThumbnailOverlayRenderer:{content:{musicPlayButtonRenderer:{
+      playNavigationEndpoint:{watchEndpoint:{
+        watchEndpointMusicSupportedConfigs:{watchEndpointMusicConfig:{musicVideoType:type}}
+      }}
+    }}}}
+  }});
+  t.mock.method(globalThis,'fetch',async()=>Response.json({contents:[
+    renderer('6TYsOMYaz6E','MUSIC_VIDEO_TYPE_OMV','Spastik'),
+    renderer('2viUnNPFuRQ','MUSIC_VIDEO_TYPE_ATV','Krakpot')
+  ]}));
+  let artist='Plastikman';
+  const player={resolve(url) {
+    assert.equal(url,'https://www.youtube.com/watch?v=2viUnNPFuRQ');
+    return {duration:671,title:'Krakpot',uploader:artist+' - Topic'};
+  }};
+  assert.equal((await instant('Plastikman',player,t.signal))[0].title,'Krakpot');
+  artist='Other Artist';
+  assert.equal(await instant('Plastikman',player,t.signal),undefined);
+  assert.equal(await instant('Plastikman Spastik',player,t.signal),undefined);
+});

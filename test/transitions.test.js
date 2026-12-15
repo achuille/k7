@@ -1,0 +1,238 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter,once} from 'node:events';
+import {execFileSync} from 'node:child_process';
+import {Readable} from 'node:stream';
+import {setTimeout as wait} from 'node:timers/promises';
+import {AudioPlayerStatus, VoiceConnectionStatus} from '@discordjs/voice';
+import {openAudio} from '../dist/audio.js';
+import {createEncoder, mixFrame} from '../dist/mixer.js';
+import {MusicSession} from '../dist/session.js';
+import {PublicAudio} from '../dist/external.js';
+
+class Connection extends EventEmitter {
+  state={status:VoiceConnectionStatus.Ready};
+  packets=[];
+  subscribe(player){ return player.subscribe(this); }
+  setSpeaking(){}
+  prepareAudioPacket(packet){ this.packets.push(Buffer.from(packet)); }
+  dispatchAudio(){}
+  destroy(){ this.state={status:VoiceConnectionStatus.Destroyed}; }
+}
+
+test('skip discards the old audio and preserves the pitch and duration of the replacement', {timeout:8000}, async t=>{
+  const c=new Connection();
+  const s=new MusicSession(c,'test',()=>{});
+  t.after(()=>s.close());
+  function tone(hz, seconds) {
+    const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency='+hz+':duration='+seconds,'-f','wav','pipe:1']);
+    return {name:String(hz),duration:seconds,openSource:()=>Readable.from([wav])};
+  }
+  assert.equal(s.playLabel(true),'Play');
+  const playing=once(s.player,AudioPlayerStatus.Playing,{signal:t.signal});
+  s.enqueue(tone(320,8),()=>assert.fail());
+  await playing;
+  assert.equal(s.playLabel(),'Queued');
+  assert.equal(s.playLabel(true),'Playing next');
+  s.enqueue(tone(960,2),()=>assert.fail());
+  await wait(340);
+  const next=once(s.player,AudioPlayerStatus.Playing,{signal:t.signal});
+  // The replacement can send its first packet before the playing promise resumes.
+  c.packets=[];
+  s.skip();
+  await next;
+  const start=performance.now();
+  await once(s.player,AudioPlayerStatus.Idle,{signal:t.signal});
+  const elapsed=performance.now()-start;
+  assert.ok(elapsed>=1850 && elapsed<2350,'wall clock '+elapsed);
+  // Compare every transmitted packet against the replacement encoded on its own.
+  const reference=await openAudio(tone(960,2),new AbortController(),()=>assert.fail());
+  const expected=[];
+  const encoder=createEncoder();
+  for await (const frame of reference.playStream) expected.push(Buffer.from(encoder.encode(mixFrame(frame))));
+  assert.deepEqual(c.packets.filter(p=>p.length>3),expected.filter(p=>p.length>3));
+  assert.equal(s.playLabel(),'Play');
+});
+
+test('retry before the first sample searches again, while a mid-track retry stays pinned', async t=>{
+  const provider=new PublicAudio(process.execPath);
+  let searches=0, pinned=0;
+  const make=()=>provider.track('q',{},(_signal,info)=>{searches++; info({sourcePage:'canonical'});return Readable.from(['x']);});
+  provider.openResolved=()=>{pinned++;return Readable.from(['x']);};
+  const track=make();
+  track.openSource(t.signal);
+  track.openSource(t.signal,undefined,true);
+  track.openSource(t.signal);
+  assert.equal(searches,2);assert.equal(pinned,1);
+});
+
+test('idle timeout checks channel occupancy again, independently of microphone settings', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const session=new MusicSession(new Connection(),'room',()=>{});
+  t.after(()=>session.close());
+  let present=false;
+  session.hasAudience=()=>present;
+  await session.advance();
+  present=true;
+  t.mock.timers.tick(125000);
+  assert.equal(session.closed,undefined);
+  present=false;
+  await session.advance();
+  t.mock.timers.tick(125000);
+  assert.equal(session.closed,true);
+});
+
+test('a late intro starts after the outgoing track without replaying its ending', {timeout:10000}, async t=>{
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=3','-f','wav','pipe:1']);
+  const first={name:'1',duration:3,openSource:()=>Readable.from([wav])};
+  const next={name:'2',duration:3,openSource:async()=>{await wait(3400);return Readable.from([wav]);}};
+  const c=new Connection(), session=new MusicSession(c,'test',()=>{});
+  t.after(()=>session.close());
+  session.enqueueMany([first,next],()=>assert.fail());
+  await once(session.player,'idle',{signal:t.signal});
+  await once(session.player,'idle',{signal:t.signal});
+  assert.deepEqual(session.history.map(t=>t.name),['2','1']);
+  const count=c.packets.filter(p=>p.length>3).length;
+  // All six seconds play once. A late transition must not mix an old tail over the intro.
+  assert.ok(count>=300 && count<=302);
+});
+
+test('skip during a fade never sends the old tone again', {timeout:9000}, async t=>{
+  const { Decoder } = await import('@evan/opus');
+  const c=new Connection(), session=new MusicSession(c,'test',()=>{});
+  t.after(()=>session.close());
+  function tone(hz, seconds) {
+    const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency='+hz+':duration='+seconds,'-f','wav','pipe:1']);
+    return {name:String(hz),duration:seconds,openSource:()=>Readable.from([wav])};
+  }
+  session.enqueueMany([tone(300,3),tone(1000,4)],()=>assert.fail());
+  await once(session.player,'playing',{signal:t.signal});
+  const old=session.player.state.resource;
+  await wait(1450);
+  assert.equal(session.current.name,'300');
+  assert.ok(session.prepared.playbackDuration>100);
+  await wait(200);
+  const atSkip=c.packets.length;
+  const intro=session.prepared;
+  const expected=await openAudio(tone(1000,4),new AbortController(),()=>assert.fail(),{pcm:true});
+  const replacement=once(session.player,'playing',{signal:t.signal});
+  session.skip();
+  await replacement;
+  assert.equal(old.controller.signal.aborted,true);
+  assert.equal(session.player.state.resource,intro);
+  assert.equal(session.current.name,'1000');
+  const raw=[];
+  const from=intro.playbackDuration / 20;
+  const mix=intro.mix;
+  intro.mix=frame=>{const out=mix(frame);raw.push(out);return out;};
+  await once(session.player,'idle',{signal:t.signal});
+  let n=0;
+  for await (const frame of expected.playStream) {
+    if (n>=from) assert.equal(frame.equals(raw[n-from]),true,'changed PCM frame '+n);
+    n++;
+  }
+  assert.equal(raw.length,n-from);
+  const decoder=new Decoder({channels:2,sample_rate:48000});
+  const pcm=c.packets.map(p=>Buffer.from(decoder.decode(p)));
+  const level=(p,hz)=>{
+    let x=0,y=0;
+    for(let i=0;i<p.length;i+=4){
+      const theta=2*Math.PI*hz*i/4/48000;
+      x+=p.readInt16LE(i)*Math.cos(theta);y+=p.readInt16LE(i)*Math.sin(theta);
+    }
+    return Math.hypot(x,y)*8/p.length;
+  };
+  assert.ok(level(pcm[20],300)>1800);
+  assert.ok(pcm.slice(atSkip+5).length>120);
+  assert.ok(pcm.slice(atSkip+3).length>120);
+  for (let i=atSkip+3;i+6<pcm.length;i++) {
+    const window=Buffer.concat(pcm.slice(i,i+6));
+    assert.ok(level(window,300)<100,'old track leaked at '+i);
+    assert.ok(level(window,1000)>160,'new track dropped at '+i);
+  }
+  assert.equal(intro.playbackDuration,4000);
+});
+
+test('fast skips abort a pending source and invalidate its late completion', {timeout:5000}, async t=>{
+  const c=new Connection(), session=new MusicSession(c,'test',()=>{});
+  t.after(()=>session.close());
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=1','-f','wav','pipe:1']);
+  const signals=[];
+  const delayed={name:'Canceled',openSource:async signal=>{signals.push(signal);await wait(300);return Readable.from([wav]);}};
+  session.enqueueMany([delayed,delayed,{name:'Final',openSource:()=>Readable.from([wav])}],()=>assert.fail());
+  for(let i=0;i<2;i++){await wait(50);assert.equal(session.skip(),true);}
+  await once(session.player,'playing',{signal:t.signal});
+  assert.equal(signals.length,2);
+  assert.ok(signals.every(signal=>signal.aborted));
+  await once(session.player,'idle',{signal:t.signal});
+  assert.deepEqual(session.history.map(track=>track.name),['Final']);
+});
+
+test('a brief pause preserves a downloaded intro and skip consumes it exactly once', {timeout:5000}, async t=>{
+  const c=new Connection(), session=new MusicSession(c,'test',()=>{});
+  t.after(()=>session.close());
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=8','-f','wav','pipe:1']);
+  let opens=0;
+  session.enqueueMany([{name:'First',duration:8,openSource:()=>Readable.from([wav])},
+    {name:'Second',duration:8,openSource:()=>{opens++;return Readable.from([wav]);}}],()=>assert.fail());
+  await once(session.player,'playing',{signal:t.signal});
+  const prepared=session.prepared;
+  await once(prepared.playStream,'readable',{signal:t.signal});
+  assert.equal(prepared.downloaded,true);
+  session.player.pause();
+  await wait(200);
+  session.player.unpause();
+  const after=once(session.player,'playing',{signal:t.signal});
+  session.skip();
+  await after;
+  assert.equal(session.player.state.resource,prepared);
+  assert.equal(opens,1);
+});
+
+test('reordering the queue cancels the displaced decoder and clearing it prevents a ghost transition', {timeout:5000}, async t=>{
+  const c=new Connection(), session=new MusicSession(c,'test',()=>{});
+  t.after(()=>session.close());
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=2','-f','wav','pipe:1']);
+  const make=name=>({name,duration:2,openSource:()=>Readable.from([wav])});
+  session.enqueueMany(['Current','First','Second'].map(make),()=>assert.fail());
+  await once(session.player,'playing',{signal:t.signal});
+  const first=session.prepared;
+  await once(first.playStream,'readable',{signal:t.signal});
+  const second=session.queue[1];
+  session.moveNext(second.id);
+  assert.equal(first.controller.signal.aborted,true);
+  const displaced=session.prepared;
+  assert.equal(displaced.metadata,second);
+  session.clearQueue();
+  assert.equal(displaced.controller.signal.aborted,true);
+  assert.equal(session.prepared,undefined);
+  await once(session.player,'idle',{signal:t.signal});
+  assert.equal(session.current,undefined);
+  assert.deepEqual(session.history.map(t=>t.name),['Current']);
+});
+
+test('first join trims extra digital silence without changing the next song', async t=>{
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=600:duration=1',
+    '-af','adelay=1000:all=1','-ar','48000','-ac','2','-f','wav','pipe:1']);
+  const c=new Connection();
+  const session=new MusicSession(c,'test',()=>{});
+  t.after(()=>session.close());
+  function load(name) {
+    const entry={name,sourcePage:'https://www.youtube.com/watch?v=JhulBGMA7G4',openSource:()=>Readable.from([wav])};
+    return entry;
+  }
+  const current=session.current=load('first');
+  async function leadingZeros(track) {
+    const res=session.load(track);
+    let count=0;
+    try {
+      for await (const frame of res.playStream){
+        if(frame.some(value=>value!==0))break;
+        count++;
+      }
+      return count;
+    }finally{res.controller.abort();}
+  }
+  assert.equal(await leadingZeros(current),0);
+  assert.ok(await leadingZeros(load('next'))>=19);
+});

@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { SlashCommandBuilder } from 'discord.js';
+import { commands, syncCommands } from '../dist/commands.js';
+
+test('registration ignores API defaults and updates only a changed command', async ()=>{
+  const play=new SlashCommandBuilder().setName('play').setDescription('Play').setContexts(0)
+    .addStringOption(o=>o.setName('query').setDescription('Song').setAutocomplete(true).setMaxLength(2048));
+  const stop=new SlashCommandBuilder().setName('stop').setDescription('Stop').setContexts(0);
+  const existing=[play,stop].map((builder,i)=>{
+    const data=JSON.parse(JSON.stringify(builder.toJSON()));
+    if(i===0) delete data.options[0].required;
+    if(i===1) delete data.options;
+    return {...data,nsfw:false,dm_permission:false,integration_types:[0],id:String(i+1),application_id:'1',version:'1'};
+  });
+  const updates=[];
+  const manager={id:'1',client:{rest:{get:async()=>existing}},
+    commands:{create:async payload=>updates.push(payload.name)}};
+  assert.equal(await syncCommands(manager,[play,stop]),0);
+  stop.setDescription('Stop playback');
+  assert.equal(await syncCommands(manager,[play,stop]),1);
+  assert.deepEqual(updates,['stop']);
+});
+
+test('new library commands explicitly register for server installations only',async()=>{
+  const existing=[];
+  const album=new SlashCommandBuilder().setName('album').setDescription('Play an album in order').setContexts(0);
+  const manager={id:'1',client:{rest:{get:async()=>existing}},
+    commands:{create:async payload=>existing.push(payload)}};
+  assert.equal(await syncCommands(manager,[album]),1);
+  assert.deepEqual(existing[0].integration_types,[0]);
+  assert.equal(await syncCommands(manager,[album]),0);
+});
+
+test('queue position choices sync once and changing their labels updates Discord',async()=>{
+  const existing=[];
+  const play=new SlashCommandBuilder().setName('play').setDescription('Play').setContexts(0)
+    .addStringOption(o=>o.setName('position').setDescription('Where to add it')
+      .addChoices({name:'End of queue',value:'end'},{name:'Play next',value:'next'}));
+  const manager={id:'1',client:{rest:{get:async()=>existing}},
+    commands:{create:async payload=>{existing[0]=structuredClone(payload)}}};
+  assert.equal(await syncCommands(manager,[play]),1);
+  assert.equal(await syncCommands(manager,[play]),0);
+  existing[0].options[0].choices[1].name='Next';
+  assert.equal(await syncCommands(manager,[play]),1);
+});
+
+let offline;
+async function offlineBot(t) {
+  t.after(() => offline?.sessions.clear());
+  if (offline) return offline;
+  const {Client, Events} = await import('discord.js');
+  const login = t.mock.method(Client.prototype, 'login', async () => {});
+  process.env.DISCORD_TOKEN = 'offline-test';
+  const {client, sessions, handleCommand} = await import('../dist/bot.js');
+  test.after(() => client.destroy());
+  assert.equal(login.mock.callCount(),1);
+  assert.equal(process.env.DISCORD_TOKEN,undefined);
+  client.emit(Events.ClientReady,{
+    guilds:{cache:new Map()},generateInvite:()=> 'offline',
+    application:{id:'test',client:{rest:{get:async()=>[]}},commands:{create:async()=>{}}}
+  });
+  return offline = {sessions,handleCommand};
+}
+
+test('play takes the title first and never queues a default or a recent track', async t => {
+  const [query, position] = commands.get('play').options;
+  assert.equal(query.name, 'query');
+  assert.equal(query.required, true);
+  assert.equal(query.autocomplete, true);
+  assert.equal(position.required ?? false, false);
+  const {sessions,handleCommand} = await offlineBot(t);
+  const {remember} = await import('../dist/suggestions.js');
+  const {PublicAudio} = await import('../dist/external.js');
+  const {ChannelType} = await import('discord.js');
+  const channel = {type:ChannelType.GuildVoice,id:'voice'};
+  const voice = {channel,channelId:channel.id};
+  const guild = {id:'guild',available:true,voiceStates:{cache:new Map([['me',voice]])}};
+  const play = value => handleCommand({
+    guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',
+    commandName:'play',isAutocomplete:()=>false,isChatInputCommand:()=>true,
+    options:{getString:name=>name==='query'?value:null},
+    deferReply:async()=>{},editReply:async message=>message
+  });
+  const pick = t.mock.method(PublicAudio.prototype,'pick',async name=>({name}));
+  assert.match(await play(null), /Enter a song/);
+  assert.equal(sessions.size,0);
+  remember(guild.id, 'One More Time');
+  const queue=[];
+  sessions.set(guild.id, {
+    channelId:channel.id,queue,current:{name:'Current'},
+    panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
+    playLabel:()=> 'Queued',enqueueMany:items=>queue.push(...items)
+  });
+  assert.match(await play('   '), /Enter a song/);
+  assert.deepEqual(queue,[]);
+  assert.equal(pick.mock.callCount(),0);
+  assert.match(await play('  Justice Generator  '), /Justice Generator/);
+  assert.deepEqual(queue.map(t=>t.name),['Justice Generator']);
+  assert.equal(pick.mock.callCount(),1);
+});
+
+test('expired or cross-channel modals cannot create a session or change the queue', async t => {
+  const {sessions,handleCommand} = await offlineBot(t);
+  const state = {channel:{id:'other'}};
+  const interaction = {
+    guildId:'server',user:{id:'listener'},
+    guild:{voiceStates:{cache:new Map([['listener',state]])}},
+    customId:'k7:old:submit:add',
+    isMessageComponent:()=>false,isModalSubmit:()=>true,
+    reply:async text=>text,
+    deferReply:()=>assert.fail('stale request reached playback')
+  };
+  assert.match(await handleCommand(interaction),/expired/i);
+  assert.equal(sessions.size,0);
+  sessions.set('server',{channelId:'room',panel:{instance:'current'},queue:[]});
+  interaction.customId='k7:current:submit:next';
+  assert.match(await handleCommand(interaction),/voice channel/);
+  state.channel.id='room';
+  interaction.customId='k7:current:submit:unknown';
+  assert.match(await handleCommand(interaction),/expired/i);
+  assert.deepEqual(sessions.get('server').queue,[]);
+  sessions.clear();
+});

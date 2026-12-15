@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parsePlayRequest } from '../dist/requests.js';
+import { rankSongs } from '../dist/discovery.js';
+
+test('play next keeps the position separate from the music search', () => {
+  for (const [value, slash] of [['play next Justice Generator', false], ['next Justice Generator', true]]) {
+    assert.deepEqual(parsePlayRequest(value, slash), { query: 'Justice Generator', next: true });
+  }
+  assert.deepEqual(parsePlayRequest('Next to Me', true), { query: 'Next to Me', next: false });
+  assert.equal(parsePlayRequest('https://youtu.be/ZX83_kg_n5c').query, 'https://youtu.be/ZX83_kg_n5c');
+});
+
+test('release search accepts the artist and track in either order and ignores unrequested remixes', () => {
+  const song = {provider:'music', title:'Generator',artist:'Justice',url:'album',rank:0,duration:283};
+  const remix = {...song,title:'Justice - Generator (remix)',artist:'Another artist',url:'remix'};
+  for (const query of ['Justice Generator', 'Generator — Justice']) {
+    assert.equal(rankSongs(query, [remix, song])[0].url, song.url);
+    assert.deepEqual(rankSongs(query, [remix]), []);
+  }
+});
+
+test('Bandcamp rejects a preview-sized response before emitting audio', async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { buffer } = await import('node:stream/consumers');
+  const { bandcampAudio } = await import('../dist/bandcamp.js');
+  const dir = await mkdtemp(join(tmpdir(), 'k7-bandcamp-'));
+  const player = { artist:'Justice', current:{id:123}, trackinfo:[{ track_id:123, title:'Generator',
+    duration:283, file:{ 'mp3-128':'https://t4.bcbits.com/stream/music/mp3-128/123' } }] };
+  const page = '<div data-tralbum="' + JSON.stringify(player).replaceAll('"','&quot;') + '">';
+  await writeFile(join(dir,'curl'), '#!' + process.execPath + '\nprocess.stdout.write(' + JSON.stringify(page) + ')', {mode:0o700});
+  const path = process.env.PATH;
+  t.after(async () => { process.env.PATH = path; await rm(dir, {recursive:true,force:true}); });
+  process.env.PATH = dir + ':' + path;
+  t.mock.method(globalThis,'fetch',async () => new Response('preview', {
+    headers:{ 'content-type':'audio/mpeg', 'content-length':String(30*16000) }
+  }));
+  let selected = false;
+  await assert.rejects(buffer(bandcampAudio('https://justice.bandcamp.com/track/generator',t.signal,()=>{selected=true})), /Incomplete/);
+  assert.equal(selected,false);
+});
+
+test('artist-only play prefers a track by the artist to a tribute', () => {
+  const song = {provider:'music', title:'Consumed',artist:'Plastikman',duration:500,rank:0,url:'album'};
+  const other = {...song,title:'Plastikman Tribute',artist:'Another Artist',url:'tribute'};
+  assert.equal(rankSongs('plastikman', [other,song])[0].url,song.url);
+  assert.deepEqual(rankSongs('plastikman', [other]),[]);
+});
+
+import {inRequestOrder} from '../dist/requests.js';
+test('concurrent searches start immediately, enqueue in order and recover after errors',async()=>{
+  const session={}, seen=[];
+  const gate=Promise.withResolvers();
+  const add=resolve=>inRequestOrder(session,resolve,value=>seen.push(value));
+  const first=add(()=>gate.promise);
+  const second=add(()=>{seen.push('lookup');return 'second'});
+  const third=assert.rejects(add(()=>{throw Error('offline')}),/offline/);
+  const fourth=add(()=>'fourth');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(seen,['lookup']);
+  gate.resolve('first');
+  await Promise.all([first,second,third,fourth]);
+  assert.deepEqual(seen,['lookup','first','second','fourth']);
+  assert.equal(session.pendingMusic,undefined);
+});
+
+test('slow link captions never hold up a later queue operation', async()=>{
+  const session={}, caption=Promise.withResolvers(), queue=[];
+  const first=inRequestOrder(session,()=>1,track=>{queue.push(track);return caption.promise});
+  const second=inRequestOrder(session,()=>2,track=>queue.push(track));
+  await new Promise(resolve=>setImmediate(resolve));
+  try {
+    assert.deepEqual(queue,[1,2]);
+    assert.equal(session.pendingMusic,undefined);
+  } finally {caption.resolve('Track one')}
+  assert.deepEqual(await Promise.all([first,second]),['Track one',2]);
+});

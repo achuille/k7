@@ -1,0 +1,490 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {rankSongs} from '../dist/discovery.js';
+import {VoiceStatus} from '../dist/status.js';
+import {VoicePanel} from '../dist/panel.js';
+
+const daddy={artist:'Sega Bodega',title:'daddy',provider:'music',rank:0,duration:197,url:'https://www.youtube.com/watch?v=d6PVeU7abgA'};
+test('a one-letter artist typo accepts an exact title in either order, without relaxing edition checks',()=>{
+  const results=[daddy,{...daddy,artist:'YAMA SEGA',title:'Dady',rank:1,url:'other'}];
+  for(const query of ['Sega Bddega — Daddy','Daddy — Sega Bddega','Sega Bodega — Daddy','Sega Bddega - Daddy']){
+    assert.deepEqual(rankSongs(query,results).map(x=>x.url),[daddy.url],query);
+  }
+  for(const other of [{artist:'Other Artist'},{artist:'Sega Bodega',title:'daddy (remix)'},{title:'Ducky'},{title:'daddy (radio edit)'},{artist:'Sega Bodega Tribute'}]){
+    assert.deepEqual(rankSongs('Sega Bddega — Daddy',[{...daddy,...other}]),[]);
+  }
+});
+
+test('missing channel status enables playback status and stop clears it', async()=>{
+  const writes=[];
+  const rest={get:async()=>({}), put:async(route,{body})=>writes.push(body.status)};
+  const session={current:{name:'Sega Bodega — daddy'},player:{state:{status:'playing'}}};
+  const status=new VoiceStatus({id:'1',client:{rest}},session);
+  assert.equal(await status.start(),true);
+  session.player.state.status='idle';
+  await status.sync();
+  status.observe('');
+  assert.equal(status.enabled,true);
+  session.closed=true;
+  await status.sync();
+  assert.deepEqual(writes,['♫ Sega Bodega — daddy',null]);
+});
+
+test('only the main player uploads the CD and later edits reuse it',()=>{
+  const session={current:{...daddy,id:'123',name:'Sega Bodega — daddy'},queue:[],player:{state:{status:'playing'}}};
+  const panel=session.panel=new VoicePanel({},session);
+  panel.cover={name:'k7-123.gif',data:Buffer.from('GIF89a')};
+  const card=panel.payload();
+  assert.equal(card.embeds[0].thumbnail.url,'attachment://k7-123.gif');
+  assert.equal(card.files.length,1);
+  panel.uploaded=panel.cover;
+  panel.message={embeds:[{thumbnail:{url:'https://cdn.discordapp.com/attachments/k7-123.gif'}}]};
+  assert.equal(panel.payload().files,undefined);
+  assert.equal(panel.payload().embeds[0].thumbnail.url,'attachment://k7-123.gif');
+  assert.equal(card.embeds[0].image,undefined);
+  assert.equal(panel.payload().embeds.length,1);
+});
+
+import { Readable } from 'node:stream';
+import { text } from 'node:stream/consumers';
+import { PublicAudio } from '../dist/external.js';
+import { directAudio } from '../dist/youtube.js';
+const meta={id:'d6PVeU7abgA',title:'daddy',artist:'Sega Bodega',duration:196,filesize:6,url:'https://test.googlevideo.com/videoplayback'};
+test('direct playback validates the full audio response and video ID before playback',async t=>{
+  let details;
+  const fetch=t.mock.method(globalThis,'fetch',async()=>new Response('abcdef',{status:206,headers:{
+    'content-length':'6','content-type':'audio/webm','content-range':'bytes 0-5/6'}}));
+  for (const bad of [{id:'differentID'},{title:'daddy (preview)'},{duration:30},{is_live:true},{has_drm:true},{url:'https://example.net'}]) {
+    await assert.rejects(text(directAudio({...meta,...bad},daddy.url,t.signal)));
+  }
+  assert.equal(fetch.mock.callCount(),0);
+  assert.equal(await text(directAudio(meta,daddy.url,t.signal,d=>{details=d;})),'abcdef');
+  assert.equal(details.sourcePage,daddy.url);
+  assert.equal(details.name,'Sega Bodega — daddy');
+  fetch.mock.mockImplementation(async()=>new Response('abc',{status:206,headers:{
+    'content-length':'3','content-type':'audio/webm','content-range':'bytes 0-2/6'}}));
+  await assert.rejects(text(directAudio(meta,daddy.url,t.signal)));
+});
+
+test('direct playback falls back on the exact same video, never after cancellation or partial playback',async t=>{
+  const provider=new PublicAudio(process.execPath);
+  provider.youtube={resolve:async()=>meta};
+  const seen=[];
+  provider.open=url=>{seen.push(url);return Readable.from(['backup']);};
+  const fetch=t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:403}));
+  assert.equal(await text(provider.youtubeStream(daddy.url,t.signal)),'backup');
+  assert.equal(fetch.mock.callCount(),1,'a fresh 403 should not cost another full lookup');
+  const controller=new AbortController();
+  fetch.mock.mockImplementation(async()=>{controller.abort();throw Error();});
+  await assert.rejects(text(provider.youtubeStream(daddy.url,controller.signal)));
+  fetch.mock.mockImplementation(async()=>new Response('abc',{status:200,headers:{
+    'content-length':'6','content-type':'audio/webm'}}));
+  await assert.rejects(text(provider.youtubeStream(daddy.url,t.signal)),/Incomplete audio/);
+  assert.deepEqual(seen,[daddy.url]);
+});
+
+test('a guest recording cannot replace a solo album track with the same title',async t=>{
+  const original={...daddy,artist:'Stromae',title:'Alors on danse (Radio Edit)',duration:208,url:'https://www.youtube.com/watch?v=SXoQHp2cQQc'};
+  const guest={...original,title:'Alors On Danse',provider:'video',official:true,duration:215,url:'https://www.youtube.com/watch?v=WkLMsQHLFtk'};
+  const renderer={playlistItemData:{videoId:'SXoQHp2cQQc'},flexColumns:['Alors on danse (Radio Edit)','Stromae'].map((text,i)=>({
+    musicResponsiveListItemFlexColumnRenderer:{text:{runs:i?[{text},{text:' • '},{text:'Cheese'},{text:' • '},{text:'3:28'}]:[{text}]}}
+  }))};
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(String(url).includes('itunes.apple.com'))return Response.json({results:[{
+      artistName:'Stromae',trackName:original.title,collectionName:'Cheese',trackTimeMillis:206067}]});
+    if(String(url).includes('music.youtube.com'))return Response.json({contents:[{musicResponsiveListItemRenderer:renderer}]});
+    return Response.json({contents:[{videoRenderer:{title:{simpleText:guest.title},videoId:'WkLMsQHLFtk',lengthText:{simpleText:'3:35'},
+      ownerText:{simpleText:'Stromae - Topic'}}}]});
+  });
+  const a=new PublicAudio(process.execPath);
+  const hits=await a.candidates('Stromae Alors on danse',t.signal);
+  assert.equal(hits[0].url,original.url);
+  assert.ok(!hits.some(x=>x.url===guest.url));
+});
+
+import {YouTubeResolver} from '../dist/youtube.js';
+test('a prediction shares only the same video and cancellation frees its request',async t=>{
+  const y=new YouTubeResolver(),calls=[];
+  t.after(()=>y.close());
+  y.lookup=(id,signal)=>new Promise(resolve=>{
+    calls.push({id,resolve});
+    signal.addEventListener('abort',()=>resolve(null),{once:true});
+  });
+  const prediction=y.resolve(daddy.url,true);
+  const controller=new AbortController();
+  assert.equal(y.resolve(daddy.url,false,controller.signal),prediction);
+  controller.abort();
+  const url='https://www.youtube.com/watch?v=A2VpR8HahKc';
+  const other=y.resolve(url,false,t.signal);
+  assert.equal(await prediction,null);
+  calls[1].resolve({id:'A2VpR8HahKc'});
+  assert.equal((await other).id,'A2VpR8HahKc');
+  assert.deepEqual(calls.map(c=>c.id),['d6PVeU7abgA','A2VpR8HahKc']);
+  assert.equal(y.resolve(url).id,'A2VpR8HahKc');
+  const job=y.resolve(daddy.url);
+  calls[2].resolve({id:'incorrectId'});
+  assert.equal(await job,null);
+});
+
+test('native player needs no worker, expires cached metadata and rejects unavailable audio',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  const y=new YouTubeResolver();
+  t.after(()=>y.close());
+  const videoDetails={videoId:meta.id,title:'daddy',author:'Sega Bodega - Topic',lengthSeconds:'196'};
+  const format={itag:140,url:meta.url,contentLength:'3181351',mimeType:'audio/mp4',approxDurationMs:'196420'};
+  const payload={videoDetails,playabilityStatus:{status:'OK'},streamingData:{adaptiveFormats:[format]}};
+  let body=payload;
+  const calls=t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    assert.equal(JSON.parse(opts.body).videoId,meta.id);
+    return Response.json(body);
+  });
+  const first=await y.resolve(daddy.url);
+  assert.equal(first.id,meta.id);
+  assert.equal(first.filesize,3181351);
+  assert.equal(y.resolve(daddy.url),first);
+  t.mock.timers.tick(180001);
+  assert.equal((await y.resolve(daddy.url)).id,meta.id);
+  assert.equal(calls.mock.callCount(),2);
+  for(const patch of [{playabilityStatus:{status:'LOGIN_REQUIRED'}},{adSlots:[{}]},
+    {videoDetails:{...videoDetails,videoId:'A2VpR8HahKc'}},{videoDetails:{...videoDetails,isLiveContent:true}},
+    ...[{drmFamilies:['widevine']},{approxDurationMs:'30000'},{audioTrack:{audioIsDefault:false}}].map(change=>({
+      streamingData:{adaptiveFormats:[{...format,...change}]}}))]){
+    y.close();
+    body={...payload,...patch};
+    assert.equal(await y.resolve(daddy.url),null);
+  }
+});
+
+import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {renderDisc} from '../dist/artwork.js';
+import {skipMessage} from '../dist/views.js';
+
+test('GIF encoder produces a looping disc with multiple frames',async t=>{
+  const data=await renderDisc(readFileSync(new URL('../icon.png',import.meta.url)),t.signal);
+  assert.equal(data.subarray(0,6).toString(),'GIF89a');
+  assert.ok(data.includes(Buffer.from('NETSCAPE2.0')));
+  const probe=execFileSync('ffprobe',['-v','error','-count_frames','-show_entries','stream=nb_read_frames,codec_name,width,height','-of','json','pipe:0'],{input:data});
+  const [stream]=JSON.parse(probe).streams;
+  assert.deepEqual([stream.codec_name,stream.width,stream.height,Number(stream.nb_read_frames)],['gif',160,160,48]);
+});
+
+test('the player follows text commands and skip names both recordings',async()=>{
+  let deleted=0,posted=0;
+  const session={current:{...daddy,name:'Sega Bodega — daddy',sourcePage:daddy.url},queue:[{name:'Daft Punk — One More Time',catalogUrl:'https://music.apple.com/fr/song/123'}],player:{state:{status:'paused'}}};
+  const panel=new VoicePanel({id:'first'},session);
+  panel.message={delete:async()=>deleted++};
+  panel.follow({id:'second',send:async payload=>{posted++;return payload}});
+  clearTimeout(panel.timer);
+  await panel.render();
+  assert.equal(deleted,1);assert.equal(posted,1);
+  assert.equal(panel.message.embeds[0].url,daddy.url);
+  assert.equal(panel.message.components[0].components[1].label,'Skip to Daft Punk — One More Time');
+  assert.equal(skipMessage(session.current,session.queue[0]),'Skipped [Sega Bodega — daddy](<'+daddy.url+'>) → [Daft Punk — One More Time](<https://music.apple.com/fr/song/123>)');
+  assert.match(skipMessage(session.current),/End of queue/);
+});
+
+test('direct stream follows only CDN redirects for the same recording and refreshes one expired URL',async t=>{
+  const provider=new PublicAudio(process.execPath);
+  let resolves=0;
+  provider.youtube={resolve:()=>({...meta,url:meta.url+'?id=abc&n='+(++resolves)})};
+  const calls=[];
+  const request=t.mock.method(globalThis,'fetch',async(url,{redirect})=>{
+    assert.equal(redirect,'manual');
+    calls.push(url.href);
+    if(calls.length===1)return new Response(null,{status:403});
+    if(calls.length===2)return Response.redirect('https://cdn.googlevideo.com/video?id=abc');
+    return new Response('abcdef',{headers:{'content-type':'audio/webm','content-length':'6'}});
+  });
+  assert.equal(await text(provider.youtubeStream(daddy.url,t.signal)),'abcdef');
+  assert.equal(resolves,2);assert.equal(calls.length,3);
+  for(const location of ['https://unrelated.example/video?id=abc','https://cdn.googlevideo.com/video?id=def']){
+    request.mock.mockImplementation(async()=>Response.redirect(location));
+    await assert.rejects(text(directAudio({...meta,url:meta.url+'?id=abc'},daddy.url,t.signal)),/No direct audio|Recording changed/);
+  }
+});
+
+test('typing keeps the latest prediction and a failed signed URL cannot be used again',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const y=new YouTubeResolver(), sent=[];
+  y.lookup=async id=>{sent.push(id);return id===meta.id?meta:{id};};
+  t.after(()=>y.close());
+  const other='https://www.youtube.com/watch?v=A2VpR8HahKc';
+  const {autocomplete}=await import('../dist/suggestions.js');
+  const i={guildId:'g',user:{id:'u'},respond:()=>{}};
+  await Promise.all([other,daddy.url].map(value=>autocomplete(i,value,false,y)));
+  await y.resolve(daddy.url);
+  await autocomplete(i,other,false,y);
+  await y.resolve(other);
+  assert.deepEqual(sent,[meta.id,'A2VpR8HahKc']);
+  assert.equal(y.resolve(daddy.url),meta);
+  y.invalidate(meta);
+  await y.resolve(daddy.url);
+  assert.equal(sent.length,3);
+});
+
+import {firstDirectAudio} from '../dist/youtube.js';
+function fullAudio() {
+  return new Response('abcdef',{status:206,headers:{
+    'content-length':'6','content-type':'audio/mp4','content-range':'bytes 0-5/6'}});
+}
+test('AAC starts without bringing up the other player and a refused URL stays on the same ID',async t=>{
+  const provider=new PublicAudio(process.execPath);
+  const seen=[];
+  provider.youtube={resolve:async url=>{seen.push(url);return meta;}};
+  provider.open=(url,signal,describe)=>{
+    seen.push(url);
+    describe({title:'backup'});
+    return Readable.from(['abcdef']);
+  };
+  const request=t.mock.method(globalThis,'fetch',async()=>fullAudio());
+  const titles=[];
+  const play=()=>text(provider.youtubeStream(daddy.url,t.signal,d=>titles.push(d.title)));
+  assert.equal(await play(),'abcdef');
+  assert.deepEqual(seen,[daddy.url]);
+  request.mock.mockImplementation(async url=>url.search ? fullAudio() : new Response(null,{status:403}));
+  assert.equal(await play(),'abcdef');
+  assert.deepEqual(seen,Array(3).fill(daddy.url));
+  assert.deepEqual(titles,['daddy','backup']);
+});
+
+test('a stalled transport loses the race and cannot append bytes or replace the title',async t=>{
+  let loser;
+  t.mock.method(globalThis,'fetch',async(url,{signal})=>{
+    if (url.search) return fullAudio();
+    loser=signal;
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  });
+  const result=await firstDirectAudio(daddy.url,t.signal,{resolve:()=>meta},
+    (signal,describe)=>directAudio({...meta,url:meta.url+'?alt',title:'second'},daddy.url,signal,describe),5);
+  assert.equal(loser.aborted,true);
+  assert.equal(result.details.title,'second');
+  assert.equal(result.first.toString()+await text(result.stream),'abcdef');
+});
+
+test('skip interrupts both outstanding metadata requests and suppresses fallback',async()=>{
+  const ready=Promise.withResolvers();
+  const controller=new AbortController();
+  const signals=[];
+  const player={resolve:(_url,_spec,signal)=>{
+    signals.push(signal);
+    if(signals.length===2) ready.resolve();
+    return new Promise(resolve=>signal.addEventListener('abort',()=>resolve(null),{once:true}));
+  }};
+  const pending=firstDirectAudio(daddy.url,controller.signal,player,signal=>player.resolve(daddy.url,false,signal),1);
+  await ready.promise;
+  controller.abort();
+  await assert.rejects(pending,{name:'AbortError'});
+  assert.ok(signals.every(s=>s.aborted));
+});
+
+test('one CLI attempt on direct failure and no switch after a partial track',async t=>{
+  const provider=new PublicAudio(process.execPath);
+  provider.youtube={resolve:async()=>meta};
+  let cli=0;
+  provider.open=url=>{assert.equal(url,daddy.url);cli++;return Readable.from(['backup']);};
+  const request=t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:403}));
+  assert.equal(await text(provider.youtubeStream(daddy.url,t.signal)),'backup');
+  assert.equal(request.mock.callCount(),1);
+  request.mock.mockImplementation(async()=>new Response('abc',{headers:{'content-type':'audio/mp4','content-length':'6'}}));
+  await assert.rejects(text(provider.youtubeStream(daddy.url,t.signal)),/Incomplete audio/);
+  assert.equal(cli,1);
+});
+
+import {frames as pcmFrames} from '../dist/audio.js';
+import {FRAME_BYTES} from '../dist/mixer.js';
+test('only initial digital zeros are shortened, never a quiet onset, pause or local file',async()=>{
+  const silent=Buffer.alloc(FRAME_BYTES);
+  const quiet=Buffer.from(silent);
+  quiet.writeInt16LE(1,FRAME_BYTES-2);
+  const trim=(frames,sourcePage=daddy.url)=>Array.fromAsync(pcmFrames(frames,1,{sourcePage}));
+  const music=[quiet,silent,silent,silent,quiet];
+  assert.deepEqual(await trim([silent,...music]),music);
+  assert.deepEqual(await trim([...Array(23).fill(silent),...music]),music);
+  assert.deepEqual(await trim([...Array(42).fill(silent),...music]),[...Array(12).fill(silent),...music]);
+  const first=frames=>Array.fromAsync(pcmFrames(frames,1,{sourcePage:daddy.url},60));
+  assert.deepEqual(await first([...Array(49).fill(silent),...music]),music);
+  assert.deepEqual(await first([...Array(64).fill(silent),...music]),[...Array(4).fill(silent),...music]);
+  const local=[silent,silent,silent,...music];
+  assert.deepEqual(await trim(local,'file:///song.wav'),local);
+});
+
+test('a prediction only reads the intro, playback continues at the exact next byte', async t=>{
+  const y=new YouTubeResolver();
+  t.after(()=>y.close());
+  const size=96*1024, data={...meta,filesize:size+6}, ranges=[];
+  y.lookup=async()=>data;
+  t.mock.method(globalThis,'fetch',async(url,{headers})=>{
+    ranges.push(headers.Range);
+    const first=ranges.length===1;
+    const bytes=first ? Buffer.alloc(size,65) : Buffer.from('second');
+    return new Response(bytes,{status:206,headers:{'content-type':'audio/mp4',
+      'content-length':String(bytes.length),'content-range':headers.Range.replace('=',' ')+'/'+data.filesize}});
+  });
+  const result=await y.resolve(daddy.url,true);
+  await result.prefix;
+  assert.deepEqual(ranges,['bytes=0-98303']);
+  assert.equal(await text(directAudio(result,daddy.url,t.signal)),'A'.repeat(size)+'second');
+  assert.deepEqual(ranges,['bytes=0-98303','bytes=98304-98309']);
+});
+
+test('if the CDN ignores the intro range restart a full validated stream before output',async t=>{
+  const y=new YouTubeResolver(),data={...meta,filesize:100000};
+  y.lookup=async()=>data;
+  t.after(()=>y.close());
+  const requests=t.mock.method(globalThis,'fetch',async()=>new Response('b'.repeat(100000),{
+    headers:{'content-type':'audio/mp4','content-length':'100000'}}));
+  const result=await y.resolve(daddy.url,true);
+  assert.equal(await result.prefix,null);
+  assert.equal(await text(directAudio(result,daddy.url,t.signal)),'b'.repeat(100000));
+  assert.equal(requests.mock.callCount(),2);
+});
+
+test('an aborted second range never becomes a cached replay',async t=>{
+  const provider=new PublicAudio(process.execPath);
+  const payload={...meta,filesize:110000,prefix:Promise.resolve(Buffer.alloc(96*1024))};
+  provider.youtube={resolve:async()=>payload};
+  provider.open=()=>assert.fail('never restart inside a partial stream');
+  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:403}));
+  await assert.rejects(text(provider.openResolved(daddy.url,t.signal)),/403/);
+  assert.equal(provider.replays.get(daddy.url,t.signal),undefined);
+});
+
+import {prepareDecoder, openAudio} from '../dist/audio.js';
+import {once as eventOnce} from 'node:events';
+test('the standby decoder is single-use, shares no audio and releases a stale pipe',{timeout:10000},async t=>{
+  const child=prepareDecoder();
+  const closed=eventOnce(child,'close');
+  assert.equal(prepareDecoder(),child);
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=1','-f','wav','pipe:1']);
+  const controller=new AbortController();
+  t.after(()=>controller.abort());
+  const audio=openAudio({openSource:()=>Readable.from([wav])},controller,()=>assert.fail('decode'),{pcm:true});
+  assert.equal((await Array.fromAsync(audio.playStream)).length,50);
+  assert.equal((await closed)[0],0);
+  const next=prepareDecoder();
+  assert.notEqual(next,child);
+  assert.equal((await eventOnce(next,'close'))[1],'SIGKILL');
+});
+
+test('skip completes even when the provider ignores cancellation',async () => {
+  const request = new AbortController();
+  const stuck = {resolve:()=>new Promise(()=>{})};
+  const result = firstDirectAudio(daddy.url,request.signal,stuck,()=>stuck.resolve(),2000);
+  request.abort();
+  await assert.rejects(result,{name:'AbortError'});
+});
+
+test('one guild skipping cannot cancel a shared lookup for another guild',async t=>{
+  const y=new YouTubeResolver(),skip=new AbortController();
+  t.after(()=>y.close());
+  const pending=Promise.withResolvers();
+  y.lookup=(_,signal)=>{
+    signal.addEventListener('abort',()=>pending.reject(signal.reason),{once:true});
+    return pending.promise;
+  };
+  y.resolve(daddy.url,false,skip.signal);
+  const remaining=y.resolve(daddy.url,false,t.signal);
+  skip.abort();
+  pending.resolve(meta);
+  assert.equal(await remaining,meta);
+});
+
+test('unsupported player fields retry once without changing the requested video',async t=>{
+  const y=new YouTubeResolver();
+  t.after(()=>y.close());
+  const calls=t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(JSON.parse(options.body).videoId,meta.id);
+    if(url.includes('fields=')) return new Response(null,{status:400});
+    return Response.json({videoDetails:{videoId:meta.id,title:'daddy',lengthSeconds:'196'},
+      playabilityStatus:{status:'OK'},streamingData:{adaptiveFormats:[{
+        itag:140,url:meta.url,contentLength:'3181351',mimeType:'audio/mp4',approxDurationMs:'196420'
+      }]}});
+  });
+  assert.equal((await y.resolve(daddy.url)).id,meta.id);
+  assert.equal(calls.mock.callCount(),2);
+});
+
+test('YouTube silence trimming uses the resolved source when the decoder opens lazily',async()=>{
+  const track={};
+  const zero=Buffer.alloc(FRAME_BYTES), note=Buffer.alloc(FRAME_BYTES,7);
+  async function* delayed(){
+    track.sourcePage=daddy.url;
+    yield Buffer.concat([...Array(20).fill(zero),note]);
+  }
+  assert.deepEqual((await Array.fromAsync(pcmFrames(delayed(),1,track))).map(frame=>frame[0]),[7]);
+});
+
+test('identified album audio can start before video search, approximate titles wait for both',async t=>{
+  const {discover}=await import('../dist/discovery.js');
+  const video=Promise.withResolvers();
+  const watchEndpointMusicConfig={musicVideoType:'MUSIC_VIDEO_TYPE_ATV'};
+  const watchEndpoint={watchEndpointMusicSupportedConfigs:{watchEndpointMusicConfig}};
+  const musicPlayButtonRenderer={playNavigationEndpoint:{watchEndpoint}};
+  const song={
+    overlay:{musicItemThumbnailOverlayRenderer:{content:{musicPlayButtonRenderer}}},
+    playlistItemData:{videoId:meta.id},
+    flexColumns:[['daddy'],['Sega Bodega',' • ','3:16']].map(col=>({
+      musicResponsiveListItemFlexColumnRenderer:{text:{runs:col.map(text=>({text}))}}
+    }))
+  };
+  t.mock.method(globalThis,'fetch',async url=>url.includes('music.youtube.com')
+    ? Response.json({contents:[{musicResponsiveListItemRenderer:song}]})
+    : video.promise.then(()=>Response.json({contents:[]})));
+  const exact=discover('Sega Bddega — Daddy');
+  const uncertain=discover('Sega Bodega Dady');
+  const ready=[];
+  exact.then(()=>ready.push('exact'));
+  uncertain.then(()=>ready.push('uncertain'));
+  await new Promise(resolve=>setImmediate(resolve));
+  video.resolve();
+  assert.deepEqual(ready,['exact']);
+  await Promise.all([exact,uncertain]);
+  assert.deepEqual(ready,['exact','uncertain']);
+});
+
+test('the continuation reuses the validated intro CDN without following the same redirect twice',async t=>{
+  const y=new YouTubeResolver();
+  t.after(()=>y.close());
+  const data={...meta,filesize:96*1024+6,url:meta.url+'?id=abc'};
+  y.lookup=async()=>data;
+  const hosts=[];
+  t.mock.method(globalThis,'fetch',async(url,{headers})=>{
+    hosts.push(url.hostname);
+    if(url.hostname==='test.googlevideo.com')return Response.redirect('https://edge.googlevideo.com/video?id=abc');
+    const [start,end]=headers.Range.slice(6).split('-').map(Number);
+    return new Response(Buffer.alloc(end-start+1),{status:206,headers:{'content-type':'audio/mp4',
+      'content-length':String(end-start+1),'content-range':headers.Range.replace('=',' ')+'/'+data.filesize}});
+  });
+  await y.resolve(daddy.url,true);
+  await data.prefix;
+  assert.equal((await text(directAudio(data,daddy.url,t.signal))).length,data.filesize);
+  assert.deepEqual(hosts,['test.googlevideo.com','edge.googlevideo.com','edge.googlevideo.com']);
+});
+
+test('a redirect to an invalid audio response cannot poison the cached URL',async t=>{
+  const data={...meta,url:meta.url+'?id=abc'};
+  t.mock.method(globalThis,'fetch',async url=>url.hostname==='test.googlevideo.com'
+    ? Response.redirect('https://edge.googlevideo.com/video?id=abc') : new Response(null,{status:403}));
+  await assert.rejects(text(directAudio(data,daddy.url,t.signal)),/403/);
+  assert.equal(data.url,meta.url+'?id=abc');
+});
+
+test('a stalled CDN gets one same-file retry before the expensive alternate extractor',async t=>{
+  const y=new YouTubeResolver();
+  t.after(()=>y.close());
+  y.lookup=async()=>({...meta});
+  const requests=[];
+  const backup=t.mock.fn(async()=>null);
+  t.mock.method(globalThis,'fetch',async(url,{signal})=>{
+    requests.push({url:url.href,signal});
+    if(requests.length===2)return fullAudio();
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  });
+  const result=await firstDirectAudio(daddy.url,t.signal,y,backup);
+  assert.equal(result.first.toString()+await text(result.stream),'abcdef');
+  assert.equal(result.details.sourcePage,daddy.url);
+  assert.deepEqual(requests.map(r=>r.url),[meta.url,meta.url]);
+  assert.equal(requests[0].signal.aborted,true);
+  assert.equal(backup.mock.callCount(),0);
+});

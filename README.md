@@ -2,7 +2,7 @@
 
 A self-hosted Discord music bot with a shared queue, automatic crossfades and volume leveling.
 
-![K7 player and queue preview with a spinning disc and playback controls](docs/player.gif)
+![Jane Remover playing in K7 with Aphex Twin, Ninajirachi and underscores in the queue](docs/player.gif)
 
 ## Play
 
@@ -10,12 +10,12 @@ Join a voice channel and type `/play` in the text channel where you want the pla
 
 | Command | Example |
 | --- | --- |
-| `/play` | Daft Punk Digital Love |
-| `/album` | Discovery Daft Punk |
-| `/artist` | Justice |
+| `/play` | Ninajirachi iPod Touch |
+| `/album` | underscores Wallsocket |
+| `/artist` | Kraftwerk |
 | `/playlist` | A public Spotify, Apple Music, YouTube or SoundCloud link |
 
-Choose **Play next** to put a track first. Open **Queue** to move or remove tracks, or **History** to replay one.
+To hear Aphex Twin’s *Xtal* right after Jane Remover’s *Census Designated*, choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
 Spotify and Apple Music supply track details. K7 looks for a full recording and skips unavailable tracks. It never plays store previews.
 
@@ -35,3 +35,5 @@ Run `npm test` to check playback and commands offline.
 ## Home Assistant OS
 
 On amd64, copy a clean checkout into [`/local_apps/k7`](https://contributors.home-assistant.io/apps/first-app/), refresh the app store and install K7. Set `discord_token` in the app configuration, then start the app.
+
+[Twemoji](https://github.com/jdecked/twemoji) by Twitter and contributors · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · resized for the preview.

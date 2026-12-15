@@ -1,0 +1,37 @@
+import {Routes} from 'discord.js'
+export class VoiceStatus
+  constructor: (@channel,@session) ->
+    @session.connection?.once? 'ready', => @start().catch(->)
+  observe: (status) ->
+    return if (status or null) in [@written,@inFlight]
+    Object.assign this, enabled:false,foreign:status,written:undefined,inFlight:undefined,timer:clearTimeout(@timer)
+  update: ->
+    return unless @enabled and (not @timer or @session.closed)
+    clearTimeout @timer
+    @timer = setTimeout((=> @sync().catch(->)),(if @session.closed then 0 else 200)).unref()
+  start: ->
+    {status} = await @channel.client.rest.get Routes.channel(@channel.id)
+    return false if @session.closed or @enabled or status or @foreign
+    @enabled = true
+    @sync()
+  toggle: ->
+    return (if await @start() then 'Track status on.' else 'Channel status already in use.') unless @enabled
+    @enabled = false
+    await @sync()
+    'Track status off.'
+  sync: ->
+    @timer = clearTimeout @timer
+    await @busy.catch(->) while @busy
+    {player,current,closed} = @session
+    icon = {playing:'♫ ',paused:'⏸ '}[player.state.status]
+    status = if @enabled and not closed and current and icon then (icon+current.name.replace(/[\r\n]/g,' '))[...200].toWellFormed() else null
+    return @enabled if status is (@written ? null)
+    @inFlight = status
+    try
+      await (@busy = @channel.client.rest.put Routes.channelVoiceStatus(@channel.id),body:{status})
+      @written = status if @inFlight is status
+      @enabled
+    catch err
+      @enabled = false
+      throw err
+    finally @inFlight = @busy = undefined

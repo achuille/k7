@@ -1,0 +1,28 @@
+{
+  "name": "k7",
+  "version": "3.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env dist/bot.js",
+    "test": "node --test test/*.test.js",
+    "postinstall": "node src/install-voice-clock.js",
+    "build": "coffee --no-header -bc -o dist src/*.coffee && cp src/ha.js dist/",
+    "prestart": "npm run build",
+    "pretest": "npm run build"
+  },
+  "dependencies": {
+    "@discordjs/voice": "0.19.2",
+    "@evan/opus": "1.0.3",
+    "discord.js": "14.28.1",
+    "lodash": "4.18.1",
+    "lru-cache": "11.6.0",
+    "undici": "6.29.2"
+  },
+  "devDependencies": {
+    "coffeescript": "2.7.0"
+  }
+}

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+.env*
+!.env.example
+*.pem
+*.key
+*.log
+*.tgz
+*.local
+*.local.json
+catalog.json
+discord_token
+options.json
+.DS_Store
+.vscode/
+.idea/

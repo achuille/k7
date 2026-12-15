@@ -1,0 +1,91 @@
+import {addAbortListener, once} from 'node:events'
+import {spawn} from 'node:child_process'
+import {Readable, Transform, pipeline} from 'node:stream'
+import {levelFrames} from './level.js'
+import {FRAME_BYTES, samples} from './mixer.js'
+
+FORMATS = 'aac,flac,matroska,mp3,mov,mpegts,ogg,wav'
+YOUTUBE = /^https:\/\/(www|music)\.youtube\.com\/watch\?v=/
+silence = Buffer.alloc FRAME_BYTES
+standby = undefined
+ready = -> standby and not standby.killed and standby.exitCode is null and standby.signalCode is null
+
+decoder = (seconds) ->
+  seek = if seconds then ['-ss', String(seconds)] else []
+  spawn 'ffmpeg', [
+    '-v', 'error', '-nostdin', '-threads', '1', '-protocol_whitelist', 'pipe', '-format_whitelist', FORMATS, '-probesize', '4096', '-analyzeduration', '20000', '-i', 'pipe:0'
+    ...seek, '-map', '0:a:0', '-t', '1800', '-threads', '1', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'
+  ], stdio: ['pipe', 'pipe', 'ignore']
+
+export prepareDecoder = ->
+  return standby if ready()
+  child = standby = decoder()
+  expire = setTimeout((-> child.kill 'SIGKILL' if standby is child), 6000).unref()
+  child.on('error', ->).once 'close', -> clearTimeout expire
+
+feed = (source, child, remaining) ->
+  buffer = new Transform
+    readableHighWaterMark: 8 * 1024 * 1024
+    transform: (chunk, _, done) -> done (Error('Oversize audio') if (remaining -= chunk.length) < 0),chunk
+  pipeline source, buffer, child.stdin, (error) ->
+    child.stdout.destroy error if error and error.code not in ['EPIPE', 'ERR_STREAM_PREMATURE_CLOSE']
+
+decode = (resource) ->
+  {metadata: track, controller: {signal}} = resource
+  bytes = 0
+  for attempt in [0..1]
+    start = bytes / 192000
+    resource.downloaded = false
+    child = source = abort = undefined
+    signal.throwIfAborted()
+    try
+      child = if not start and ready() then standby else decoder(start)
+      standby = undefined if child is standby
+      abort = addAbortListener signal, -> child.kill 'SIGKILL'
+      completed = once(child, 'close').then (([code]) -> code is 0), -> false
+      source = await track.openSource signal, track.describe, attempt is 1 and not bytes
+      signal.throwIfAborted()
+      feed source.once('end', -> resource.downloaded = true),child,100 * 1024 * 1024
+      for await chunk from child.stdout
+        bytes += chunk.length
+        yield chunk
+      played = bytes / 192000
+      return if played > start and await completed and Math.min(1800, track.duration or 0) - played <= 2
+      throw Error 'Piste illisible.'
+    catch error
+      throw error if attempt or signal.aborted
+    finally
+      source?.destroy()
+      abort?[Symbol.dispose]()
+      child?.kill 'SIGKILL'
+
+export crossfade = (outgoing, incoming, offset = 0, total = outgoing.length / 4) ->
+  out = samples mixed = Buffer.allocUnsafe outgoing.length
+  next = samples incoming
+  span = Math.max 1, total - 1
+  for value, i in samples outgoing
+    t = (offset + (i >> 1)) / span
+    out[i] = Math.round(value * (1 - t) + next[i] * t)
+  mixed
+
+export frames = (source, prebuffer = 1, track, trim = 30) ->
+  pcm = new Readable read: ->
+  for await chunk from source
+    pcm.push chunk
+    continue if pcm.readableLength < prebuffer * FRAME_BYTES
+    prebuffer = 1
+    while frame = pcm.read FRAME_BYTES
+      continue if trim-- > 0 and frame.equals(silence) and YOUTUBE.test(track?.sourcePage)
+      trim = 0
+      yield frame
+  pcm.push null
+  while frame = pcm.read FRAME_BYTES
+    yield if frame.length < FRAME_BYTES then Buffer.concat([frame], FRAME_BYTES) else frame
+  return
+
+export openAudio = (track, controller, onFailure, {trim = 30} = {}) ->
+  resource = {playbackDuration: 0, metadata: track, complete: false, controller}
+  pcm = levelFrames frames(decode(resource), 25, track, trim), resource
+  stream = resource.playStream = Readable.from pcm, signal: controller.signal, highWaterMark: 300
+  stream.on('error', -> onFailure resource unless controller.signal.aborted).read 0
+  resource

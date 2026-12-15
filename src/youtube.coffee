@@ -1,0 +1,173 @@
+import {LRUCache} from 'lru-cache'
+import {isHttps, within, fetchJson} from './discovery.js'
+import {once} from 'node:events'
+
+PREFIX = 96 * 1024
+videoId = (url) -> /^https:\/\/(?:www|music)\.youtube\.com\/watch\?v=([\w-]{11})$/.exec(url)?[1]
+client =
+  clientName: 'IOS_PRODUCER', clientVersion: '0.147.945', deviceMake: 'Apple', deviceModel: 'iPhone16,2'
+  userAgent: 'com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)'
+  osName: 'iPhone', osVersion: '18.3.2.22D82', hl: 'en'
+player = (videoId, signal) ->
+  url = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'
+  fields = 'videoDetails(videoId,title,author,lengthSeconds,isPrivate,isLiveContent),playabilityStatus/status,adPlacements,adSlots,streamingData/adaptiveFormats'
+  headers = {'user-agent':client.userAgent, 'x-youtube-client-name':'92', 'x-youtube-client-version':client.clientVersion}
+  data = await fetchJson url,signal,{context:{client},videoId},headers,fields
+  v = data?.videoDetails
+  return unless data?.playabilityStatus?.status is 'OK' and v?.videoId is videoId
+  return if v.isPrivate or v.isLiveContent or data.adPlacements?.length or data.adSlots?.length
+  duration = Number v.lengthSeconds
+  f = data.streamingData?.adaptiveFormats?.find (a) ->
+    a.itag is 140 and a.url and not (a.drmFamilies?.length or a.licenseInfos?.length) and
+      a.audioTrack?.audioIsDefault isnt false and a.mimeType?.startsWith('audio/mp4') and Math.abs(a.approxDurationMs/1000-duration)<2
+  return unless f
+  {id:videoId, title:v.title, uploader:v.author, duration, url:f.url, filesize:Number(f.contentLength)}
+export class YouTubeResolver
+  constructor: (@lookup=player) ->
+    @records = new LRUCache max:8,ttl:90000,perf:{now: -> Date.now()+1},ttlResolution:0
+  close: ->
+    entry.controller.abort() for entry from @records.values()
+    @records.clear()
+  invalidate: (data) -> @records.delete data.id if @records.get(data.id)?.value is data
+  resolve: (url, speculative=false, signal) ->
+    signal?.throwIfAborted()
+    return unless id = videoId(url)
+    return job.value if (job = @records.get id)?.value
+    unless job and not job.controller.signal.aborted
+      @records.set id,job = {controller:new AbortController(),users:0}
+      scope = within 1800,job.controller.signal
+      job.promise = @lookup(id,scope).catch(-> null).then (data) =>
+        if scope.aborted or data?.id isnt id
+          @records.delete id if @records.get(id) is job
+          return null
+        if speculative and not job.users and data.filesize>PREFIX
+          request = range data,url,within(1500,job.controller.signal),0,PREFIX
+          data.prefix = request.then((r) -> r.arrayBuffer()).then((bytes) -> Buffer.from(bytes) if bytes.byteLength is PREFIX).catch(-> null)
+        job.value = data
+    if signal
+      job.users++
+      leave = -> job.controller.abort() unless --job.users
+      signal.addEventListener 'abort', leave, once:true
+      job.promise.then -> signal.removeEventListener 'abort', leave
+    job.promise
+
+validate = (data, target) ->
+  media = URL.parse data?.url
+  throw Error('No direct audio') unless data?.id is videoId(target) and isHttps(media) and media.hostname.endsWith('.googlevideo.com') and
+    Number.isSafeInteger(data.filesize) and 0 < data.filesize<=100*1024*1024 and data.title and
+    not /\b(teaser|preview|snippet|extrait|trailer)\b/i.test(data.title) and not data.is_live and not data.has_drm and
+    32<=data.duration<=1800 and (not data.availability or data.availability in ['public','unlisted'])
+  media
+range = (data,target,signal,start,end) ->
+  media = validate data,target
+  headers = {Range:"bytes=#{start}-#{end-1}",'User-Agent':client.userAgent}
+  for hop in [0..2]
+    r = await fetch media, {headers,redirect:'manual',signal}
+    location = r.headers.get 'location'
+    if location and r.status in [301,302,303,307,308]
+      await r.body?.cancel()
+      next = validate {...data,url:new URL(location,media).href}, target
+      throw Error('Recording changed') unless next.searchParams.get('id') is media.searchParams.get('id')
+      media = next
+      continue
+    exact = r.status is 206 and r.headers.get('content-range') is "bytes #{start}-#{end-1}/#{data.filesize}"
+    if (exact or r.status is 200 and not start and end is data.filesize) and r.body and
+        /^audio\/(webm|mp4)\b/.test(r.headers.get('content-type')) and Number(r.headers.get('content-length')) is end-start
+      data.url = media.href
+      return r
+    await r.body?.cancel()
+    throw Error "Invalid audio response #{r.status}"
+  throw Error 'Invalid CDN redirect'
+export songInfo = (data,sourcePage) ->
+  artist = (data.artist or data.uploader or '').replace(/ - Topic$/, '')
+  title = data.track or data.title
+  name = if artist and not title?.toLowerCase().startsWith(artist.toLowerCase()+' - ') then "#{artist} — #{title}" else title
+  {name,artist,title,duration:Number(data.duration) or undefined,sourcePage,resolving:false}
+
+export directAudio = (data,target,signal,describe) ->
+  scope = AbortSignal.any [signal,(controller = new AbortController).signal]
+  timer = setTimeout (-> controller.abort()),4000
+  try
+    validate data,target if data.prefix
+    prefix = await data.prefix
+    scope.throwIfAborted()
+    total = prefix?.length or 0
+    if prefix
+      delete data.prefix
+      describe? songInfo(data,target)
+      yield prefix
+    r = await range data,target,scope,total,data.filesize
+    for await chunk from r.body
+      timer.refresh()
+      scope.throwIfAborted()
+      describe? songInfo(data,target) unless total
+      total += chunk.length
+      yield Buffer.from chunk.buffer,chunk.byteOffset,chunk.byteLength
+    throw Error('Incomplete audio') unless total is data.filesize
+  finally
+    clearTimeout timer
+    controller.abort()
+transport = (resolver,target,signal,describe,refresh=true) ->
+  pending = resolver.resolve target,false,signal
+  throw Error('No direct metadata') unless data = await pending
+  try
+    for await chunk from directAudio data,target,signal,describe
+      refresh = false
+      yield chunk
+    return
+  catch err
+    signal.throwIfAborted()
+    resolver.invalidate? data
+    stale = data is pending and err.message is 'Invalid audio response 403'
+    throw err unless refresh and (stale or err instanceof TypeError)
+    yield from transport resolver,target,signal,describe,false
+
+# Start the next transport on timeout or rejection, then commit a single validated first chunk.
+export raceAudio = (signal,sources) ->
+  signal.throwIfAborted()
+  jobs = ({open,delay,gate:Promise.withResolvers(),controller:new AbortController} for [open,delay] in sources)
+  stopped = new AbortController
+  first = (job,i) ->
+    await job.gate.promise if i
+    scope = AbortSignal.any [signal,job.controller.signal]
+    scope.throwIfAborted()
+    next = jobs[i+1]?.gate.resolve
+    job.timer = setTimeout(next,job.delay) if next and job.delay?
+    source = await job.open scope,(details) -> job.details = details
+    job.stream = source[Symbol.asyncIterator]()
+    await job.stream.return?() if scope.aborted
+    scope.throwIfAborted()
+    chunk = await job.stream.next()
+    throw Error('Empty recording') if chunk.done
+    Object.assign job,first:chunk.value
+  try
+    tasks = jobs.map (job,i) -> first(job,i).catch (err) ->
+      jobs[i+1]?.gate.resolve()
+      throw err
+    winner = await Promise.race [Promise.any(tasks).catch(-> null),once(signal,'abort',signal:stopped.signal)]
+    signal.throwIfAborted()
+    winner
+  finally
+    stopped.abort()
+    for job in jobs
+      clearTimeout job.timer
+      unless job is winner
+        job.controller.abort()
+        job.gate.resolve()
+        job.stream?.return?().catch(->)
+export firstDirectAudio = (target,signal,primary,backup,hedgeMs=550) ->
+  initial = (scope,describe) -> transport primary,target,scope,describe
+  retry = (scope,describe) ->
+    data = primary.records.peek(videoId(target))?.value or throw Error 'No cached track'
+    directAudio {...data,prefix:null},target,scope,describe
+  delay = if primary.records then Math.min(160,hedgeMs) else hedgeMs
+  raceAudio signal,[[initial,delay],(delay < hedgeMs and [retry,hedgeMs-delay]),[backup]].filter(Boolean)
+export playMatch = (match,describe) ->
+  throw Error('No matching album recording.') unless match
+  try
+    describe? match.details if match.details
+    yield match.first
+    yield from match.stream
+  finally
+    match.controller.abort()
+    await match.stream.return?()

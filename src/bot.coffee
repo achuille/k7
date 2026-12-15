@@ -1,0 +1,207 @@
+import { prepareDecoder } from './audio.js'
+import { ChannelType, Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js'
+import { joinVoiceChannel } from '@discordjs/voice'
+import { PublicAudio } from './external.js'
+import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest, resolveCollection, catalogSong, pageTitle, QUEUE_LIMIT } from './collections.js'
+import { MusicSession } from './session.js'
+import { commands, syncCommands } from './commands.js'
+import { trackLabel, skipMessage, link } from './views.js'
+import { VoiceStatus } from './status.js'
+import { addModal, VoicePanel } from './panel.js'
+import { parsePlayRequest, inRequestOrder } from './requests.js'
+import { autocomplete, remember, lastSearch, selectedSong } from './suggestions.js'
+
+code = (err) -> err?.code ? err?.name
+{DISCORD_TOKEN,MUSIC_CATALOG_FILE} = process.env
+delete process.env[key] for key in ['DISCORD_TOKEN','SOUNDCLOUD_CLIENT_ID','SOUNDCLOUD_CLIENT_SECRET']
+throw Error 'Missing DISCORD_TOKEN.' unless token = DISCORD_TOKEN?.trim()
+catalog = buildCatalog MUSIC_CATALOG_FILE
+audio = new PublicAudio()
+export sessions = new Map()
+export client = new Client intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildVoiceStates],allowedMentions:{parse:[],repliedUser:false}
+voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
+url = (s) -> /^https?:/i.test s
+wrongChannel = 'Join K7’s voice channel.'
+joinFirst = 'Join a voice channel first.'
+expired = 'Player expired. Use /play.'
+makeTrack = (text) ->
+  return audio.fromSearch(text) unless url text
+  external = identifyExternalLink text
+  pinned = findCatalogTrack external,catalog
+  audio.fromLink (if pinned then identifyExternalLink(pinned.permalink) else external),pinned or selectedSong(external.url)
+lookup = (q) ->
+  if request = collectionRequest(q)
+    collection = await resolveCollection(request).catch -> throw Error 'Couldn’t load that public collection.'
+    tracks = for item in collection.tracks
+      if item.artist and item.catalogUrl then audio.fromCatalog item
+      else {...makeTrack(item.url or item.name[...200]),name:item.name,catalogUrl:collection.url}
+    return {collection,tracks}
+  signal = AbortSignal.timeout 6500
+  track = if url(q) then makeTrack(q) else await audio.pick(q,signal)
+  if track.external?.id
+    song = await catalogSong(track.external,signal) or throw Error 'Track unavailable.'
+    track = audio.fromCatalog song
+  {tracks:[track]}
+connect = ({guild,channel:output},channel) ->
+  if (s = sessions.get guild.id) and not s.closed
+    if s.channelId is channel.id
+      s.panel.follow output
+      return s
+    throw Error(wrongChannel) if s.current or s.queue.length or s.pendingMusic or s.hasAudience()
+    s.close()
+  throw Error('K7 needs permission to join and speak.') unless channel.joinable and channel.speakable
+  voice = joinVoiceChannel guildId:guild.id,channelId:channel.id,adapterCreator:guild.voiceAdapterCreator,selfDeaf:true
+  remove = -> sessions.delete guild.id if sessions.get(guild.id) is s
+  s = new MusicSession voice,channel.id,remove, -> [s.panel,s.voiceStatus].forEach (widget) -> widget.update()
+  s.panel = new VoicePanel output,s
+  s.voiceStatus = new VoiceStatus channel,s
+  s.hasAudience = -> guild.voiceStates.cache.some (state) -> state.channelId is channel.id and state.id isnt client.user.id and not state.member?.user.bot
+  s.reportFailure = (name,track) -> s.panel.channel.send("Couldn’t play · #{trackLabel(track or {name})}").catch(->) unless s.closed
+  sessions.set guild.id,s
+  s.advance()
+  s
+reply = (i,text,ack) ->
+  return if ack and not await ack
+  result = await (if ack then i.editReply(text) else i.reply(text))
+  panel.bump() if (panel = sessions.get(i.guildId)?.panel) and i.channelId is panel.channel.id
+  result
+play = (i,modalNext) ->
+  {guild,user,commandName:cmd,options} = i
+  ack = i.deferReply().then (-> true),(-> false)
+  try
+    text = if modalNext? then i.fields.getTextInputValue('query') else options.getString(if cmd is 'playlist' then 'link' else 'query')
+    return reply(i,'Enter a song, artist or link.',ack) unless text?.trim()
+    req = parsePlayRequest text,not modalNext?
+    voice = voiceOf(i)
+    voice = await guild.voiceStates.fetch(user.id,force:true).catch(->) unless voice?.channel
+    return reply(i,joinFirst,ack) unless voice?.channel?.type is ChannelType.GuildVoice
+    q = if modalNext? or cmd is 'play' then req.query else "#{cmd} #{req.query}"
+    pos = options?.getString('position')
+    next = if pos then pos is 'next' else req.next or modalNext
+    s = connect i,voice.channel
+    prepareDecoder() unless s.current
+    s.panel.show()
+    message = await inRequestOrder s,(-> lookup q),({collection,tracks}) ->
+      throw Error('Playback request expired.') if s.closed or voiceOf(i)?.channelId isnt s.channelId
+      prefix = s.playLabel(next)+' · '
+      t.requestedBy = user.id for t in tracks
+      throw Error("Queue full. Limit: #{QUEUE_LIMIT} tracks.") unless s.enqueueMany tracks,s.reportFailure,next
+      [first] = tracks
+      if collection
+        count = if tracks.length < collection.total then "#{tracks.length} of #{collection.total}" else tracks.length
+        name = trackLabel name:collection.name,externalUrl:collection.url
+        return "#{prefix}#{name} · #{count} #{if tracks.length is 1 then 'track' else 'tracks'}\nFirst · #{trackLabel(first)}"
+      entry = first.external and [s.current,...s.queue].find((t) -> t?.openSource is first.openSource)
+      if entry?.resolving and caption = await pageTitle(first.external).catch(->)
+        entry.describe({...caption,resolving:false}) if entry.resolving and not s.closed
+      prefix+trackLabel(entry or first)
+    remember guild.id,q unless url q
+    reply i,message,ack
+  catch err then reply i,err.message,ack
+controls =
+  shuffle: (s) -> if s.shuffle() then "Shuffled #{s.queue.length} tracks." else 'Add at least two tracks.'
+  clear: (s) -> if s.clearQueue() then 'Queue cleared.' else 'Queue empty.'
+  pause: (s) -> if s.player.pause() then 'Paused' else 'Nothing to pause.'
+  resume: (s) -> if s.player.unpause() then 'Resumed' else 'Nothing paused.'
+  skip: (s) ->
+    msg = s.current and skipMessage(s.current,s.queue[0])
+    if msg and s.skip() then msg else 'Nothing to skip.'
+export handleCommand = (i) ->
+  {guild,commandName:cmd} = i
+  s = sessions.get i.guildId
+  channel = voiceOf(i)?.channel
+  unless panelAction = i.customId?.startsWith('k7:') and (i.isMessageComponent() or i.isModalSubmit())
+    return unless command = commands.get(action = cmd)
+    if i.isAutocomplete()
+      {query,next} = parsePlayRequest i.options.getFocused(),true
+      warm = cmd is 'play' and query.length>=3 and channel and not s?.current
+      prepareDecoder() if warm
+      return autocomplete i,(if cmd is 'play' then query else "#{cmd} #{query}"),next,(audio.youtube if warm)
+    return unless i.isChatInputCommand()
+    return reply(i,'Server unavailable.') unless guild?.available
+    return play(i) if command.options.length
+    return reply(i,joinFirst) unless channel?.type is ChannelType.GuildVoice
+    return reply(i,wrongChannel) if s and s.channelId isnt channel.id
+    if cmd is 'join'
+      try connect(i,channel).panel.show()
+      catch err then return reply i,err.message
+      return reply i,"Joined #{channel}."
+    return reply(i,'Nothing playing.') unless s
+  else
+    [,instance,action,param,target,extra] = i.customId.split ':'
+    return i.reply(expired) unless s and s.panel.instance is instance
+    return i.reply(wrongChannel) unless channel?.id is s.channelId
+    if i.isModalSubmit()
+      return if action is 'submit' and param in ['next','add'] then play(i,param is 'next') else i.reply(expired)
+  {panel,current,queue,player} = s
+  if panelAction
+    return i.deferUpdate() if i.message?.id and panel.message?.id and i.message.id isnt panel.message.id
+    return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId))) if action in ['add','next']
+    return i.deferUpdate() if action in ['skip','toggle'] and param isnt current?.id
+    if action is 'skip' and target isnt (queue[0]?.id or 'end')
+      panel.update true
+      return i.reply if queue[0] then "Queue changed · Next up · #{trackLabel(queue[0])}" else 'Queue changed · No next track.'
+    return i.deferUpdate() if action in ['promote','remove','replay'] and (not target or target isnt panel.selection)
+  else panel.follow i.channel
+  switch action
+    when 'stop'
+      s.close()
+      return reply(i,'Stopped playback.') unless panelAction
+    when 'view' then panel.show param,Number(target) or 0,(if extra is 'select' then i.values[0] else extra)
+    when 'queue','history','nowplaying'
+      panel.show if cmd is 'nowplaying' then 'player' else cmd
+      panel.bump true
+      await i.deferReply()
+      return i.deleteReply().catch(->)
+    when 'status'
+      return reply(i,'You need permission to set the voice status.') unless channel.permissionsFor(i.user.id)?.has(PermissionFlagsBits.SetVoiceChannelStatus)
+      await i.deferReply()
+      return i.editReply await s.voiceStatus.toggle()
+    when 'promote','remove'
+      entry = s.remove target,action is 'promote'
+      verb = if action is 'remove' then 'Removed' else 'Up next'
+      panel.show 'queue',Number(param),null,(if entry then "#{verb} · #{trackLabel(entry)}" else 'That track has left the queue.')
+    when 'replay'
+      entry = s.history.find (t) -> t.id is target
+      return i.reply('Track expired.') unless entry
+      label = s.playLabel()
+      ok = s.enqueue {...makeTrack(link(entry) or entry.name),name:entry.name,requestedBy:i.user.id},s.reportFailure
+      panel.show 'player',0,null,(if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.')
+    when 'toggle','pause','resume','skip','clear','shuffle'
+      return i.deferUpdate() if panelAction and action is 'clear' and panel.selection isnt 'confirm'
+      op = if action isnt 'toggle' then action else if player.state.status is 'paused' then 'resume' else 'pause'
+      notice = controls[op] s
+      panel.show (if panelAction and action in ['shuffle','clear'] then 'queue' else 'player'),0,null,(notice if panelAction and action isnt 'toggle')
+      return reply(i,notice) unless panelAction
+    else return i.reply expired
+  i.deferUpdate()
+client.on Events.InteractionCreate,(i) -> handleCommand(i).catch (err) ->
+  return i.respond([]).catch(->) if i.isAutocomplete() and not i.responded and err.code isnt 10062
+  console.error 'Command failed.',code(err)
+  return if i.isAutocomplete() or i.replied
+  i[if i.deferred then 'editReply' else 'reply']('Command failed. Try again.').catch(->)
+client.on Events.VoiceStateUpdate,(before,after) ->
+  return unless before.channelId isnt after.channelId and s = sessions.get after.guild.id
+  return s.close() if after.id is client.user.id and after.channelId isnt s.channelId
+  s.advance() if not s.current and s.channelId in [before.channelId,after.channelId]
+client.on Events.Raw,({t,d}) ->
+  s.voiceStatus.observe d.status if t is 'VOICE_CHANNEL_STATUS_UPDATE' and (s = sessions.get(d.guild_id))?.channelId is d.id
+client.on Events.GuildDelete,(guild) -> sessions.get(guild.id)?.close()
+client.on Events.Error,(err) -> console.error 'Discord error.',code(err)
+startup = setTimeout (-> process.exit 1),60000
+client.once Events.ClientReady,(ready) ->
+  clearTimeout startup
+  console.log 'K7 online',ready.guilds.cache.size,'servers'
+  console.log 'Invite:',ready.generateInvite(scopes:['bot','applications.commands'],permissions:PermissionFlagsBits.Administrator) unless ready.guilds.cache.size
+  sync = -> syncCommands(ready.application).then ((n) -> console.log 'K7 commands updated',n),(err) ->
+    console.warn 'Command sync failed',code(err)
+    setTimeout(sync,60000).unref()
+  sync()
+shutdown = ->
+  s.close() for s from sessions.values()
+  audio.youtube.close()
+  client.destroy()
+process.once signal,shutdown for signal in ['SIGINT','SIGTERM']
+client.login(token).catch (err) ->
+  console.error 'Discord login failed.',code(err)
+  process.exit 1

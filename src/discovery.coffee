@@ -1,0 +1,225 @@
+import {setTimeout as wait} from 'node:timers/promises'
+import {LRUCache} from 'lru-cache'
+export fold = (s) -> String(s ? '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
+export isHttps = (u) -> u?.protocol is 'https:' and not (u.username or u.password or u.port)
+export within = (ms,signal) -> if signal then AbortSignal.any([signal,AbortSignal.timeout(ms)]) else AbortSignal.timeout(ms)
+export fetchJson = (url,signal,body,headers={},fields) ->
+  options = {signal,redirect:'error'}
+  Object.assign(options,method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)) if body
+  r = await fetch (if fields then url+'&fields='+fields else url),options
+  return r.json() if r.ok
+  await r.body?.cancel()
+  return fetchJson(url,signal,body,headers) if fields and r.status is 400
+  throw Object.assign(Error('Search failed.'),status:r.status)
+
+normalize = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+words = (s) -> normalize(s).split(' ').filter(Boolean)
+cleanQuery = (q) -> normalize q.replace(/\b(?:lyrics?|paroles|official|officiel|audio|video|clip)\b/gi,'')
+exactTitle = (q,a,t) -> q in [t,"#{a} #{t}","#{t} #{a}"]
+primary = (s) -> normalize s?.split(/, | & | feat\. /i)[0]
+PAREN = /\s*\((?:feat\.?|ft\.?|avec|radio edit|remaster(?:ed)?)[^)]*\)/gi
+CLIP = /\b(?:clip|music video|official video|video officielle?|videoclip|video clip)\b/
+export asksForClip = (q) -> CLIP.test(normalize(q)) or /\bvideo$/.test(normalize(q))
+export trustedSong = (s) -> s.provider is 'music' or s.official or s.topic
+export isClip = (s) -> s.videoType is 'MUSIC_VIDEO_TYPE_OMV' or CLIP.test(normalize(s.title))
+groups = [
+  'edit', 'remix|rework|bootleg|flip|mash ?up', 'slowed|ralenti|reverb|slower|daycore', 'karaoke|instrumental',
+  'live|concert|session', 'acoustic|acoustique|unplugged', 'extended|long version', 'tutorial|reaction|review|explained|making of',
+  'cover|tribute|reprise|originally performed|as performed|made famous|lullaby',
+  'radio (?:edit|mix)|(?:short|single) (?:edit|version)',
+  '(?:12|club|dub|vip|dance|alternate) mix|alternative version|demo|re recorded',
+  'dj set|full album|compilation|megamix|hour loop|1 hour',
+  'nightcore|spee?d ?up|accelerated|accelere|pitch(?:ed)?(?: up| down)?|high pitched|chipmunk|8d|bass boosted',
+].map (pattern) -> new RegExp "\\b(?:#{pattern})\\b"
+mask = (s) -> groups.reduce ((bits,re,i) -> if re.test(s) then bits | (1 << i) else bits),0
+export baseTitle = (s,artist=normalize(s.artist)) ->
+  name = normalize String(s.title or '').replace(PAREN,'')
+  name = name.slice(artist.length+1) if artist and name.startsWith(artist+' ')
+  name.replace /\s+(?:official audio|audio officiel|album version|original mix|official music video|official video)$/, ''
+norm = (song) ->
+  artist = normalize song.artist
+  raw = normalize song.title
+  {song,artist,raw,title:baseTitle(song,artist),clip:isClip(song),mods:mask(raw)}
+similar = (a,b) ->
+  return true if a is b
+  return false if Math.min(a.length,b.length)<4 or Math.abs(a.length-b.length)>1
+  i = 0
+  i++ while a[i] is b[i]
+  [a,b] = [b,a] if a.length < b.length
+  a.slice(i+1) is b.slice(if a.length>b.length then i else i+1) or
+    (a[i] is b[i+1] and a[i+1] is b[i] and a.slice(i+2) is b.slice(i+2))
+coverage = (query,candidate) ->
+  keys = if Array.isArray(query) then query else [...new Set(words(query))]
+  tokens = words candidate
+  joined = tokens.join ''
+  tokens.push tokens[i-1]+t for t,i in tokens when i and tokens[i-1].length>1 and t.length>1
+  hit = (w) ->
+    return 1 if w in tokens or w.length>4 and joined.includes(w)
+    if tokens.some((t) -> similar(w,t)) then 0.84 else 0
+  keys.reduce(((sum,w) -> sum+hit(w)),0) / (keys.length or 1)
+allowed = (req,{song,raw,mods},requested=mask(req)) ->
+  Boolean(song.title and song.url and 32<=song.duration<=1800) and not (mods & ~requested) and
+    not /\b(preview|teaser|snippet|extrait|trailer|shorts|sneak peek|audio commentary|votez pour|interview|behind the scenes)\b/.test(raw) and
+    (not /\b(mix|version)\b/.test(raw) or /\b(original|album) (mix|version)\b/.test(raw) or
+      /\b(mix|version|extended|club|instrumental|radio|acoustic|live|remix)\b/.test(req))
+export eligible = (q,s) -> allowed normalize(q),norm(s)
+original = (s,lead) -> trustedSong(s) and not isClip(s) and normalize(s.artist) is lead.artist and baseTitle(s) is lead.title
+export ambiguousEdit = (q,songs,ranked) ->
+  top = songs.find (t) -> t.provider is 'music' and not t.rank
+  return unless top and /\(radio edit\)$/i.test(top.title) and not (asksForClip(q) or eligible(q,top))
+  s = norm top
+  return top if exactTitle(normalize(q),s.artist,s.title) and not ranked.some((t) -> original(t,s) and /\bofficial audio\b/i.test(t.title))
+export albumEdition = (top,signal) ->
+  s = norm top
+  params = new URLSearchParams term:"#{top.artist} #{s.title}",country:'FR',entity:'song',limit:5
+  [hit] = (await fetchJson('https://itunes.apple.com/search?'+params,within(1000,signal))).results
+  return top if hit?.collectionName and not / - (single|ep)$/i.test(hit.collectionName) and
+    normalize(hit.artistName) is s.artist and normalize(hit.trackName) is s.raw and
+    Math.abs(hit.trackTimeMillis/1000-top.duration)<=2 and allowed(s.raw,s,s.mods)
+export rankedChoices = (q,songs) ->
+  all = rankSongs q,songs,suggestions:true
+  first = if q.includes(' — ') then rankSongs(q,songs) else playable(all,songs,words(cleanQuery(q)).length,false)
+  if ambiguousEdit(q,songs,first) then [] else first.concat(all)
+export rankSongs = (q,songs,{suggestions}={}) ->
+  request = normalize q
+  clean = cleanQuery q
+  clip = asksForClip q
+  mods = mask clean
+  requested = words clean
+  keys = [...new Set(requested)]
+  parts = q.split(' — ').map normalize
+  items = songs.map norm
+  lead = items.find (s) -> s.song.provider is 'music' and s.song.rank is 0
+  pinned = lead?.artist and requested.length>1 and " #{clean} ".includes(" #{lead.artist} ") and not /\b(remix|rework|cover|bootleg|mashup)\b/.test(clean)
+  unique = new Map()
+  for s in items when allowed(request,s,mods) and (not clip or s.clip)
+    {song,raw,artist,title} = s
+    continue if pinned and artist isnt lead.artist and not artist.startsWith(lead.artist+' ')
+    continue if /\b(tribute|karaoke|cover)\b/.test(artist) and not clean.includes(artist)
+    continue if mods and (mods & ~mask(raw+' '+artist))
+    byArtist = (p,i) -> p is artist or p.startsWith(artist+' ') or artist.startsWith(p+' ') or
+      (trustedSong(song) and parts[1-i] is title and similar(p,artist))
+    continue if not suggestions and parts.length is 2 and not parts.some(byArtist)
+    matched = coverage keys,"#{artist} #{title} #{raw}"
+    score = 65*matched + 24/(1+(song.rank ? 0)*0.5)
+    score += if song.provider is 'music' then 11 else if song.official then 7 else 0
+    score += 15 if lead?.artist and artist is lead.artist and title is lead.title
+    score += 11 if artist is clean or exactTitle(clean,artist,title)
+    score += 3 if title.includes clean
+    if s.clip then score += (if clip then 35 else -34)
+    else score += 6 if song.topic or /\b(official audio|audio officiel|album version)\b/.test(raw)
+    unique.set song.url,{...song,matched,score} if score > (unique.get(song.url)?.score ? -Infinity)
+  ranked = [...unique.values()].sort (a,b) -> b.score-a.score
+  return [] if lead and not clip and not allowed(request,lead,mods) and exactTitle(clean,lead.artist,lead.title) and not ranked.some((t) -> original(t,lead))
+  if suggestions then ranked else playable(ranked,songs,requested.length,parts.length>1)
+playable = (ranked,songs,count,split) ->
+  strong = ranked.filter (s) -> s.matched>=0.78
+  return strong if strong.length and (count<6 or split or strong[0].rank<3)
+  return [] if count<3 or split
+  agreed = ranked.filter (s) -> s.provider is 'music' and s.rank<2 and songs.some (v) ->
+    v.provider is 'video' and v.rank<3 and sameRecording(s,v)
+  if agreed.length then agreed else strong
+export sameEdition = (a,b) ->
+  return true if a.url and a.url is b.url
+  [x,y] = [a,b].map norm
+  Math.abs(a.duration-b.duration)<=2 and x.clip is y.clip and x.artist is y.artist and x.title is y.title and x.mods is y.mods
+export catalogMatch = (record,candidate) ->
+  return false if record.duration and Math.abs(record.duration-candidate.duration)>Math.max(3,record.duration*0.012)
+  [r,c] = [record,candidate].map norm
+  performer = primary candidate.artist
+  return false unless performer and (performer is primary(record.artist) or c.artist is r.artist)
+  Boolean(r.title and c.title) and (r.title.replaceAll(' ','') is c.title.replaceAll(' ','') or
+    c.title.startsWith(r.title+' x ') and " #{r.artist} #{r.raw} ".includes(" #{c.title.slice(r.title.length+3)} "))
+export sameRecording = (a,b) ->
+  text = "#{b.artist} #{b.title}"
+  Math.abs(a.duration-b.duration)<=Math.max(8,a.duration*0.05) and coverage(a.title.replace(PAREN,''),text)>=0.9 and coverage(a.artist,text)>=0.8
+providers = [
+  ['www.youtube.com', 'WEB', '2.20261201.01.00', 'EgIQAQ==', 'videoRenderer',
+    'contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents/itemSectionRenderer/contents/videoRenderer(videoId,ownerText,longBylineText,title,lengthText,ownerBadges/metadataBadgeRenderer/style)'],
+  ['music.youtube.com', 'WEB_REMIX', '1.20261201.01.00', 'EgWKAQIIAWoMEA4QChADEAQQCRAF', 'musicResponsiveListItemRenderer',
+    'contents/tabbedSearchResultsRenderer/tabs/tabRenderer/content/sectionListRenderer/contents/musicShelfRenderer/contents/musicResponsiveListItemRenderer(thumbnail/musicThumbnailRenderer/thumbnail/thumbnails/url,playlistItemData/videoId,flexColumns/musicResponsiveListItemFlexColumnRenderer/text/runs/text,overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType)'],
+]
+line = (obj) -> obj?.runs?.map((r) -> r.text).join('') or obj?.simpleText or ''
+seconds = (s) -> s.split(':').reduce(((n,v) -> n*60+Number(v)),0) if /^\d{1,2}:\d\d(:\d\d)?$/.test(s)
+export youtubeResults = (data,music,quick=false) ->
+  songs = []
+  key = providers[Number(music)][4]
+  visit = (node) ->
+    return unless node and typeof node is 'object' and songs.length<16
+    return Object.values(node).forEach(visit) unless row = node[key]
+    id = if music then row.playlistItemData?.videoId else row.videoId
+    return unless /^[\w-]{11}$/.test(id or '')
+    cols = row.flexColumns?.map (c) -> c.musicResponsiveListItemFlexColumnRenderer?.text
+    runs = cols?[1]?.runs or []
+    owner = line(row.ownerText or row.longBylineText)
+    topic = not music and owner.endsWith(' - Topic')
+    artist = if music then runs[if quick then 2 else 0]?.text else owner.replace(/ - Topic$/,'')
+    title = line(if music then cols?[0] else row.title)
+    duration = seconds(if music then runs.at(-1)?.text else line(row.lengthText))
+    return unless artist and title and (duration or quick)
+    videoType = row.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType
+    official = music or row.ownerBadges?.some((b) -> /ARTIST/.test(b.metadataBadgeRenderer?.style))
+    artwork = row.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?.at(-1)?.url
+    songs.push {artist,title,duration,topic,videoType,official,artwork,rank:songs.length,provider:(if music then 'music' else 'video'),url:"https://www.youtube.com/watch?v=#{id}"}
+  visit data.contents
+  songs
+youtube = (query,music,quick=false) ->
+  [host,clientName,clientVersion,params,_,fields] = providers[Number(music)]
+  context = {client:{clientName,clientVersion,hl:'fr',gl:'FR'}}
+  base = "https://#{host}/youtubei/v1/"
+  data = if quick
+    await fetchJson base+'music/get_search_suggestions?prettyPrint=false',within(350),{context,input:query}
+  else await fetchJson base+'search?prettyPrint=false',within(1900),{context,query,params},{},fields
+  youtubeResults data,music,quick
+
+cache = new LRUCache max:120
+pending = new Map()
+exactTracks = new LRUCache max:120,ttl:90000
+exactKeys = (song) ->
+  {artist,raw,mods,clip} = norm song
+  return [] unless song.videoType is 'MUSIC_VIDEO_TYPE_ATV' and artist and raw and not (mods or clip)
+  [artist+' '+raw,raw+' '+artist]
+export rememberSuggestion = (song) ->
+  return if song.rank
+  for key in exactKeys(song)
+    prior = exactTracks.get key
+    exactTracks.set key, if prior is false or prior and prior.url isnt song.url then false else song
+
+# Verify a unique album track with the actual player before accepting a fast suggestion.
+export instant = (q,resolver,signal) ->
+  key = normalize q
+  return if not resolver or key.length<3 or cache.has(q.toLowerCase()) or exactTracks.has(key) or pending.has(q.toLowerCase())
+  rows = await youtube q,true,true
+  hits = rows.filter (s) -> key in exactKeys(s)
+  song = if hits.length then hits[0] else rows.find (s) -> normalize(s.artist) is key and exactKeys(s).length
+  return unless song and hits.length<=1 and not signal.aborted
+  data = await resolver.resolve song.url,false,signal
+  return unless data and normalize(data.title) is normalize(song.title) and normalize(data.uploader?.replace(/ - Topic$/,'')) is normalize(song.artist)
+  song.duration = data.duration
+  return [song] if eligible(q,song) and not asksForClip(q)
+export discover = (q,budget=0) ->
+  key = q.trim().toLowerCase().replace(/\s+/g,' ')
+  return hit if hit = cache.get key
+  return [exact] if not budget and exact = exactTracks.get normalize(key)
+  unless req = pending.get key
+    return [] if pending.size>=16
+    rows = [[],[]]
+    tasks = [true,false].map (music,i) -> youtube(q,music).then (songs) -> rows[i] = songs
+    done = Promise.allSettled(tasks).then (results) ->
+      pending.delete key
+      songs = rows.flat()
+      ttl = if results.some((t) -> t.status is 'rejected') then 10000 else 180000
+      cache.set(key,songs,{ttl}) if songs.length
+      songs
+    pending.set key,req = {rows,music:tasks[0],done}
+  {rows,music,done} = req
+  if budget
+    available = music.then (songs) -> if not asksForClip(q) and rankedChoices(q,songs).some((t) -> not isClip(t)) then rows.flat() else done
+    return Promise.race [available.catch(-> done),wait(budget).then(-> rows.flat())]
+  return done if asksForClip q
+  [hit] = rankSongs q,await music.catch(-> [])
+  return done unless hit and not hit.rank and hit.videoType is 'MUSIC_VIDEO_TYPE_ATV'
+  {artist,title,clip} = norm hit
+  clean = cleanQuery q
+  exact = artist is clean or exactTitle(clean,artist,title) or q.includes(' — ') and title in q.split(' — ').map(normalize) and hit.matched>=0.9
+  if exact and not clip then rows.flat() else done

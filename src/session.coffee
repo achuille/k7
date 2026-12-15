@@ -1,0 +1,141 @@
+import shuffle from 'lodash/shuffle.js'
+import {entersState, VoiceConnectionStatus as Voice} from '@discordjs/voice'
+import {Mixer} from './mixer.js'
+import {openAudio, crossfade} from './audio.js'
+import {QUEUE_LIMIT} from './collections.js'
+import {within} from './discovery.js'
+
+HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration']
+export class MusicSession
+  constructor: (@connection, @channelId, @onClose, @changed = ->) ->
+    Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
+    @connection.on(Voice.Disconnected, @recoverConnection).on 'stateChange', @changed
+    @connection.on(Voice.Destroyed, @close).on 'error', @close
+    @player.on('buffer', @changed).on 'stateChange', ({resource, status: previous}, {status}) =>
+      @changed()
+      return @finish(resource?.metadata, not resource?.complete or previous is 'buffering') if status is 'idle'
+      return unless status is 'playing'
+      @firstAudioAt ?= performance.now()
+      @prime()
+
+  recoverConnection: =>
+    return if @recovering or @closed
+    try @connection.rejoin() if @connection.state.status is Voice.Disconnected and @connection.state.closeCode isnt 4014
+    catch then return @close()
+    @recovering = entersState(@connection,Voice.Ready,15000).catch(@close).finally => @recovering = null
+  takeIntro: (track) ->
+    clearTimeout @primeTimer
+    [intro,@prepared] = [@prepared,undefined]
+    return intro if track and intro?.metadata is track
+    intro?.controller.abort()
+  load: (entry) ->
+    onFailure = (failed) =>
+      if @prepared is failed then @takeIntro()
+      else if @controller is failed.controller then @finish entry, true
+    trim = if entry is @current and not @history.length then 60 else 30
+    resource = openAudio entry, new AbortController, onFailure, {trim}
+    resource.mix = (frame) => @mix resource, frame
+    resource.transition = =>
+      return unless @active(resource) and @connection.state.status is Voice.Ready
+      @finish entry, false, true if @prepared?.playStream.readableLength and @prepared.metadata is @queue[0]
+    resource
+  active: (resource) -> resource is @player.state.resource and not resource.controller.signal.aborted
+  prime: ->
+    next = @queue[0]
+    return if next and @prepared?.metadata is next
+    @takeIntro() if @prepared
+    {status, resource} = @player.state
+    return unless next and @current and not @closed and status is 'playing'
+    if next.warmed
+      return if resource.primedFor is next
+      return unless resource.complete or (@current.duration or Infinity) * 1000 - resource.playbackDuration <= 15000
+      resource.primedFor = next
+    next.warmed = true
+    intro = @prepared = @load next
+    @primeTimer = setTimeout((=> @takeIntro() if @prepared is intro and not (intro.playbackDuration or intro.downloaded and intro.playStream.readableLength)),30000).unref()
+  mix: (resource, frame) ->
+    return frame unless @active(resource) and (next = @queue[0])
+    @prime() unless @prepared or resource.primedFor is next
+    left = resource.playStream.readableLength+1
+    intro = @prepared
+    return frame unless resource.complete and left <= 100 and intro?.metadata is next
+    return frame if intro.controller.signal.aborted or intro.playStream.readableLength <= left
+    start = intro.playbackDuration * 48
+    intro.playbackDuration += 20
+    crossfade frame, intro.playStream.read(), start, start + left * 960
+
+  rememberTrack: ->
+    return unless @firstAudioAt and @current
+    @history.unshift Object.fromEntries HISTORY_KEYS.map (key) => [key, @current[key]]
+    @history.splice 20
+  playLabel: (next) -> if not (@current or @queue.length) then 'Play' else if next then 'Playing next' else 'Queued'
+  enqueue: (track, notify, next = false) -> @enqueueMany [track], notify, next
+  moveNext: (id) -> @remove id, true
+  clearQueue: -> Boolean(@queue.splice(0).length) and @queueChanged()
+  queueChanged: ->
+    @prime()
+    @changed()
+    @advance() unless @current
+    true
+  enqueueMany: (tracks, notify, next = false) ->
+    return false if @closed or not tracks.length or @queue.length + tracks.length > QUEUE_LIMIT
+    entries = tracks.map (track) =>
+      entry = {...track,notify,id:crypto.randomUUID()}
+      entry.describe = (details) =>
+        Object.assign entry,details
+        @changed() unless @closed
+      entry
+    @queue[if next then 'unshift' else 'push'] ...entries
+    @queueChanged()
+  shuffle: ->
+    return false if @queue.length < 2
+    @queue = shuffle @queue
+    @queueChanged()
+  remove: (id, requeue = false) ->
+    return if @closed or (index = @queue.findIndex (entry) -> entry.id is id) < 0
+    [entry] = @queue.splice index, 1
+    @queue.unshift entry if requeue
+    @queueChanged()
+    entry
+
+  advance: ->
+    return if @closed or @current
+    clearTimeout @idleTimer
+    unless track = @queue.shift()
+      @idleTimer = setTimeout((=> @close() unless @hasAudience()), 120000) unless @hasAudience()
+      return
+    Object.assign this, current: track, failure: undefined, firstAudioAt: undefined
+    resource = @takeIntro(track) ? @load(track)
+    {signal} = @controller = resource.controller
+    @changed()
+    try
+      deadline = within 30000,signal
+      await entersState @connection, Voice.Ready, within(20000,signal) unless @connection.state.status is Voice.Ready
+      return if signal.aborted or @current isnt track
+      @player.play resource
+      await entersState @player, 'playing', deadline unless @player.state.status is 'playing'
+    catch then @finish track, true
+  finish: (track, failed = false, seamless = false) ->
+    return unless track and track is @current
+    @rememberTrack() unless failed
+    Object.assign this, current: undefined, failure: (if failed then track.name else undefined)
+    @controller.abort()
+    if seamless then @advance()
+    else
+      @player.stop true
+      @changed()
+      track.notify? track.name, track if failed
+      queueMicrotask => @advance()
+    true
+  skip: -> @finish @current
+  close: =>
+    return if @closed
+    Object.assign this, closed: true, current: undefined
+    clearTimeout @idleTimer
+    @takeIntro()
+    @queue.length = 0
+    @changed()
+    @controller?.abort()
+    @player.stop true
+    @connection.destroy() unless @connection.state.status is Voice.Destroyed
+    @onClose()

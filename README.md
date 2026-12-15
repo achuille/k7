@@ -15,7 +15,7 @@ Join a voice channel and type `/play` in the text channel where you want the pla
 | `/artist` | Kraftwerk |
 | `/playlist` | A public Spotify, Apple Music, YouTube or SoundCloud link |
 
-To hear Aphex Twin’s *Xtal* right after Jane Remover’s *Census Designated*, choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
+To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
 Spotify and Apple Music supply track details. K7 looks for a full recording and skips unavailable tracks. It never plays store previews.
 

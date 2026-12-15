@@ -1,9 +1,9 @@
 import {Routes,ApplicationCommandOptionType as Option} from 'discord.js'
 position = {type:Option.String,name:'position',description:'Where to add it',choices:[{name:'End of queue',value:'end'},{name:'Play next',value:'next'}]}
 defs = [
-  ['play', 'Play a track, album, artist or playlist', 'Song, artist or playlist link'],
-  ['album', 'Play an album in order', 'Album name or link'],
-  ['artist', 'Play up to ten top songs', 'Artist name or link'],
+  ['play', 'Play a track, album, artist or playlist', 'Song, artist or link · e.g. Ninajirachi iPod Touch'],
+  ['album', 'Play an album in order', 'Album name or link · e.g. underscores Wallsocket'],
+  ['artist', 'Play up to ten top songs', 'Artist name or link · e.g. Kraftwerk'],
   ['playlist', 'Play a public playlist', 'Spotify, Apple Music, YouTube or SoundCloud playlist link'],
   ['skip', 'Skip the current song'], ['stop', 'Stop playback and clear the queue'],
   ['join', 'Bring the player to your voice channel'], ['pause', 'Pause playback'],

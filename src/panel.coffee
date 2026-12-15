@@ -77,4 +77,5 @@ export addModal = (panel,next,prefill) ->
   custom_id: "k7:#{panel.instance}:submit:#{if next then 'next' else 'add'}"
   title: if next then 'Play next' else if panel.session?.current then 'Add to queue' else 'Play'
   components: [row {type:ComponentType.TextInput,custom_id:'query',style:TextInputStyle.Short,label:'Song, artist, album or playlist link',
+    placeholder:(if next then 'Aphex Twin Xtal' else 'Jane Remover Census Designated'),
     max_length:2048,required:true,value:prefill?[...200]}]

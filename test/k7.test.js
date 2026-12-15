@@ -34,7 +34,12 @@ test('panel, prefill and suggestions stay scoped to the channel and server', asy
   const panel = new VoicePanel({}, session);
   assert.match(panel.payload().embeds[0].fields[0].value, /Finale/);
   assert.equal(panel.payload().components[0].components[0].label, 'Resume');
-  assert.equal(addModal(panel, true, 'Daft Punk').components[0].components[0].value, 'Daft Punk');
+  assert.equal(addModal(panel, true, 'Jane Remover').components[0].components[0].value, 'Jane Remover');
+  for (const next of [true, false]) {
+    const field = addModal(panel, next).components[0].components[0];
+    assert.ok(field.placeholder);
+    assert.equal(field.value, undefined);
+  }
   session.closed = true;
   assert.ok(panel.payload().components.flatMap((r) => r.components).every((b) => b.disabled));
   t.mock.method(globalThis, 'fetch', async () => { throw Error('offline'); });

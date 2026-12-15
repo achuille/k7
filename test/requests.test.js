@@ -4,17 +4,17 @@ import { parsePlayRequest } from '../dist/requests.js';
 import { rankSongs } from '../dist/discovery.js';
 
 test('play next keeps the position separate from the music search', () => {
-  for (const [value, slash] of [['play next Justice Generator', false], ['next Justice Generator', true]]) {
-    assert.deepEqual(parsePlayRequest(value, slash), { query: 'Justice Generator', next: true });
+  for (const [value, slash] of [['play next Kraftwerk Autobahn', false], ['next Kraftwerk Autobahn', true]]) {
+    assert.deepEqual(parsePlayRequest(value, slash), { query: 'Kraftwerk Autobahn', next: true });
   }
   assert.deepEqual(parsePlayRequest('Next to Me', true), { query: 'Next to Me', next: false });
   assert.equal(parsePlayRequest('https://youtu.be/ZX83_kg_n5c').query, 'https://youtu.be/ZX83_kg_n5c');
 });
 
 test('release search accepts the artist and track in either order and ignores unrequested remixes', () => {
-  const song = {provider:'music', title:'Generator',artist:'Justice',url:'album',rank:0,duration:283};
-  const remix = {...song,title:'Justice - Generator (remix)',artist:'Another artist',url:'remix'};
-  for (const query of ['Justice Generator', 'Generator — Justice']) {
+  const song = {provider:'music', title:'Autobahn',artist:'Kraftwerk',url:'album',rank:0,duration:283};
+  const remix = {...song,title:'Kraftwerk - Autobahn (remix)',artist:'Another artist',url:'remix'};
+  for (const query of ['Kraftwerk Autobahn', 'Autobahn — Kraftwerk']) {
     assert.equal(rankSongs(query, [remix, song])[0].url, song.url);
     assert.deepEqual(rankSongs(query, [remix]), []);
   }
@@ -27,7 +27,7 @@ test('Bandcamp rejects a preview-sized response before emitting audio', async t 
   const { buffer } = await import('node:stream/consumers');
   const { bandcampAudio } = await import('../dist/bandcamp.js');
   const dir = await mkdtemp(join(tmpdir(), 'k7-bandcamp-'));
-  const player = { artist:'Justice', current:{id:123}, trackinfo:[{ track_id:123, title:'Generator',
+  const player = { artist:'Kraftwerk', current:{id:123}, trackinfo:[{ track_id:123, title:'Autobahn',
     duration:283, file:{ 'mp3-128':'https://t4.bcbits.com/stream/music/mp3-128/123' } }] };
   const page = '<div data-tralbum="' + JSON.stringify(player).replaceAll('"','&quot;') + '">';
   await writeFile(join(dir,'curl'), '#!' + process.execPath + '\nprocess.stdout.write(' + JSON.stringify(page) + ')', {mode:0o700});
@@ -38,15 +38,15 @@ test('Bandcamp rejects a preview-sized response before emitting audio', async t 
     headers:{ 'content-type':'audio/mpeg', 'content-length':String(30*16000) }
   }));
   let selected = false;
-  await assert.rejects(buffer(bandcampAudio('https://justice.bandcamp.com/track/generator',t.signal,()=>{selected=true})), /Incomplete/);
+  await assert.rejects(buffer(bandcampAudio('https://kraftwerk.bandcamp.com/track/autobahn',t.signal,()=>{selected=true})), /Incomplete/);
   assert.equal(selected,false);
 });
 
 test('artist-only play prefers a track by the artist to a tribute', () => {
-  const song = {provider:'music', title:'Consumed',artist:'Plastikman',duration:500,rank:0,url:'album'};
-  const other = {...song,title:'Plastikman Tribute',artist:'Another Artist',url:'tribute'};
-  assert.equal(rankSongs('plastikman', [other,song])[0].url,song.url);
-  assert.deepEqual(rankSongs('plastikman', [other]),[]);
+  const song = {provider:'music', title:'Bozo bozo bozo',artist:'underscores',duration:500,rank:0,url:'album'};
+  const other = {...song,title:'underscores Tribute',artist:'Another Artist',url:'tribute'};
+  assert.equal(rankSongs('underscores', [other,song])[0].url,song.url);
+  assert.deepEqual(rankSongs('underscores', [other]),[]);
 });
 
 import {inRequestOrder} from '../dist/requests.js';

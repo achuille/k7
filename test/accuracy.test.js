@@ -9,25 +9,25 @@ import { ReplayCache } from '../dist/replay.js';
 import { PublicAudio } from '../dist/external.js';
 import { mixFrame, FRAME_BYTES } from '../dist/mixer.js';
 
-const song=(title,url,rank,provider='music')=>({artist:'Daft Punk',title,url,provider,rank,duration:321,official:true});
-const edit=song('One More Time (Radio Edit)','edit',0);
-const album=song('One More Time','album',7,'video');
-const official=song('Daft Punk - One More Time (Official Audio)','audio',1,'video');
-const namesake={...song('One More Time','other',1),artist:'Other Artist'};
-const clip=song('Daft Punk - One More Time (Official Video)','clip',0,'video');
+const song=(title,url,rank,provider='music')=>({artist:'Jane Remover',title,url,provider,rank,duration:321,official:true});
+const edit=song('Census Designated (Radio Edit)','edit',0);
+const album=song('Census Designated','album',7,'video');
+const official=song('Jane Remover - Census Designated (Official Audio)','audio',1,'video');
+const namesake={...song('Census Designated','other',1),artist:'Other Artist'};
+const clip=song('Jane Remover - Census Designated (Official Video)','clip',0,'video');
 
-test('One More Time keeps the artist and excludes same-length edits and pitch changes',()=>{
+test('Census Designated keeps the artist and excludes same-length edits and pitch changes',()=>{
   const results=[edit,namesake,album,official,clip];
-  for (const q of ['one more time','one more time de daft punk','One More Time — Daft Punk','daft punk one more time']) {
+  for (const q of ['census designated','census designated de jane remover','Census Designated — Jane Remover','jane remover census designated']) {
     assert.ok(['audio','album'].includes(rankSongs(q,results)[0]?.url),q);
   }
-  assert.deepEqual(rankSongs('one more time',[edit,namesake]),[]);
-  assert.equal(rankSongs('daft punk one more time radio edit',results)[0]?.url,'edit');
+  assert.deepEqual(rankSongs('census designated',[edit,namesake]),[]);
+  assert.equal(rankSongs('jane remover census designated radio edit',results)[0]?.url,'edit');
   assert.equal(sameEdition(album,edit),false);
   assert.equal(sameEdition(album,official),true);
   assert.equal(sameEdition(album,namesake),false);
   for(const name of ['Radio Edit','12 Mix','Pitch Up','Sped Up','Slowed','Live','Cover','Lullaby Version','Club Mix','DJ Edit']){
-    assert.deepEqual(rankSongs('Daft Punk One More Time',[song('One More Time ('+name+')','x',0)]),[],name);
+    assert.deepEqual(rankSongs('Jane Remover Census Designated',[song('Census Designated ('+name+')','x',0)]),[],name);
   }
 });
 
@@ -61,7 +61,7 @@ test('a failed or truncated recording never switches services',async t=>{
       describe({...album,duration});
       return Readable.from(['abc']);
     };
-    const source=buffer(provider.search('Daft Punk One More Time',t.signal,null,false,[album]));
+    const source=buffer(provider.search('Jane Remover Census Designated',t.signal,null,false,[album]));
     if(duration===321) assert.equal((await source).toString(),'abc');
     else await assert.rejects(source,/matching official recording/);
   }
@@ -97,21 +97,21 @@ test('optimized mixer keeps exactly the signed PCM of the scalar reference',()=>
 
 test('finishing an exact artist and title can reuse an album suggestion without another lookup',async t=>{
   const { discover, rememberSuggestion }=await import('../dist/discovery.js');
-  const song={artist:'K7 Test',title:'Satellite',rank:0,provider:'music',videoType:'MUSIC_VIDEO_TYPE_ATV',url:'first'};
+  const song={artist:'Aphex Twin',title:'Windowlicker',rank:0,provider:'music',videoType:'MUSIC_VIDEO_TYPE_ATV',url:'first'};
   const network=t.mock.method(globalThis,'fetch',async()=>Response.json({contents:[]}));
   rememberSuggestion(song);
-  for(const q of ['K7 Test Satellite','Satellite — K7 Test']) assert.deepEqual(await discover(q),[song]);
+  for(const q of ['Aphex Twin Windowlicker','Windowlicker — Aphex Twin']) assert.deepEqual(await discover(q),[song]);
   assert.equal(network.mock.callCount(),0);
-  for(const q of ['Satellite','K7 Test Satellite edit','K7 Tsst Satellite']) assert.deepEqual(await discover(q),[]);
+  for(const q of ['Windowlicker','Aphex Twin Windowlicker edit','Aphex Twon Windowlicker']) assert.deepEqual(await discover(q),[]);
   rememberSuggestion({...song,url:'second'});
-  assert.deepEqual(await discover('K7 Test Satellite'),[]);
+  assert.deepEqual(await discover('Aphex Twin Windowlicker'),[]);
 });
 
 import { instant } from '../dist/discovery.js';
 
 test('fast start requires a single verified original, with no clip, edit or preview', async t => {
-  const title = 'Generator';
-  const artist = 'Justice';
+  const title = 'Autobahn';
+  const artist = 'Kraftwerk';
   const videoId = 'H9nZgVYxh9M';
   const config = { musicVideoType: 'MUSIC_VIDEO_TYPE_ATV' };
   const row = {
@@ -133,11 +133,11 @@ test('fast start requires a single verified original, with no clip, edit or prev
     assert.equal(signal, t.signal);
     return meta;
   }};
-  const select = (query='Justice Generator') => instant(query, resolver, t.signal);
+  const select = (query='Kraftwerk Autobahn') => instant(query, resolver, t.signal);
   assert.equal((await select())[0].duration,283);
-  assert.equal((await select('Generator — Justice'))[0].artist,artist);
-  assert.equal(await select('Justice Genesis'),undefined);
-  for (const change of [{title:'Generator (Radio Edit)'}, {uploader:'Cover'}, {duration:30}]) {
+  assert.equal((await select('Autobahn — Kraftwerk'))[0].artist,artist);
+  assert.equal(await select('Kraftwerk Trans-Europe Express'),undefined);
+  for (const change of [{title:'Autobahn (Radio Edit)'}, {uploader:'Cover'}, {duration:30}]) {
     meta = {...track,...change};
     assert.equal(await select(),undefined);
   }
@@ -155,8 +155,8 @@ test('an exact fast result starts before a stalled full search and wins just onc
   t.after(()=>{ audio.youtube.close(); });
   const slow = Promise.withResolvers();
   let resolveCount = 0;
-  const artist = 'K7 Test';
-  const title = 'Early Start';
+  const artist = 'Aphex Twin';
+  const title = 'Alberto Balsalm';
   const videoId = '12345678901';
   const watchEndpointMusicConfig = {musicVideoType:'MUSIC_VIDEO_TYPE_ATV'};
   const watchEndpoint = {watchEndpointMusicSupportedConfigs:{watchEndpointMusicConfig}};
@@ -185,7 +185,7 @@ test('an exact fast result starts before a stalled full search and wins just onc
 test('artist-only fast start skips a clip and verifies the album artist before committing', async t => {
   const renderer = (id,type,title) => ({musicResponsiveListItemRenderer:{
     playlistItemData:{videoId:id},
-    flexColumns:[[title],['Titre',' • ','Plastikman']].map(parts => ({
+    flexColumns:[[title],['Titre',' • ','underscores']].map(parts => ({
       musicResponsiveListItemFlexColumnRenderer:{text:{runs:parts.map(text=>({text}))}}
     })),
     overlay:{musicItemThumbnailOverlayRenderer:{content:{musicPlayButtonRenderer:{
@@ -195,16 +195,16 @@ test('artist-only fast start skips a clip and verifies the album artist before c
     }}}}
   }});
   t.mock.method(globalThis,'fetch',async()=>Response.json({contents:[
-    renderer('6TYsOMYaz6E','MUSIC_VIDEO_TYPE_OMV','Spastik'),
-    renderer('2viUnNPFuRQ','MUSIC_VIDEO_TYPE_ATV','Krakpot')
+    renderer('6TYsOMYaz6E','MUSIC_VIDEO_TYPE_OMV','Where did you fall'),
+    renderer('2viUnNPFuRQ','MUSIC_VIDEO_TYPE_ATV','The fish song')
   ]}));
-  let artist='Plastikman';
+  let artist='underscores';
   const player={resolve(url) {
     assert.equal(url,'https://www.youtube.com/watch?v=2viUnNPFuRQ');
-    return {duration:671,title:'Krakpot',uploader:artist+' - Topic'};
+    return {duration:671,title:'The fish song',uploader:artist+' - Topic'};
   }};
-  assert.equal((await instant('Plastikman',player,t.signal))[0].title,'Krakpot');
+  assert.equal((await instant('underscores',player,t.signal))[0].title,'The fish song');
   artist='Other Artist';
-  assert.equal(await instant('Plastikman',player,t.signal),undefined);
-  assert.equal(await instant('Plastikman Spastik',player,t.signal),undefined);
+  assert.equal(await instant('underscores',player,t.signal),undefined);
+  assert.equal(await instant('underscores Where did you fall',player,t.signal),undefined);
 });

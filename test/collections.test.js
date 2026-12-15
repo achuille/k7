@@ -8,7 +8,7 @@ test('album and playlist imports preserve explicit single-track links',()=>{
   assert.equal(collectionRequest('https://music.youtube.com/watch?v=abcdefghijk&list=PLabc'),undefined);
   assert.equal(collectionRequest('https://music.youtube.com/playlist?list=PLabc').provider,'extractor');
   assert.equal(collectionRequest('https://soundcloud.com/a/sets/b').provider,'extractor');
-  assert.equal(collectionRequest('album Discovery Daft Punk').provider,'album search');
+  assert.equal(collectionRequest('album Census Designated Jane Remover').provider,'album search');
 });
 
 test('Apple album import orders discs and tracks',async t=>{
@@ -34,8 +34,8 @@ test('Spotify imports per-song permalinks, ignores episodes, limits artists and 
   const base='https://open.spotify.com/';
   const request=collectionRequest('artist '+base+'intl-fr/artist/'+id+'?si=abc');
   assert.equal(request.url,base+'artist/'+id);
-  const song={uri:'spotify:track:'+id,title:'One More Time',subtitle:'Daft Punk',duration:320100};
-  const entity={title:'Discovery',trackList:[{...song,uri:'spotify:episode:'+id},...Array(12).fill(song)]};
+  const song={uri:'spotify:track:'+id,title:'Census Designated',subtitle:'Jane Remover',duration:320100};
+  const entity={title:'Census Designated',trackList:[{...song,uri:'spotify:episode:'+id},...Array(12).fill(song)]};
   const html='<script id="__NEXT_DATA__">'+JSON.stringify({props:{pageProps:{state:{data:{entity}}}}})+'</script>';
   const list=parseSpotify(html,'playlist');
   assert.equal(list.tracks.length,12);
@@ -45,14 +45,14 @@ test('Spotify imports per-song permalinks, ignores episodes, limits artists and 
 });
 
 test('Apple Music imports preserve artist, title, duration, song link and cover',()=>{
-  const url='https://music.apple.com/fr/album/discovery/123?i=456';
-  const item={subtitleLinks:[{title:'Daft Punk'}],title:'One More Time',duration:320000,contentDescriptor:{kind:'song',url},
+  const url='https://music.apple.com/fr/album/census-designated/123?i=456';
+  const item={subtitleLinks:[{title:'Jane Remover'}],title:'Census Designated',duration:320000,contentDescriptor:{kind:'song',url},
     artwork:{dictionary:{url:'https://is1-ssl.mzstatic.com/image/{w}x{h}.{f}'}}};
   const data={data:[{data:{sections:[{itemKind:'trackLockup',items:[item]}]}}]};
   const html='<script type="application/ld+json">{"name":"French Touch","numTracks":1}</script><script id="serialized-server-data">'+JSON.stringify(data)+'</script>';
   const list=parseApple(html);
   assert.equal(list.name,'French Touch');
-  assert.equal(list.tracks[0].name,'Daft Punk — One More Time');
+  assert.equal(list.tracks[0].name,'Jane Remover — Census Designated');
   assert.equal(list.tracks[0].catalogUrl,url);
   assert.equal(list.tracks[0].duration,320);
   assert.match(list.tracks[0].cover,/300x300.jpg/);
@@ -60,10 +60,10 @@ test('Apple Music imports preserve artist, title, duration, song link and cover'
 
 test('catalog playback is lazy and excludes previews and incompatible durations',async t=>{
   const player=new PublicAudio(process.execPath);
-  const expected={name:'Daft Punk — One More Time',artist:'Daft Punk',title:'One More Time',duration:320,catalogUrl:'https://music.apple.com/fr/song/456'};
+  const expected={name:'Jane Remover — Census Designated',artist:'Jane Remover',title:'Census Designated',duration:320,catalogUrl:'https://music.apple.com/fr/song/456'};
   const record=player.fromCatalog(expected);
   let queries=0;
-  player.candidates=async()=>{queries++;return [30,235,321].map(duration=>({...expected,duration})).concat([{...expected,title:'One More Time Again'},{...expected,artist:'Another artist'}])};
+  player.candidates=async()=>{queries++;return [30,235,321].map(duration=>({...expected,duration})).concat([{...expected,title:'Census Designated Again'},{...expected,artist:'Another artist'}])};
   player.search=(_query,_signal,_info,_retry,hits)=>Readable.from([JSON.stringify(hits)]);
   assert.equal(queries,0);
   assert.deepEqual(JSON.parse(await text(record.openSource(t.signal))),[{...expected,duration:321}]);
@@ -88,17 +88,17 @@ import {catalogMatch} from '../dist/discovery.js';
 import {pageTitle} from '../dist/collections.js';
 
 test('release matching ignores video labels but rejects a namesake, tribute and alternative take',()=>{
-  const record={title:'One More Time',artist:'Daft Punk',duration:320.3};
-  assert.ok(catalogMatch(record,{...record,title:'Daft Punk - One More Time (Official Audio)',duration:321}));
-  for(const other of [{artist:'Daft Punk Experience'},{artist:'Punk'},{title:'One More Time (Live)'},{title:'One More Time Again'},{duration:235}]){
+  const record={title:'Census Designated',artist:'Jane Remover',duration:320.3};
+  assert.ok(catalogMatch(record,{...record,title:'Jane Remover - Census Designated (Official Audio)',duration:321}));
+  for(const other of [{artist:'Jane Remover Experience'},{artist:'Remover'},{title:'Census Designated (Live)'},{title:'Census Designated Again'},{duration:235}]){
     assert.equal(catalogMatch(record,{...record,...other}),false);
   }
 });
 test('single links use the real oEmbed title without repeating the artist',async t=>{
   t.mock.method(globalThis,'fetch',async url=>{
     assert.equal(new URL(url).hostname,'www.youtube.com');
-    return Response.json({title:'Daft Punk - One More Time',author_name:'Daft Punk'});
+    return Response.json({title:'Jane Remover - Census Designated',author_name:'Jane Remover'});
   });
   const result=await pageTitle({url:'https://music.youtube.com/watch?v=A2VpR8HahKc',service:'YouTube Music'},t.signal);
-  assert.equal(result.name,'Daft Punk - One More Time');
+  assert.equal(result.name,'Jane Remover - Census Designated');
 });

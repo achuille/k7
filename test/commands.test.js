@@ -85,7 +85,7 @@ test('play takes the title first and never queues a default or a recent track', 
   const pick = t.mock.method(PublicAudio.prototype,'pick',async name=>({name}));
   assert.match(await play(null), /Enter a song/);
   assert.equal(sessions.size,0);
-  remember(guild.id, 'One More Time');
+  remember(guild.id, 'Census Designated');
   const queue=[];
   sessions.set(guild.id, {
     channelId:channel.id,queue,current:{name:'Current'},
@@ -95,8 +95,8 @@ test('play takes the title first and never queues a default or a recent track', 
   assert.match(await play('   '), /Enter a song/);
   assert.deepEqual(queue,[]);
   assert.equal(pick.mock.callCount(),0);
-  assert.match(await play('  Justice Generator  '), /Justice Generator/);
-  assert.deepEqual(queue.map(t=>t.name),['Justice Generator']);
+  assert.match(await play('  Kraftwerk Autobahn  '), /Kraftwerk Autobahn/);
+  assert.deepEqual(queue.map(t=>t.name),['Kraftwerk Autobahn']);
   assert.equal(pick.mock.callCount(),1);
 });
 

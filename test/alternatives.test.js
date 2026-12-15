@@ -12,9 +12,9 @@ test('artist requests try another song before forwarding any audio', async t => 
     if (seen.length === 1) throw Error('unavailable');
     yield 'audio';
   })());
-  const track = provider.fromSearch('Daft Punk — Get Lucky',['Daft Punk — One More Time']);
+  const track = provider.fromSearch('Jane Remover — Magic I Want U',['Jane Remover — Census Designated']);
   assert.equal(await text(track.openSource(t.signal)), 'audio');
-  assert.deepEqual(seen,['Daft Punk — Get Lucky','Daft Punk — One More Time']);
+  assert.deepEqual(seen,['Jane Remover — Magic I Want U','Jane Remover — Census Designated']);
 });
 
 test('a late read failure cannot splice a second song into a started track', async t => {

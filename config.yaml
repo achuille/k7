@@ -1,0 +1,12 @@
+name: K7
+slug: k7
+version: "3.1.0"
+description: Discord music player
+arch: [amd64]
+startup: application
+boot: auto
+init: true
+options:
+  discord_token: ""
+schema:
+  discord_token: password?

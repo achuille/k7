@@ -133,6 +133,13 @@ export albumUpload = (record,song) ->
 export catalogMatch = (record,candidate) ->
   return false if record.duration and Math.abs(record.duration-candidate.duration)>Math.max(3,record.duration*0.012)
   [r,c] = [record,candidate].map norm
+  return false if /\bradio edit\b/.test(r.raw) isnt /\bradio edit\b/.test(c.raw)
+  if /\bremaster(?:ed)?\b/.test(c.raw)
+    requested = normalize "#{record.album or ''} #{record.title}"
+    return false unless /\bremaster(?:ed)?\b/.test(requested)
+    year = /\b(\d{4}) remaster(?:ed)?\b/.exec(requested)?[1]
+    return false if year and not c.raw.includes(year)
+    c.title = c.title.replace(/ \d{4} remaster(?:ed)?$/, '')
   performer = primary candidate.artist
   return false unless performer and (performer is primary(record.artist) or c.artist is r.artist)
   Boolean(r.title and c.title) and (r.title.replaceAll(' ','') is c.title.replaceAll(' ','') or

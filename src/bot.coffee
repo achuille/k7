@@ -32,8 +32,8 @@ makeTrack = (text) ->
 lookup = (q) ->
   if request = collectionRequest(q)
     collection = await resolveCollection(request).catch -> throw Error 'Couldn’t load that public collection.'
-    tracks = for item in collection.tracks
-      if item.artist and item.catalogUrl then audio.fromCatalog item
+    tracks = for item,index in collection.tracks
+      if item.artist and item.catalogUrl then audio.fromCatalog item,collection,index
       else {...makeTrack(item.url or item.name[...200]),name:item.name,catalogUrl:collection.url}
     return {collection,tracks}
   signal = AbortSignal.timeout 6500

@@ -6,6 +6,7 @@ import {within,albumUpload,catalogMatch,albumEdition,ambiguousEdit,asksForClip,d
   eligible,isClip,rankSongs,sameEdition,trustedSong,instant} from './discovery.js'
 import {YouTubeResolver,firstDirectAudio,raceAudio,playMatch,songInfo} from './youtube.js'
 import {catalogSong} from './collections.js'
+import {releaseTrack} from './releases.js'
 import {ReplayCache} from './replay.js'
 import {bandcampAudio} from './bandcamp.js'
 
@@ -38,24 +39,28 @@ export class PublicAudio
       return @openResolved(url,signal,info) unless external.id
       item = await catalogSong(external,within(6000,signal)) or throw Error 'Track unavailable.'
       @fromCatalog(item).openSource signal,info,retry
-  fromCatalog: (item) ->
+  fromCatalog: (item,album,index) ->
     title = item.title.replace(/\s*\((?:feat\.?|ft\.?|avec) [^)]*\)$/i,'')
     names = new Set [item.artist.split(/, | & | feat\. /i)[0],item.artist]
     [first,rest...] = Array.from names,(a) -> "#{a} — #{title}".slice(0,200)
-    @fromSearch first,rest,item
-  fromSearch: (q,alternatives=[],item) ->
+    @fromSearch first,rest,item,album,index
+  fromSearch: (q,alternatives=[],item,album,index) ->
     name = queryName q
     details = if item then {...item,resolving:false} else {name}
     @track item?.catalogUrl or name,details,(signal,info,retry) =>
       describe = if item then (d) -> info {...d,artist:item.artist,title:item.title,name:item.name} else info
       return asStream(@search(name,signal,info,retry),signal) unless item or alternatives.length
-      open = (query) => (scope,report) =>
+      open = (query,matched) => (scope,report) =>
         if item
-          hits = (await @candidates(query,scope,item)).filter (t) -> catalogMatch(item,t) or albumUpload(item,t)
+          hits = (await @candidates(query,scope,item)).filter (t) ->
+            (not matched or t.url isnt matched.url) and (catalogMatch(item,t) or albumUpload(item,t))
         throw Error('No matching album recording.') if hits and not hits.length
         @search query,scope,report,retry,hits
+      openAlbum = (song) => (scope,report) => @search name,scope,report,false,[song]
       stream = ->
-        sources = ([open(query)] for query in [name,...alternatives])
+        matched = await releaseTrack(album,index,signal) if album and not retry
+        sources = ([open(query,matched)] for query in [name,...alternatives])
+        sources.unshift [openAlbum(matched),1400] if matched
         yield from playMatch await raceAudio(signal,sources),describe
       asStream stream(),signal
   pick: (query,signal) ->

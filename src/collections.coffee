@@ -64,7 +64,9 @@ export collectionRequest = (input) ->
     return {provider: 'spotify', kind: match[2], url: "#{origin}/#{match[1]}", value: "#{origin}/embed/#{match[1]}"}
   if match = /^music\.apple\.com\/([a-z]{2})\/(artist|album)\/(?:[^/]+\/)?(\d+)$/.exec key
     [, country, kind, value] = match
-    return {provider: "apple #{kind}", country, value, url} if kind is 'artist' or not searchParams.has('i')
+    return {provider: "apple #{kind}", country, value, url} if kind is 'artist' or prefix?[1].toLowerCase() is 'album' or not searchParams.has('i')
+  if match = /^(?:www\.)?deezer\.com\/(?:[a-z]{2}\/)?album\/(\d{1,20})$/.exec key
+    return {provider:'deezer',value:match[1],url}
   list = searchParams.get 'list'
   if /^[\w-]{2,100}$/.test(list or '') and /^(?:(?:www|music|m)\.)?youtube\.com\/(playlist|watch)$/.test(key)
     return {provider: 'extractor', value: "https://www.youtube.com/playlist?list=#{list}"} if prefix or key.endsWith('/playlist')
@@ -99,7 +101,7 @@ export parseSpotify = (html, kind) ->
     cover = (if kind is 'album' then entity else t).visualIdentity?.image?[0]?.url
     item t.subtitle, t.title, "https://open.spotify.com/track/#{id}", t.duration, cover
   return {name: entity?.title, tracks: tracks?[...10], total: undefined} if kind is 'artist'
-  {name: entity?.title, tracks, total: rows?.length}
+  {name: entity?.title, artist:(entity?.subtitle if kind is 'album'), tracks, total: rows?.length}
 
 export parseApple = (html) ->
   schema = script html, /application\/ld\+json/
@@ -131,6 +133,11 @@ extractTrack = (t) ->
 load = ({provider, kind, value, country, url}, signal) ->
   switch provider
     when 'spotify' then parseSpotify await fetchHtml(value, signal), kind
+    when 'deezer'
+      data = await fetchJson "https://api.deezer.com/album/#{value}",signal
+      tracks = for t in data.tracks?.data or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id)
+        item t.artist.name,t.title,"https://www.deezer.com/track/#{t.id}",t.duration*1000,data.cover_medium
+      {name:data.title,artist:data.artist?.name,tracks,total:data.nb_tracks}
     when 'apple playlist' then parseApple await fetchHtml(value, signal)
     when 'bandcamp'
       {current, trackinfo} = await bandcampPage value, signal
@@ -150,10 +157,8 @@ load = ({provider, kind, value, country, url}, signal) ->
       songs.sort((a, b) -> a.discNumber - b.discNumber or a.trackNumber - b.trackNumber) unless artist
       tracks = for t in songs[...limit]
         appleItem t, if t.trackId then "https://music.apple.com/#{country}/song/#{t.trackId}" else url
-      unless artist
-        t.album = rows[0].collectionName for t in tracks when rows[0]?.collectionName
       name = if artist then rows[0]?.artistName else rows[0]?.collectionName
-      {name, total: (rows[0]?.trackCount unless artist), tracks}
+      {name, artist:(rows[0]?.artistName unless artist), total: (rows[0]?.trackCount unless artist), tracks}
 
 export resolveCollection = (request, signal = AbortSignal.timeout(12000)) ->
   key = JSON.stringify request
@@ -164,10 +169,13 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000)) ->
     throw Error "#{if kind is 'artist' then 'Artist' else 'Album'} not found." unless match
     result = await resolveCollection collectionRequest(match.value), signal
   else
-    {name, tracks, total} = await load request, signal
+    {name, artist, tracks, total} = await load request, signal
     throw Error 'No public tracks found.' unless tracks?.length
     throw Error 'Collection exceeds the 200-track limit.' if tracks.length > QUEUE_LIMIT or Number(total) > QUEUE_LIMIT
-    result = {name: name or 'Collection', tracks, url: request.url or request.value, total: Number(total) or tracks.length}
+    if request.provider in ['apple album','deezer'] or request.kind is 'album'
+      t.album = name for t in tracks
+      artist ?= tracks[0].artist
+    result = {artist,name: name or 'Collection', tracks, url: request.url or request.value, total: Number(total) or tracks.length}
   cache.set key, result
   result
 

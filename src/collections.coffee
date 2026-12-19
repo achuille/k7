@@ -150,6 +150,8 @@ load = ({provider, kind, value, country, url}, signal) ->
       songs.sort((a, b) -> a.discNumber - b.discNumber or a.trackNumber - b.trackNumber) unless artist
       tracks = for t in songs[...limit]
         appleItem t, if t.trackId then "https://music.apple.com/#{country}/song/#{t.trackId}" else url
+      unless artist
+        t.album = rows[0].collectionName for t in tracks when rows[0]?.collectionName
       name = if artist then rows[0]?.artistName else rows[0]?.collectionName
       {name, total: (rows[0]?.trackCount unless artist), tracks}
 

@@ -102,3 +102,12 @@ test('single links use the real oEmbed title without repeating the artist',async
   const result=await pageTitle({url:'https://music.youtube.com/watch?v=A2VpR8HahKc',service:'YouTube Music'},t.signal);
   assert.equal(result.name,'Jane Remover - Census Designated');
 });
+
+test('soundtrack videos require the album, performer, title and full duration', async()=>{
+  const {albumUpload}=await import('../dist/discovery.js');
+  const item={artist:'River Boy',title:'Praise the Lamb',album:'Cult of the Lamb (Original Soundtrack)',duration:360.889};
+  const upload={artist:'River Boy',title:'Cult of the Lamb [Official] - Praise the Lamb',duration:361,provider:'video'};
+  assert.ok(albumUpload(item,upload));
+  for(const change of [{artist:'Other'},{duration:30},{duration:365},{title:upload.title+' Remix'},{title:'Other [Official] - Praise the Lamb'}])
+    assert.equal(albumUpload(item,{...upload,...change}),false);
+});

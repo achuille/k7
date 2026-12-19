@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {createInterface} from 'node:readline'
 import {Readable} from 'node:stream'
-import {within,catalogMatch,albumEdition,ambiguousEdit,asksForClip,discover,
+import {within,albumUpload,catalogMatch,albumEdition,ambiguousEdit,asksForClip,discover,
   eligible,isClip,rankSongs,sameEdition,trustedSong,instant} from './discovery.js'
 import {YouTubeResolver,firstDirectAudio,raceAudio,playMatch,songInfo} from './youtube.js'
 import {catalogSong} from './collections.js'
@@ -50,7 +50,8 @@ export class PublicAudio
       describe = if item then (d) -> info {...d,artist:item.artist,title:item.title,name:item.name} else info
       return asStream(@search(name,signal,info,retry),signal) unless item or alternatives.length
       open = (query) => (scope,report) =>
-        hits = item and (await @candidates(query,scope)).filter((t) -> catalogMatch(item,t))
+        if item
+          hits = (await @candidates(query,scope,item)).filter (t) -> catalogMatch(item,t) or albumUpload(item,t)
         throw Error('No matching album recording.') if hits and not hits.length
         @search query,scope,report,retry,hits
       stream = ->
@@ -65,11 +66,20 @@ export class PublicAudio
     signal.throwIfAborted()
     throw Error(unavailable) unless best = songs[0]
     @track best.url,{...songInfo(best),artwork:best.artwork,externalUrl:best.url},(scope,info,retry) => asStream @search(q,scope,info,retry,songs),scope
-  candidates: (q,signal) ->
+  candidates: (q,signal,item) ->
     clip = asksForClip q
     rank = (rows) -> rankSongs(q,rows).filter (t) -> trustedSong(t) and (clip or not isClip(t))
+    if item?.album and /\bsoundtrack\b/i.test(item.album)
+      album = item.album.replace(/\s*\(original (?:game )?soundtrack\)$/i,'')
+      rows = await discover "#{item.artist} #{album} #{item.title}"
+      signal.throwIfAborted()
+      matches = rows.filter (t) -> albumUpload(item,t)
+      return matches if matches.length
     songs = await discover q
     signal.throwIfAborted()
+    if item?.album
+      uploads = songs.filter (t) -> albumUpload(item,t)
+      return uploads if uploads.length
     hits = rank songs
     if edit = ambiguousEdit(q,songs,hits)
       confirmed = await albumEdition(edit,signal).catch(-> null)

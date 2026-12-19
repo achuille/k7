@@ -123,6 +123,13 @@ export sameEdition = (a,b) ->
   return true if a.url and a.url is b.url
   [x,y] = [a,b].map norm
   Math.abs(a.duration-b.duration)<=2 and x.clip is y.clip and x.artist is y.artist and x.title is y.title and x.mods is y.mods
+# Soundtrack uploads often put the album before the track name.
+export albumUpload = (record,song) ->
+  return false unless record.album and record.duration and song.provider is 'video'
+  album = normalize record.album.replace(/\s*\(original (?:game )?soundtrack\)$/i,'')
+  return false unless album and normalize(song.artist) is normalize(record.artist)
+  return false unless normalize(song.title) in ["#{album} official #{normalize(record.title)}", "#{album} #{normalize(record.title)}"]
+  song.duration >= 32 and Math.abs(song.duration-record.duration)<=3
 export catalogMatch = (record,candidate) ->
   return false if record.duration and Math.abs(record.duration-candidate.duration)>Math.max(3,record.duration*0.012)
   [r,c] = [record,candidate].map norm

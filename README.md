@@ -17,7 +17,7 @@ Join a voice channel and type `/play` in the text channel where you want the pla
 
 To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
-Spotify and Apple Music supply track details. K7 looks for a full recording and skips unavailable tracks. It never plays store previews.
+Paste an Apple Music, Spotify or Deezer album link into `/play` or `/album`. K7 checks the artist, titles, order and durations against a YouTube Music release or an artist playlist. If the full album is unavailable, K7 looks up individual recordings. It skips store previews and stops the import after two consecutive failures.
 
 ## Run locally
 

@@ -5,13 +5,16 @@ const clock = `function audioCycleStep() {
   if (nextTime < 0) return;
   const tick = audioCycleInterval;
   const now = performance.now();
-  if (now - nextTime >= FRAME_LENGTH) nextTime = now;
-  nextTime += FRAME_LENGTH;
+  // Keep the 48 kHz timeline through short stalls. Bound the backlog after a long suspend.
+  nextTime = Math.max(nextTime, now - 3 * FRAME_LENGTH) + FRAME_LENGTH;
   for (const player of audioPlayers.filter(p => p.checkPlayable())) {
     player._stepPrepare();
     player._stepDispatch();
   }
-  if (nextTime >= 0 && tick === audioCycleInterval) audioCycleInterval = setTimeout(audioCycleStep, Math.max(1, nextTime - performance.now()));
+  if (nextTime < 0 || tick !== audioCycleInterval) return;
+  // Ease back to the deadline by at most 3 ms per packet, even when preparation ran late.
+  const sent = performance.now();
+  audioCycleInterval = setTimeout(audioCycleStep, Math.max(FRAME_LENGTH - 3, nextTime - sent));
 }
 `;
 for (const path of [createRequire(import.meta.url).resolve('@discordjs/voice'), new URL(import.meta.resolve('@discordjs/voice'))]) {

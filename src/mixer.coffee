@@ -12,18 +12,21 @@ export samples = (buffer) ->
   buffer = Buffer.from buffer if buffer.byteOffset & 1
   new Int16Array buffer.buffer, buffer.byteOffset, buffer.length / 2
 
-export mixFrame = (music) ->
+master = (music, pcm) ->
   return silence unless music
-  out = samples pcm = Buffer.allocUnsafe FRAME_BYTES
+  out = samples pcm
   input = samples music
   out[i] = Math.round(input[i] * 0.8) for i in [0...out.length] by 1
   pcm
+
+export mixFrame = (music) -> master music, Buffer.allocUnsafe FRAME_BYTES
 
 # One transport clock and Opus encoder across seamless transitions.
 export class Mixer extends AudioPlayer
   constructor: (connection) ->
     super behaviors: maxMissedFrames: 1500
     @encoder = createEncoder()
+    @pcm = Buffer.allocUnsafe FRAME_BYTES
     connection.subscribe this
     @on 'error', ->
     @on 'idle', => @encoder = undefined
@@ -42,7 +45,7 @@ export class Mixer extends AudioPlayer
           @emit 'buffer', @state.rebuffering = false if @state.rebuffering
           @encoder ?= createEncoder()
           frame = resource.mix frame if resource.mix
-          return Buffer.from @encoder.encode mixFrame frame
+          return Buffer.from @encoder.encode master frame, @pcm
         unless finished
           @emit 'buffer', @state.rebuffering = true if ++misses is 3 and resource.mix
           return null

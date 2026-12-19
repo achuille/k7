@@ -236,3 +236,31 @@ test('first join trims extra digital silence without changing the next song', as
   assert.equal(await leadingZeros(current),0);
   assert.ok(await leadingZeros(load('next'))>=19);
 });
+
+test('two consecutive failures stop only the broken import and notify once', {timeout:5000}, async t=>{
+  const session=new MusicSession(new Connection(),'test',()=>{});
+  t.after(()=>session.close());
+  const attempts=new Set(), notices=[];
+  const album=Array.from({length:42},(_,i)=>({name:String(i),openSource(){
+    attempts.add(i);
+    throw Error('unavailable');
+  }}));
+  session.enqueueMany(album,name=>notices.push(name));
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=2','-f','wav','pipe:1']);
+  session.enqueue({name:'Other request',openSource:()=>Readable.from([wav])},()=>assert.fail());
+  await once(session.player,'playing',{signal:t.signal});
+  assert.equal(session.current.name,'Other request');
+  assert.deepEqual([...attempts],[0,1]);
+  assert.equal(notices.length,1);
+});
+
+test('stop cancels the album before any late failures can advance it', async()=>{
+  const session=new MusicSession(new Connection(),'test',()=>{});
+  let notices=0;
+  session.enqueueMany(Array(42).fill({name:'Unavailable',openSource(){throw Error('offline')}}),()=>notices++);
+  session.close();
+  await wait(50);
+  assert.equal(notices,0);
+  assert.equal(session.queue.length,0);
+  assert.equal(session.current,undefined);
+});

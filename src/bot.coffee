@@ -56,7 +56,10 @@ connect = ({guild,channel:output},channel) ->
   s.panel = new VoicePanel output,s
   s.voiceStatus = new VoiceStatus channel,s
   s.hasAudience = -> guild.voiceStates.cache.some (state) -> state.channelId is channel.id and state.id isnt client.user.id and not state.member?.user.bot
-  s.reportFailure = (name,track) -> s.panel.channel.send("Couldn’t play · #{trackLabel(track or {name})}").catch(->) unless s.closed
+  s.reportFailure = (name,track) ->
+    return if s.closed
+    if track.batch then s.panel.show 'player',0,null,"Couldn’t play · #{trackLabel(track)}"
+    else s.panel.channel.send("Couldn’t play · #{trackLabel(track)}").catch(->)
   sessions.set guild.id,s
   s.advance()
   s

@@ -79,8 +79,9 @@ export class MusicSession
     true
   enqueueMany: (tracks, notify, next = false) ->
     return false if @closed or not tracks.length or @queue.length + tracks.length > QUEUE_LIMIT
+    batch = {failures:0} if tracks.length > 1
     entries = tracks.map (track) =>
-      entry = {...track,notify,id:crypto.randomUUID()}
+      entry = {...track,batch,notify,id:crypto.randomUUID()}
       entry.describe = (details) =>
         Object.assign entry,details
         @changed() unless @closed
@@ -118,13 +119,23 @@ export class MusicSession
   finish: (track, failed = false, seamless = false) ->
     return unless track and track is @current
     @rememberTrack() unless failed
+    batch = track.batch
+    if batch
+      if failed
+        batch.failures++
+        if batch.failures >= 2
+          @queue = @queue.filter (entry) -> entry.batch isnt batch
+          @takeIntro() if @prepared?.metadata.batch is batch
+      else batch.failures = 0
     Object.assign this, current: undefined, failure: (if failed then track.name else undefined)
     @controller.abort()
     if seamless then @advance()
     else
       @player.stop true
       @changed()
-      track.notify? track.name, track if failed
+      if failed and not batch?.notified
+        if batch then batch.notified = true
+        track.notify? track.name, track
       queueMicrotask => @advance()
     true
   skip: -> @finish @current

@@ -132,3 +132,49 @@ test('uploaded album files take priority by exact song ID and reject previews an
   assert.deepEqual(await buffer(track(123).openSource(t.signal)), await readFile(path));
   for (const id of [456,789,999]) await assert.rejects(buffer(track(id).openSource(t.signal)));
 });
+
+test('folder imports verify tags, guest artist, album and duration without requiring renamed files', async t => {
+  const {mkdtemp, mkdir, rm, readFile} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {execFileSync} = await import('node:child_process');
+  const {buffer} = await import('node:stream/consumers');
+  const root = await mkdtemp(join(tmpdir(), 'k7-tags-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const record = {artist:'Ninajirachi & Cannelle',title:'Fuck Mon Ordinateur',duration:185.471,
+    album:'I Love My Computer, All My Friends Are Inside It',catalogUrl:'https://music.apple.com/fr/song/6834948909'};
+  const dir = join(root,'Ninajirachi',record.album);
+  await mkdir(dir,{recursive:true});
+  const path = join(dir,'06 '+record.title+'.flac');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=185.471',
+    '-metadata','title='+record.title,'-metadata','album='+record.album,'-metadata','artist='+record.artist,path]);
+  const audio = new PublicAudio('stub', root);
+  audio.candidates = async () => [];
+  const play = overrides => buffer(audio.fromCatalog({...record,...overrides}).openSource(t.signal));
+  assert.deepEqual(await play({}),await readFile(path));
+  for (const change of [{title:'Fuck My Computer'},{artist:'Ninajirachi & Someone Else'},{duration:190.6},{album:'Another album'}]) {
+    await assert.rejects(play(change), /No matching album recording/);
+  }
+});
+
+test('a matched track with a failed stream is distinct from an absent match', async t => {
+  const record = {artist:'Ninajirachi & Cannelle',title:'Fuck Mon Ordinateur',duration:185.471};
+  const audio = new PublicAudio('stub');
+  audio.candidates = async q => q.includes('Cannelle') ? [] : [{...record,artist:'Ninajirachi',duration:186,url:'recording'}];
+  audio.openResolved = () => { throw Error('provider-specific private details'); };
+  await assert.rejects(text(audio.fromCatalog(record).openSource(t.signal)), {code:'K7_SOURCE',message:'Audio source unavailable.'});
+  audio.candidates = async () => [];
+  await assert.rejects(text(audio.fromCatalog(record).openSource(t.signal)), {code:'K7_MATCH'});
+});
+
+test('single Apple links keep the album used by local file matching', async t => {
+  const {catalogSong} = await import('../dist/collections.js');
+  const url = 'https://music.apple.com/fr/song/6834948909';
+  t.mock.method(globalThis,'fetch',async () => Response.json({results:[{
+    trackId:6834948909, trackName:'Fuck Mon Ordinateur', artistName:'Ninajirachi & Cannelle',
+    collectionName:'I Love My Computer, All My Friends Are Inside It', trackTimeMillis:185471
+  }]}));
+  const result = await catalogSong({id:'6834948909',country:'fr',service:'Apple Music',url},t.signal);
+  assert.equal(result.album,'I Love My Computer, All My Friends Are Inside It');
+  assert.equal(result.catalogUrl,url);
+});

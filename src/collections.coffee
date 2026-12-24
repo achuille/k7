@@ -85,7 +85,10 @@ item = (artist, title, catalogUrl, ms, image) ->
   cover = image?.replace('{w}', '300').replace('{h}', '300').replace('{f}', 'jpg').replace('100x100bb', '300x300bb')
   {artist, title, name: "#{artist} — #{title}", catalogUrl, duration: (ms / 1000 if ms), cover}
 apple = (path, params, signal) -> (await fetchJson(new URL("https://itunes.apple.com/#{path}?#{new URLSearchParams(params)}"), signal)).results
-appleItem = (t, url) -> item t.artistName, t.trackName, url, t.trackTimeMillis, t.artworkUrl100
+appleItem = (t, url) ->
+  song = item t.artistName, t.trackName, url, t.trackTimeMillis, t.artworkUrl100
+  song.album = t.collectionName if t.collectionName
+  song
 trackLink = (url) -> try identifyExternalLink url
 script = (html, pattern) ->
   for [, attrs, body] from html.matchAll(/<script\b([^>]*)>(.*?)<\/script>/gs) when pattern.test(attrs)

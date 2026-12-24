@@ -51,7 +51,7 @@ decode = (resource) ->
         yield chunk
       played = bytes / 192000
       return if played > start and await completed and Math.min(1800, track.duration or 0) - played <= 2
-      throw Error 'Piste illisible.'
+      throw Object.assign Error('Invalid audio.'),code:(if played then 'K7_SHORT' else 'K7_DECODE')
     catch error
       throw error if attempt or signal.aborted
     finally
@@ -87,5 +87,5 @@ export openAudio = (track, controller, onFailure, {trim = 30} = {}) ->
   resource = {playbackDuration: 0, metadata: track, complete: false, controller}
   pcm = levelFrames frames(decode(resource), 25, track, trim), resource
   stream = resource.playStream = Readable.from pcm, signal: controller.signal, highWaterMark: 300
-  stream.on('error', -> onFailure resource unless controller.signal.aborted).read 0
+  stream.on('error', (err) -> onFailure resource,err unless controller.signal.aborted).read 0
   resource

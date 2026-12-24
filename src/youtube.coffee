@@ -144,7 +144,13 @@ export raceAudio = (signal,sources) ->
     tasks = jobs.map (job,i) -> first(job,i).catch (err) ->
       jobs[i+1]?.gate.resolve()
       throw err
-    winner = await Promise.race [Promise.any(tasks).catch(-> null),once(signal,'abort',signal:stopped.signal)]
+    attempt = Promise.any(tasks).catch ({errors}) ->
+      signal.throwIfAborted()
+      throw errors[0] if errors.length and errors.every (e) -> e?.code is 'K7_MATCH'
+      mismatch = errors.find (e) -> e?.code is 'K7_DURATION'
+      throw mismatch if mismatch
+      throw Object.assign Error('Audio source unavailable.'),code:'K7_SOURCE'
+    winner = await Promise.race [attempt,once(signal,'abort',signal:stopped.signal)]
     signal.throwIfAborted()
     winner
   finally

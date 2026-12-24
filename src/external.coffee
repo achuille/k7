@@ -55,7 +55,7 @@ export class PublicAudio
         if item
           hits = (await @candidates(query,scope,item)).filter (t) ->
             (not matched or t.url isnt matched.url) and (catalogMatch(item,t) or albumUpload(item,t))
-        throw Error('No matching album recording.') if hits and not hits.length
+        throw Object.assign(Error('No matching album recording.'),code:'K7_MATCH') if hits and not hits.length
         @search query,scope,report,retry,hits
       openAlbum = (song) => (scope,report) => @search name,scope,report,false,[song]
       library = @library
@@ -104,7 +104,7 @@ export class PublicAudio
     throw Error(unavailable) unless best = songs[0]
     track = (retry and songs.find((t) -> t.url isnt best.url and sameEdition(best,t))) or best
     describe = (data) ->
-      throw Error(unavailable) unless data.duration>=32 and Math.abs(track.duration-data.duration)<=2
+      throw Object.assign(Error(unavailable),code:'K7_DURATION') unless data.duration>=32 and Math.abs(track.duration-data.duration)<=2
       info? data
     yield from await @openResolved track.url,signal,describe
   openResolved: (url,signal,info= ->) ->

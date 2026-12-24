@@ -21,7 +21,9 @@ Paste an Apple Music, Spotify or Deezer album link into `/play` or `/album`. K7 
 
 ## Local recordings
 
-K7 checks your own files first. Set `MUSIC_LIBRARY` to a dedicated folder, or use the `music` folder in K7’s Home Assistant app configuration. Name each file after its track ID, such as `apple-1703895346.flac`, `spotify-<track-id>.mp3` or `deezer-<track-id>.m4a`. K7 also accepts WAV and Ogg. It checks the duration against the catalog and ignores symbolic links.
+K7 checks your own files first. Set `MUSIC_LIBRARY` to a dedicated folder, or use the `music` folder in K7’s Home Assistant app configuration. Albums can keep their `Artist/Album/06 Title.flac` layout. K7 verifies the artist, album, title and duration. A subscription entry alone supplies no local audio.
+
+You can also put files named by track ID at the root, such as `apple-1703895346.flac`, `spotify-<track-id>.mp3` or `deezer-<track-id>.m4a`. K7 accepts WAV and Ogg too. It checks the duration and ignores symbolic links.
 
 ## Run locally
 

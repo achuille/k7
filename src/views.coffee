@@ -21,21 +21,22 @@ export playerCard = (panel) ->
   playing = status is 'playing'
   joining = connection and connection.state.status isnt 'ready'
   held = queue[0]?.batch?.held
+  issue = (if held then queue[0].batch.problem else failure) unless t or pendingMusic
   [state,color] = switch
     when joining then ['Connecting',0x5865f2]
     when paused then ['Paused',0xf3b754]
     when playing then [(if rebuffering then 'Buffering' else 'Now playing'),0xff501e]
     when t or pendingMusic then [(if t and not t.resolving then 'Loading' else 'Searching'),0x5865f2]
     when held then ['Queue on hold',0xf3b754]
-    when failure then ['Couldn’t play',0xe44c59]
+    when failure then [failure.reason,0xe44c59]
     else ['Ready',0x5865f2]
   fields = []
   lines = []
   controls = []
-  title = t?.title or t?.name or (failure unless held)
+  title = t?.title or t?.name or issue?.name
   if held and not t
     count = queue[0].batch.failures
-    lines.push "#{count} tracks unavailable."
+    lines.push "#{count} skipped · #{issue?.reason or 'Couldn’t play'}"
     controls.push buttons(panel,["continue:#{queue[0].id}",clip('Continue with '+(queue[0].title or queue[0].name),65),Primary])
   if t
     lines.push label(t.artist) if t.artist and not hasArtistPrefix(title,t.artist)
@@ -56,7 +57,7 @@ export playerCard = (panel) ->
   add = if t then ['add','Add to queue',Success,false,'➕'] else ['add','Play',Success,false,'▶️']
   more = if t then ['next','Play next',Secondary,false,'⤴️'] else ['stop','Leave',Danger]
   controls.push buttons(panel,add,more,['view:queue:0',"Queue · #{queue.length}",Secondary,false,'🎵'])
-  card {author:{name:state},color,title:(label(title) if title),url:link(t),description:lines.join('\n\n') or undefined,fields},controls
+  card {author:{name:state},color,title:(label(title) if title),url:link(t) or issue?.url,description:lines.join('\n\n') or undefined,fields},controls
 export queueCard = (session,view='queue',index=0,selection) ->
   {current,player,panel,queue,history} = session
   prior = view is 'history'

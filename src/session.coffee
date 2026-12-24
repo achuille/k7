@@ -8,6 +8,13 @@ import {within} from './discovery.js'
 HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration']
 held = (entry) -> Boolean entry?.batch?.held
 activeFirst = (a,b) -> held(a) - held(b)
+failureText = new Map [
+  ['K7_MATCH','No matching recording']
+  ['K7_DURATION','Wrong track length']
+  ['K7_SOURCE','Audio source unavailable']
+  ['K7_SHORT','Incomplete audio']
+  ['K7_DECODE','Invalid audio file']
+]
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
@@ -31,9 +38,11 @@ export class MusicSession
     return intro if track and intro?.metadata is track
     intro?.controller.abort()
   load: (entry) ->
-    onFailure = (failed) =>
+    onFailure = (failed,err) =>
       if @prepared is failed then @takeIntro()
-      else if @controller is failed.controller then @finish entry, true
+      else if @controller is failed.controller
+        entry.problem = failureText.get(err?.code) or 'Audio source unavailable'
+        @finish entry, true
     trim = if entry is @current and not @history.length then 60 else 30
     resource = openAudio entry, new AbortController, onFailure, {trim}
     resource.mix = (frame) => @mix resource, frame
@@ -129,7 +138,10 @@ export class MusicSession
       return if signal.aborted or @current isnt track
       @player.play resource
       await entersState @player, 'playing', deadline unless @player.state.status is 'playing'
-    catch then @finish track, true
+    catch
+      return if signal.aborted or @current isnt track
+      track.problem = if @connection.state.status is Voice.Ready then 'Playback timed out' else 'Voice connection failed'
+      @finish track, true
   finish: (track, failed = false, seamless = false) ->
     return unless track and track is @current
     @rememberTrack() unless failed
@@ -143,7 +155,10 @@ export class MusicSession
           @queue.sort activeFirst
           @takeIntro() if @prepared?.metadata.batch is batch
       else batch.failures = 0
-    Object.assign this, current: undefined, failure: (if failed then track.name else undefined)
+    if failed
+      problem = {name:track.name,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
+      batch.problem = problem if batch
+    Object.assign this, current: undefined, failure: problem
     @controller.abort()
     if seamless then @advance()
     else

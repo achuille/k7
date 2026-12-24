@@ -329,3 +329,23 @@ test('a failed import holds its tail without spinning and can continue exactly o
   assert.equal(session.current.name, '4');
   assert.equal(session.queue.length, 16);
 });
+
+test('player shows a safe reason and the official link for a failed recording', {timeout: 5000}, async t => {
+  const {playerCard} = await import('../dist/views.js');
+  const session = new MusicSession(new Connection(), 'test', () => {});
+  t.after(() => session.close());
+  const catalogUrl = 'https://music.apple.com/fr/song/6834948909';
+  for (const [code, label] of [['K7_MATCH','No matching recording'],['K7_SOURCE','Audio source unavailable'],
+    ['K7_DURATION','Wrong track length'],['INVALID','Invalid audio file']]) {
+    const failure = Promise.withResolvers();
+    session.enqueue({name:'Title', catalogUrl, openSource() {
+      if (code === 'INVALID') return Readable.from([Buffer.from('bad file')]);
+      throw Object.assign(Error('sensitive provider message'), {code});
+    }}, failure.resolve);
+    await failure.promise;
+    const card = playerCard({session, instance:'test'});
+    assert.equal(card.embeds[0].author.name, label);
+    assert.equal(card.embeds[0].url, catalogUrl);
+    assert.doesNotMatch(JSON.stringify(card), /sensitive provider/);
+  }
+});

@@ -1,6 +1,6 @@
 name: K7
 slug: k7
-version: "3.2.4"
+version: "3.2.5"
 description: Discord music player
 arch: [amd64]
 startup: application

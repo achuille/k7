@@ -9,6 +9,7 @@ import {catalogSong} from './collections.js'
 import {releaseTrack} from './releases.js'
 import {ReplayCache} from './replay.js'
 import {bandcampAudio} from './bandcamp.js'
+import {localRecording} from './library.js'
 
 formats = ['bestaudio[protocol^=http]','bestaudio','best[protocol^=http]','best']
 export AUDIO_FORMATS = formats.map((f) -> f+'[format_id!*=_preview]').join('/')
@@ -19,7 +20,7 @@ queryName = (q) ->
   q.trim()
 
 export class PublicAudio
-  constructor: (@binary='yt-dlp') ->
+  constructor: (@binary='yt-dlp', @library=process.env.MUSIC_LIBRARY) ->
     @replays = new ReplayCache()
     @youtube = new YouTubeResolver() if @binary is 'yt-dlp'
   track: (key,details,open) ->
@@ -57,7 +58,11 @@ export class PublicAudio
         throw Error('No matching album recording.') if hits and not hits.length
         @search query,scope,report,retry,hits
       openAlbum = (song) => (scope,report) => @search name,scope,report,false,[song]
+      library = @library
       stream = ->
+        if library and item
+          local = await localRecording library,item,signal
+          return yield from local if local
         matched = await releaseTrack(album,index,signal) if album and not retry
         sources = ([open(query,matched)] for query in [name,...alternatives])
         sources.unshift [openAlbum(matched),1400] if matched

@@ -17,7 +17,11 @@ Join a voice channel and type `/play` in the text channel where you want the pla
 
 To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
-Paste an Apple Music, Spotify or Deezer album link into `/play` or `/album`. K7 checks the artist, titles, order and durations against a YouTube Music release or an artist playlist. If the full album is unavailable, K7 looks up individual recordings. It skips store previews and stops the import after two consecutive failures.
+Paste an Apple Music, Spotify or Deezer album link into `/play` or `/album`. K7 skips unavailable tracks. After three consecutive failures, or two if another request is waiting, it holds the remaining tracks. Choose **Continue** or type `/resume` to pick up where it stopped. New requests play first.
+
+## Local recordings
+
+K7 checks your own files first. Set `MUSIC_LIBRARY` to a dedicated folder, or use the `music` folder in K7’s Home Assistant app configuration. Name each file after its track ID, such as `apple-1703895346.flac`, `spotify-<track-id>.mp3` or `deezer-<track-id>.m4a`. K7 also accepts WAV and Ogg. It checks the duration against the catalog and ignores symbolic links.
 
 ## Run locally
 

@@ -111,3 +111,24 @@ test('soundtrack videos require the album, performer, title and full duration', 
   for(const change of [{artist:'Other'},{duration:30},{duration:365},{title:upload.title+' Remix'},{title:'Other [Official] - Praise the Lamb'}])
     assert.equal(albumUpload(item,{...upload,...change}),false);
 });
+
+test('uploaded album files take priority by exact song ID and reject previews and symlinks', async t => {
+  const {mkdtemp, writeFile, rm, symlink} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {execFileSync} = await import('node:child_process');
+  const {buffer} = await import('node:stream/consumers');
+  const root = await mkdtemp(join(tmpdir(), 'k7-library-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const audio = new PublicAudio(process.execPath, root);
+  const silence = seconds => execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d='+seconds,'-f','flac','pipe:1']);
+  const path = join(root, 'apple-123.flac');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=60',path]);
+  await symlink(path, join(root,'apple-456.flac'));
+  await writeFile(join(root,'apple-789.flac'),silence(10));
+  const track = id => audio.fromCatalog({name:'Title',title:'Title',artist:'Artist',duration:60,catalogUrl:'https://music.apple.com/fr/song/'+id});
+  audio.candidates = async () => [];
+  const {readFile} = await import('node:fs/promises');
+  assert.deepEqual(await buffer(track(123).openSource(t.signal)), await readFile(path));
+  for (const id of [456,789,999]) await assert.rejects(buffer(track(id).openSource(t.signal)));
+});

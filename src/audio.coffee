@@ -53,7 +53,7 @@ decode = (resource) ->
       return if played > start and await completed and Math.min(1800, track.duration or 0) - played <= 2
       throw Object.assign Error('Invalid audio.'),code:(if played then 'K7_SHORT' else 'K7_DECODE')
     catch error
-      throw error if attempt or signal.aborted
+      throw error if attempt or signal.aborted or error.code is 'K7_MATCH'
     finally
       source?.destroy()
       abort?[Symbol.dispose]()

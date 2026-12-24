@@ -89,6 +89,18 @@ appleItem = (t, url) ->
   song = item t.artistName, t.trackName, url, t.trackTimeMillis, t.artworkUrl100
   song.album = t.collectionName if t.collectionName
   song
+artistTracks = (songs,country) ->
+  distinct = []
+  for song in songs when song.trackName and song.artistName and song.trackId
+    track = appleItem song,"https://music.apple.com/#{country}/song/#{song.trackId}"
+    prior = distinct.find (other) ->
+      other.catalogUrl is track.catalogUrl or (other.title is track.title and other.artist is track.artist and other.explicitness is song.trackExplicitness and
+        Math.abs(other.duration-track.duration) <= 1)
+    if prior
+      (prior.alternates ?= []).push track unless prior.catalogUrl is track.catalogUrl
+    else if distinct.length < 10
+      distinct.push {...track,explicitness:song.trackExplicitness}
+  distinct
 trackLink = (url) -> try identifyExternalLink url
 script = (html, pattern) ->
   for [, attrs, body] from html.matchAll(/<script\b([^>]*)>(.*?)<\/script>/gs) when pattern.test(attrs)
@@ -154,14 +166,14 @@ load = ({provider, kind, value, country, url}, signal) ->
       {name, total, tracks: entries?.flatMap(extractTrack)}
     else
       artist = provider is 'apple artist'
-      limit = if artist then 10 else QUEUE_LIMIT + 1
+      limit = if artist then 30 else QUEUE_LIMIT + 1
       rows = await apple 'lookup', {id: value, country, entity: 'song', limit}, signal
       songs = rows.filter (t) -> t.kind is 'song'
-      songs.sort((a, b) -> a.discNumber - b.discNumber or a.trackNumber - b.trackNumber) unless artist
+      return {name:rows[0]?.artistName, tracks:artistTracks(songs,country)} if artist
+      songs.sort (a, b) -> a.discNumber - b.discNumber or a.trackNumber - b.trackNumber
       tracks = for t in songs[...limit]
         appleItem t, if t.trackId then "https://music.apple.com/#{country}/song/#{t.trackId}" else url
-      name = if artist then rows[0]?.artistName else rows[0]?.collectionName
-      {name, artist:(rows[0]?.artistName unless artist), total: (rows[0]?.trackCount unless artist), tracks}
+      {name:rows[0]?.collectionName,artist:rows[0]?.artistName,total:rows[0]?.trackCount,tracks}
 
 export resolveCollection = (request, signal = AbortSignal.timeout(12000)) ->
   key = JSON.stringify request
@@ -175,10 +187,12 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000)) ->
     {name, artist, tracks, total} = await load request, signal
     throw Error 'No public tracks found.' unless tracks?.length
     throw Error 'Collection exceeds the 200-track limit.' if tracks.length > QUEUE_LIMIT or Number(total) > QUEUE_LIMIT
-    if request.provider in ['apple album','deezer'] or request.kind is 'album'
+    kind = request.kind or request.provider.split(' ').at(-1)
+    kind = 'album' if request.provider is 'deezer'
+    if kind is 'album'
       t.album = name for t in tracks
       artist ?= tracks[0].artist
-    result = {artist,name: name or 'Collection', tracks, url: request.url or request.value, total: Number(total) or tracks.length}
+    result = {kind,artist,name: name or 'Collection', tracks, url: request.url or request.value, total: Number(total) or tracks.length}
   cache.set key, result
   result
 

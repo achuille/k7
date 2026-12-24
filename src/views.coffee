@@ -20,13 +20,16 @@ export playerCard = (panel) ->
   paused = status is 'paused'
   playing = status is 'playing'
   joining = connection and connection.state.status isnt 'ready'
-  held = queue[0]?.batch?.held
-  issue = (if held then queue[0].batch.problem else failure) unless t or pendingMusic
+  first = queue[0]?.batch
+  held = first?.held
+  retry = held and first.catalog
+  issue = (if held then first.problem else failure) unless t or pendingMusic
   [state,color] = switch
     when joining then ['Connecting',0x5865f2]
     when paused then ['Paused',0xf3b754]
     when playing then [(if rebuffering then 'Buffering' else 'Now playing'),0xff501e]
     when t or pendingMusic then [(if t and not t.resolving then 'Loading' else 'Searching'),0x5865f2]
+    when retry then ['Skipped tracks',0xf3b754]
     when held then ['Queue on hold',0xf3b754]
     when failure then [failure.reason,0xe44c59]
     else ['Ready',0x5865f2]
@@ -34,10 +37,11 @@ export playerCard = (panel) ->
   lines = []
   controls = []
   title = t?.title or t?.name or issue?.name
-  if held and not t
-    count = queue[0].batch.failures
-    lines.push "#{count} skipped · #{issue?.reason or 'Couldn’t play'}"
-    controls.push buttons(panel,["continue:#{queue[0].id}",clip('Continue with '+(queue[0].title or queue[0].name),65),Primary])
+  if held and not t and not pendingMusic
+    count = queue.filter((song) -> song.batch is first).length
+    lines.push issue?.reason or 'Couldn’t play'
+    action = if retry then "Retry #{count} #{if count is 1 then 'track' else 'tracks'}" else 'Continue with '+(queue[0].title or queue[0].name)
+    controls.push buttons(panel,["continue:#{queue[0].id}",clip(action,65),Primary])
   if t
     lines.push label(t.artist) if t.artist and not hasArtistPrefix(title,t.artist)
     fields.push {name:'Requested by',value:userMention(t.requestedBy),inline:true} if t.requestedBy
@@ -51,9 +55,11 @@ export playerCard = (panel) ->
     skip = if next then clip('Skip to '+(next.title or next.name),55) else 'Skip · End queue'
     toggle = if paused then ["toggle:#{t.id}",'Resume',Success,false,'▶️'] else ["toggle:#{t.id}",'Pause',Primary,not playing,'⏸️']
     controls.push buttons(panel,toggle,["skip:#{t.id}:#{next?.id or 'end'}",skip,Secondary,false,'⏭️'],['stop','Stop',Danger,false,'⏹️'])
-  waiting = ("#{i+1}. #{trackLabel(song)}" for song,i in queue[...3])
+  upcoming = queue.filter (song) -> if held then song.batch is first else not song.batch?.held
+  waiting = ("#{i+1}. #{trackLabel(song)}" for song,i in upcoming[...3])
   waiting.pop() while waiting.join('\n').length>1024
-  fields.push {name:"#{if held then 'On hold' else 'Up next'} · #{queue.length}",value:waiting.join('\n')} if waiting.length
+  group = if retry then 'Skipped' else if held then 'On hold' else 'Up next'
+  fields.push {name:"#{group} · #{upcoming.length}",value:waiting.join('\n')} if waiting.length
   add = if t then ['add','Add to queue',Success,false,'➕'] else ['add','Play',Success,false,'▶️']
   more = if t then ['next','Play next',Secondary,false,'⤴️'] else ['stop','Leave',Danger]
   controls.push buttons(panel,add,more,['view:queue:0',"Queue · #{queue.length}",Secondary,false,'🎵'])

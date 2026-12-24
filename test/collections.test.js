@@ -178,3 +178,45 @@ test('single Apple links keep the album used by local file matching', async t =>
   assert.equal(result.album,'I Love My Computer, All My Friends Are Inside It');
   assert.equal(result.catalogUrl,url);
 });
+
+test('Apple artist links import ten distinct recordings across releases without album grouping', async t => {
+  const song = (id, title, album='Album', duration=180000) => ({
+    trackId:id, kind:'song', artistName:'Artist', trackName:title, collectionName:album, trackTimeMillis:duration
+  });
+  const songs = [song(1,'Song'), song(2,'Song','Song - Single'), song(3,'Song (Remix)'), song(4,'Song','Live',220000),
+    ...Array.from({length:10},(_,i)=>song(i+5,'Track '+i))];
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(new URL(url).pathname,'/lookup');
+    return Response.json({results:[{artistName:'Artist'},...songs]});
+  });
+  const list = await resolveCollection(collectionRequest('https://music.apple.com/fr/artist/artist/2468'));
+  assert.equal(list.kind,'artist');
+  assert.equal(list.tracks.length,10);
+  assert.equal(list.tracks[0].alternates[0].catalogUrl,'https://music.apple.com/fr/song/2');
+  assert.equal(list.tracks[1].alternates,undefined);
+  assert.deepEqual(list.tracks.slice(0,4).map(s=>s.title),['Song','Song (Remix)','Song','Track 0']);
+  assert.ok(list.tracks.at(-1).catalogUrl.endsWith('/11'));
+  assert.ok(list.tracks.every(s=>!s.previewUrl && !s.url));
+});
+
+test('an artist list can use an authorized album copy of a single without contacting a music service', async t=>{
+  const {mkdtemp,readFile,rm} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {execFileSync} = await import('node:child_process');
+  const {buffer} = await import('node:stream/consumers');
+  const root = await mkdtemp(join(tmpdir(),'k7-artist-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const path = join(root,'apple-902.flac');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=33',path]);
+  const rows = ['Single','Album'].map((collectionName,i)=>({kind:'song',trackName:'Song',artistName:'Artist',
+    trackId:901+i,collectionName,trackTimeMillis:33000+i*30}));
+  const lookup = t.mock.method(globalThis,'fetch',async()=>Response.json({results:rows}));
+  const list = await resolveCollection(collectionRequest('https://music.apple.com/fr/artist/123421'));
+  assert.equal(list.tracks.length,1);
+  lookup.mock.mockImplementation(()=>assert.fail('audio request outside the library'));
+  const player = new PublicAudio('stub',root);
+  const track = player.fromCatalog(list.tracks[0]);
+  assert.deepEqual(await buffer(track.openSource(t.signal)),await readFile(path));
+  assert.equal(lookup.mock.callCount(),1);
+});

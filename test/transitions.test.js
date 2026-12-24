@@ -349,3 +349,73 @@ test('player shows a safe reason and the official link for a failed recording', 
     assert.doesNotMatch(JSON.stringify(card), /sensitive provider/);
   }
 });
+
+test('catalog lists pass a long gap, play later recordings in order and isolate misses', {timeout: 5500}, async t => {
+  const session = new MusicSession(new Connection(),'test',()=>{});
+  t.after(()=>session.close());
+  const wav = execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=2','-f','wav','pipe:1']);
+  const attempts = [], notices = [];
+  let restored = false;
+  const items = Array.from({length:8},(_,i)=>({
+    name:String(i), artist:'Artist', title:String(i), catalogUrl:'https://music.apple.com/fr/song/'+i,
+    openSource(){
+      attempts.push(i);
+      if(!restored && i<6) throw Object.assign(Error('no match'),{code:i===3?'K7_SOURCE':'K7_MATCH'});
+      return Readable.from([wav]);
+    }
+  }));
+  session.enqueueMany(items,name=>notices.push(name));
+  await once(session.player,'playing',{signal:t.signal});
+  assert.equal(session.current.name,'6');
+  assert.equal(session.queue[0].name,'7');
+  assert.deepEqual(notices,['0']);
+  assert.equal(attempts.filter(i=>i===0).length,1);
+  const next = once(session.player,'playing',{signal:t.signal});
+  session.skip();
+  await next;
+  assert.equal(session.current.name,'7');
+  session.skip();
+  await wait(60);
+  assert.equal(session.current,undefined);
+  assert.deepEqual(session.queue.map(t=>t.name),['0','1','2','3','4','5']);
+  assert.ok(session.queue.every(t=>t.batch.held));
+  assert.equal(session.prepared,undefined);
+  restored = true;
+  const playing = once(session.player,'playing',{signal:t.signal});
+  assert.equal(session.resumeBatch(session.queue[0].id),true);
+  await playing;
+  assert.equal(session.current.name,'0');
+  assert.equal(session.queue.length,5);
+});
+
+test('a fully unavailable catalog finishes one pass, gives another request priority and never loops', {timeout: 7000}, async t => {
+  const {playerCard} = await import('../dist/views.js');
+  const session = new MusicSession(new Connection(),'test',()=>{});
+  t.after(()=>session.close());
+  const wav = execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=2','-f','wav','pipe:1']);
+  const calls = [], notices = [];
+  const allHeld = Promise.withResolvers();
+  session.changed = () => {
+    if (!session.current && session.queue.length === 42 && session.queue.every(e=>e.batch?.held)) allHeld.resolve();
+  };
+  session.enqueueMany(Array.from({length:42},(_,i)=>({
+    name:'Recording '+i, artist:'Artist', title:'Track '+i, catalogUrl:'https://music.apple.com/fr/song/'+i,
+    openSource() { calls.push(i); throw Object.assign(Error('no match'),{code:'K7_MATCH'}); }
+  })), name=>notices.push(name));
+  session.enqueue({name:'Other request',openSource:()=>Readable.from([wav])},()=>assert.fail());
+  await once(session.player,'playing',{signal:t.signal});
+  assert.equal(session.current.name,'Other request');
+  assert.equal(session.queue[0].name,'Recording 2');
+  session.skip();
+  await allHeld.promise;
+  await session.advance();
+  await wait(100);
+  assert.equal(notices.length,1);
+  assert.equal(session.current,undefined);
+  assert.equal(session.queue.length,42);
+  assert.deepEqual([...new Set(calls)],Array.from({length:42},(_,i)=>i));
+  assert.equal(calls.filter(n=>n!==2).length,41);
+  assert.equal(playerCard({session,instance:'test'}).components[0].components[0].label,'Retry 42 tracks');
+  assert.equal(session.clearQueue(),true);
+  assert.equal(session.queue.length,0);
+});

@@ -42,7 +42,7 @@ export class MusicSession
       if @prepared is failed then @takeIntro()
       else if @controller is failed.controller
         entry.problem = failureText.get(err?.code) or 'Audio source unavailable'
-        @finish entry, true
+        @finish entry, 'recording'
     trim = if entry is @current and not @history.length then 60 else 30
     resource = openAudio entry, new AbortController, onFailure, {trim}
     resource.mix = (frame) => @mix resource, frame
@@ -99,7 +99,9 @@ export class MusicSession
     true
   enqueueMany: (tracks, notify, next = false) ->
     return false if @closed or not tracks.length or @queue.length + tracks.length > QUEUE_LIMIT
-    batch = {failures:0} if tracks.length > 1
+    if tracks.length > 1
+      catalog = tracks.every (t) -> t.artist and t.title and t.catalogUrl
+      batch = {failures:0,catalog}
     entries = tracks.map (track) =>
       entry = {...track,batch,notify,id:crypto.randomUUID()}
       entry.describe = (details) =>
@@ -141,23 +143,38 @@ export class MusicSession
     catch
       return if signal.aborted or @current isnt track
       track.problem = if @connection.state.status is Voice.Ready then 'Playback timed out' else 'Voice connection failed'
-      @finish track, true
+      @finish track, if @connection.state.status is Voice.Ready then 'recording' else 'voice'
+  deferRecording: (track,batch,problem) ->
+    return if @queue.length >= QUEUE_LIMIT
+    unless batch.retry?.held
+      batch.retry = {held:true,catalog:true,failures:0}
+    retry = batch.retry
+    retry.failures++
+    retry.problem = problem
+    Object.assign track,batch:retry,id:crypto.randomUUID(),warmed:false
+    @queue.push track
+    # Give another request a turn during a run of failures, preserving both lists.
+    if batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry
+      @queue.sort (a,b) -> activeFirst(a,b) or (a.batch is batch) - (b.batch is batch)
+      @takeIntro() if @prepared and @prepared.metadata isnt @queue[0]
   finish: (track, failed = false, seamless = false) ->
     return unless track and track is @current
     @rememberTrack() unless failed
     batch = track.batch
+    if failed
+      problem = {name:track.name,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
     if batch
       if failed
         batch.failures++
-        # Give an isolated gap one more chance, but let other requests through first.
-        if batch.failures >= 3 or (batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry)
+        batch.problem = problem
+        # A missing recording says nothing about the next item in a catalog list.
+        if batch.catalog and failed is 'recording'
+          @deferRecording track,batch,problem
+        else if batch.failures >= 3 or (batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry)
           batch.held = true
           @queue.sort activeFirst
           @takeIntro() if @prepared?.metadata.batch is batch
       else batch.failures = 0
-    if failed
-      problem = {name:track.name,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
-      batch.problem = problem if batch
     Object.assign this, current: undefined, failure: problem
     @controller.abort()
     if seamless then @advance()

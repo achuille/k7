@@ -37,7 +37,7 @@ candidates = (root,key,{album,artist,title}) ->
     stem is normalize(title) or stem.replace(/^(?:\d+-)?\d+[ ._-]+/,'') is normalize(title)
   ({path:join(dir,f.name)} for f in found[...3])
 
-export localRecording = (root, item, signal) ->
+recording = (root, item, signal) ->
   key = recordingKey item.catalogUrl
   return unless key and 0 < item.duration <= 1800
   try
@@ -58,3 +58,10 @@ export localRecording = (root, item, signal) ->
       return createReadStream path, {signal,flags:constants.O_RDONLY | constants.O_NOFOLLOW}
     return
   catch then signal.throwIfAborted()
+
+export localRecording = (root, item, signal) ->
+  for track in [item,(item.alternates or [])...]
+    signal.throwIfAborted()
+    stream = await recording root,track,signal
+    return stream if stream
+  return

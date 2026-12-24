@@ -12,7 +12,7 @@ export fetchJson = (url,signal,body,headers={},fields) ->
   return fetchJson(url,signal,body,headers) if fields and r.status is 400
   throw Object.assign(Error('Search failed.'),status:r.status)
 
-normalize = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+export normalize = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
 words = (s) -> normalize(s).split(' ').filter(Boolean)
 cleanQuery = (q) -> normalize q.replace(/\b(?:lyrics?|paroles|official|officiel|audio|video|clip)\b/gi,'')
 exactTitle = (q,a,t) -> q in [t,"#{a} #{t}","#{t} #{a}"]
@@ -76,10 +76,21 @@ export albumEdition = (top,signal) ->
   return top if hit?.collectionName and not / - (single|ep)$/i.test(hit.collectionName) and
     normalize(hit.artistName) is s.artist and normalize(hit.trackName) is s.raw and
     Math.abs(hit.trackTimeMillis/1000-top.duration)<=2 and allowed(s.raw,s,s.mods)
+# Every typed word must have a counterpart, including the unfinished word.
+export fitsQuery = (q,artist,title='') ->
+  tokens = words "#{artist} #{title}"
+  joined = tokens.join ''
+  words(q).every (word) ->
+    (word.length >= 4 and joined.includes(word)) or tokens.some (token) ->
+      token.startsWith(word) or similar(word,token)
+
 export rankedChoices = (q,songs) ->
   all = rankSongs q,songs,suggestions:true
   first = if q.includes(' — ') then rankSongs(q,songs) else playable(all,songs,words(cleanQuery(q)).length,false)
-  if ambiguousEdit(q,songs,first) then [] else first.concat(all)
+  return [] if ambiguousEdit(q,songs,first)
+  relevant = all.filter (s) -> fitsQuery cleanQuery(q),s.artist,baseTitle(s)
+  preferred = first.filter (s) -> fitsQuery cleanQuery(q),s.artist,baseTitle(s)
+  [...new Map(preferred.concat(relevant).map((s) -> [s.url,s])).values()]
 export rankSongs = (q,songs,{suggestions}={}) ->
   request = normalize q
   clean = cleanQuery q
@@ -105,6 +116,7 @@ export rankSongs = (q,songs,{suggestions}={}) ->
     score += if song.provider is 'music' then 11 else if song.official then 7 else 0
     score += 15 if lead?.artist and artist is lead.artist and title is lead.title
     score += 11 if artist is clean or exactTitle(clean,artist,title)
+    score += 50 if artist and title and clean in ["#{artist} #{title}","#{title} #{artist}"]
     score += 3 if title.includes clean
     if s.clip then score += (if clip then 35 else -34)
     else score += 6 if song.topic or /\b(official audio|audio officiel|album version)\b/.test(raw)

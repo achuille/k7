@@ -162,7 +162,9 @@ export class MusicSession
     @rememberTrack() unless failed
     batch = track.batch
     if failed
-      problem = {name:track.name,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
+      {name,artist,title,duration} = track
+      problem = {name,artist,title,duration,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
+      track.issue = problem
     if batch
       if failed
         batch.failures++

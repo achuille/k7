@@ -122,3 +122,33 @@ test('expired or cross-channel modals cannot create a session or change the queu
   assert.deepEqual(sessions.get('server').queue,[]);
   sessions.clear();
 });
+
+test('album autocomplete, selection and typed submit all enqueue the same ordered release',async t=>{
+  const {sessions,handleCommand}=await offlineBot(t);
+  const {ChannelType}=await import('discord.js');
+  const channel={type:ChannelType.GuildVoice,id:'voice'};
+  const guild={id:'g',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
+  const queue=[];
+  sessions.set(guild.id,{channelId:channel.id,queue,current:{name:'Current'},
+    panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
+    playLabel:()=> 'Queued',enqueueMany:items=>queue.push(...items)});
+  const album={id:722106551,title:'Revengeseekerz',artist:{name:'Jane Remover'}};
+  t.mock.method(globalThis,'fetch',async input=>{
+    const u=new URL(input);
+    if(u.hostname==='itunes.apple.com') return Response.json({results:[]});
+    if(u.pathname==='/search/album') return Response.json({data:[album]});
+    assert.equal(u.pathname,'/album/722106551');
+    const data=['TWICE REMOVED','Psychoboost'].map((title,i)=>({title,artist:album.artist,id:21+i,duration:239}));
+    return Response.json({...album,tracks:{data},nb_tracks:data.length});
+  });
+  const query='jane remover revenge';
+  const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'album'};
+  const [choice]=await handleCommand({...base,isAutocomplete:()=>true,options:{getFocused:()=>query},respond:c=>c});
+  assert.equal(choice.name,'Revengeseekerz — Jane Remover');
+  for(const value of [choice.value,query]){
+    const reply=await handleCommand({...base,isAutocomplete:()=>false,isChatInputCommand:()=>true,
+      options:{getString:name=>name==='query'?value:null},deferReply:async()=>{},editReply:m=>m});
+    assert.match(reply,/Revengeseekerz.*2 tracks/);
+    assert.deepEqual(queue.splice(0).map(t=>t.title),['TWICE REMOVED','Psychoboost']);
+  }
+});

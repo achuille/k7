@@ -31,15 +31,15 @@ test('Census Designated keeps the artist and excludes same-length edits and pitc
   }
 });
 
-test('autocomplete is bounded even when both providers hang and responds to every key',async t=>{
-  let calls=0;
-  t.mock.method(globalThis,'fetch',async()=>{calls++;return new Promise(()=>{});});
+test('autocomplete is bounded even when all providers hang and responds to every key',async t=>{
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async url=>{calls.push(new URL(url).hostname);return new Promise(()=>{});});
   const replies=[];
   const request={guildId:'g',user:{id:'u'},respond:c=>replies.push(c)};
   const start=performance.now();
   await Promise.all(['pop','popl','popli','poplif','poplife'].map(q=>autocomplete(request,q,false)));
   assert.equal(replies.length,5);
-  assert.equal(calls,2);
+  assert.deepEqual(calls.sort(),['api.deezer.com','itunes.apple.com','music.youtube.com','www.youtube.com']);
   assert.equal(replies.at(-1)[0].value,'poplife');
   assert.ok(performance.now()-start<1050);
 });

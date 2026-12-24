@@ -1,8 +1,10 @@
 import {readFileSync} from 'node:fs'
 import {songInfo} from './youtube.js'
+import {librarySearch,searchCatalog} from './catalog-search.js'
+export {librarySearch}
 import {LRUCache} from 'lru-cache'
 import {bandcampPage, run} from './bandcamp.js'
-import {fetchJson, isHttps} from './discovery.js'
+import {fetchJson, isHttps, within} from './discovery.js'
 cache = new LRUCache max: 24, ttl: 90000
 export QUEUE_LIMIT = 200
 
@@ -22,11 +24,13 @@ export identifyExternalLink = (input) ->
     return {service:'Vimeo',url:'https://vimeo.com/'+m[1]}
   if m = /^open\.spotify\.com\/(?:intl-[a-z-]+\/)?track\/([a-z\d]{22})$/i.exec(key)
     return {service:'Spotify',id:m[1],url:'https://open.spotify.com/track/'+m[1]}
+  if m = /^(?:www\.)?deezer\.com\/(?:[a-z]{2}\/)?track\/(\d{1,20})$/.exec(key)
+    return {service:'Deezer',id:m[1],url:'https://www.deezer.com/track/'+m[1]}
   if m = /^music\.apple\.com\/([a-z]{2})\/(album|song)\/(?:[^/]+\/)?(\d{1,20})$/i.exec(key)
     album = m[2].toLowerCase() is 'album'
     id = if album then params.get('i') else m[3]
     return {service:'Apple Music',country:m[1],id,url:u.origin+path+(if album then '?i='+id else '')} if /^\d{1,20}$/.test(id)
-  throw Error 'Use a YouTube, SoundCloud, Bandcamp, Vimeo, Spotify or Apple Music track link.'
+  throw Error 'Use a YouTube, SoundCloud, Bandcamp, Vimeo, Spotify, Deezer or Apple Music track link.'
 
 keyOf = ({id, service, url}) -> if id then "#{service}:#{id}" else url
 text = (value) -> typeof value is 'string' and value.trim()
@@ -65,8 +69,8 @@ export collectionRequest = (input) ->
   if match = /^music\.apple\.com\/([a-z]{2})\/(artist|album)\/(?:[^/]+\/)?(\d+)$/.exec key
     [, country, kind, value] = match
     return {provider: "apple #{kind}", country, value, url} if kind is 'artist' or prefix?[1].toLowerCase() is 'album' or not searchParams.has('i')
-  if match = /^(?:www\.)?deezer\.com\/(?:[a-z]{2}\/)?album\/(\d{1,20})$/.exec key
-    return {provider:'deezer',value:match[1],url}
+  if match = /^(?:www\.)?deezer\.com\/(?:[a-z]{2}\/)?(album|artist)\/(\d{1,20})$/.exec key
+    return {provider:'deezer',kind:match[1],value:match[2],url}
   list = searchParams.get 'list'
   if /^[\w-]{2,100}$/.test(list or '') and /^(?:(?:www|music|m)\.)?youtube\.com\/(playlist|watch)$/.test(key)
     return {provider: 'extractor', value: "https://www.youtube.com/playlist?list=#{list}"} if prefix or key.endsWith('/playlist')
@@ -131,13 +135,6 @@ export parseApple = (html) ->
       if name and (link = trackLink(url))?.service is 'Apple Music' then {name, url: link.url} else []
   {name: schema?.name, total: schema?.numTracks, tracks}
 
-export librarySearch = (kind, term, signal) ->
-  artist = kind is 'artist'
-  rows = await apple 'search', {term, country: 'fr', entity: (if artist then 'musicArtist' else 'album'), limit: 8}, signal
-  for t from rows when id = (if artist then t.artistId else t.collectionId)
-    name = if artist then t.artistName else "#{t.collectionName} — #{t.artistName}"
-    {name: name[...100].toWellFormed(), value: "https://music.apple.com/fr/#{kind}/#{id}"}
-
 extractTrack = (t) ->
   return [] if not t or /^(private|premium_only|subscriber_only)$/.test(t.availability) or /^\[(private|deleted) video\]$/i.test(t.title)
   if link = trackLink(t.webpage_url) or trackLink(t.url)
@@ -149,9 +146,19 @@ load = ({provider, kind, value, country, url}, signal) ->
   switch provider
     when 'spotify' then parseSpotify await fetchHtml(value, signal), kind
     when 'deezer'
-      data = await fetchJson "https://api.deezer.com/album/#{value}",signal
-      tracks = for t in data.tracks?.data or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id)
-        item t.artist.name,t.title,"https://www.deezer.com/track/#{t.id}",t.duration*1000,data.cover_medium
+      artist = kind is 'artist'
+      path = if artist then "artist/#{value}/top?limit=30" else "album/#{value}"
+      data = await fetchJson "https://api.deezer.com/#{path}",signal
+      rows = if artist then data.data else data.tracks?.data
+      tracks = []
+      seen = new Set
+      for t in rows or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id) and not seen.has(t.id)
+        seen.add t.id
+        song = item t.artist.name,t.title,"https://www.deezer.com/track/#{t.id}",t.duration*1000,t.album?.cover_medium or data.cover_medium
+        song.album = t.album.title if t.album?.title
+        tracks.push song
+        break if artist and tracks.length is 10
+      return {name:tracks[0]?.artist,tracks} if artist
       {name:data.title,artist:data.artist?.name,tracks,total:data.nb_tracks}
     when 'apple playlist' then parseApple await fetchHtml(value, signal)
     when 'bandcamp'
@@ -180,15 +187,23 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000)) ->
   return hit if hit = cache.get key
   if request.provider.endsWith ' search'
     [kind] = request.provider.split ' '
-    [match] = await librarySearch kind, request.value, signal
+    hits = await searchCatalog kind, request.value, signal
+    [match] = hits
     throw Error "#{if kind is 'artist' then 'Artist' else 'Album'} not found." unless match
-    result = await resolveCollection collectionRequest(match.value), signal
+    try
+      result = await resolveCollection collectionRequest(match.url),within(3500,signal)
+    catch err
+      signal.throwIfAborted()
+      throw err if /200-track limit/.test err.message
+      hits = await searchCatalog kind, request.value, signal, true
+      alternate = hits.find (hit) -> hit.key is match.key and hit.apple isnt match.apple
+      throw err unless alternate
+      result = await resolveCollection collectionRequest(alternate.url),signal
   else
     {name, artist, tracks, total} = await load request, signal
     throw Error 'No public tracks found.' unless tracks?.length
     throw Error 'Collection exceeds the 200-track limit.' if tracks.length > QUEUE_LIMIT or Number(total) > QUEUE_LIMIT
     kind = request.kind or request.provider.split(' ').at(-1)
-    kind = 'album' if request.provider is 'deezer'
     if kind is 'album'
       t.album = name for t in tracks
       artist ?= tracks[0].artist
@@ -197,6 +212,12 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000)) ->
   result
 
 export catalogSong = ({service, country, id, url}, signal) ->
+  if service is 'Deezer'
+    track = await fetchJson "https://api.deezer.com/track/#{id}",signal
+    return unless String(track.id) is id and track.title and track.artist?.name and track.duration
+    song = item track.artist.name,track.title,url,track.duration*1000,track.album?.cover_medium
+    song.album = track.album.title if track.album?.title
+    return song
   if service is 'Spotify'
     return parseSpotify(await fetchHtml("https://open.spotify.com/embed/track/#{id}", signal), 'track').tracks?[0]
   rows = await apple 'lookup', {country, id, entity: 'song'}, signal

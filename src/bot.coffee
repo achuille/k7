@@ -1,6 +1,7 @@
 import { prepareDecoder } from './audio.js'
 import { ChannelType, Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js'
 import { joinVoiceChannel } from '@discordjs/voice'
+import { songMatches } from './catalog-search.js'
 import { PublicAudio } from './external.js'
 import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest, resolveCollection, catalogSong, pageTitle, QUEUE_LIMIT } from './collections.js'
 import { MusicSession } from './session.js'
@@ -37,7 +38,15 @@ lookup = (q) ->
       else {...makeTrack(item.url or item.name[...200]),name:item.name,catalogUrl:collection.url}
     return {collection,tracks}
   signal = AbortSignal.timeout 6500
-  track = if url(q) then makeTrack(q) else await audio.pick(q,signal)
+  if url q
+    track = makeTrack q
+  else
+    try track = await audio.pick(q,signal)
+    catch err
+      throw err unless err.message is 'No matching official recording.'
+      [hit] = await songMatches q,signal,true
+      throw err unless hit
+      track = makeTrack hit.url
   if track.external?.id
     song = await catalogSong(track.external,signal) or throw Error 'Track unavailable.'
     track = audio.fromCatalog song

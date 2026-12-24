@@ -250,6 +250,17 @@ test('two consecutive failures stop only the broken import and notify once', {ti
   session.enqueue({name:'Other request',openSource:()=>Readable.from([wav])},()=>assert.fail());
   await once(session.player,'playing',{signal:t.signal});
   assert.equal(session.current.name,'Other request');
+  assert.equal(session.queue.length,40);
+  assert.equal(session.prepared,undefined);
+  assert.ok(session.queue.every(entry=>entry.batch.held));
+  session.skip();
+  await wait(50);
+  assert.equal(session.current,undefined);
+  assert.equal(session.playLabel(),'Play');
+  session.enqueue({name:'New request',openSource:()=>Readable.from([wav])},()=>assert.fail());
+  await once(session.player,'playing',{signal:t.signal});
+  assert.equal(session.current.name,'New request');
+  assert.equal(session.queue.length,40);
   assert.deepEqual([...attempts],[0,1]);
   assert.equal(notices.length,1);
 });
@@ -263,4 +274,58 @@ test('stop cancels the album before any late failures can advance it', async()=>
   assert.equal(notices,0);
   assert.equal(session.queue.length,0);
   assert.equal(session.current,undefined);
+});
+
+test('two unavailable recordings do not discard the rest of a 20-track album', {timeout: 5000}, async t => {
+  const session = new MusicSession(new Connection(), 'test', () => {});
+  t.after(() => session.close());
+  const wav = execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','anullsrc=d=2','-f','wav','pipe:1']);
+  const notices = [];
+  session.enqueueMany(Array.from({length: 20}, (_, i) => ({
+    name: String(i + 1),
+    openSource() {
+      if (i === 4 || i === 5) throw Error('unavailable');
+      return Readable.from([wav]);
+    }
+  })), name => notices.push(name));
+  for (let i = 1; i <= 4; i++) {
+    await once(session.player, 'playing', {signal: t.signal});
+    assert.equal(session.current.name, String(i));
+    session.skip();
+  }
+  await once(session.player, 'playing', {signal: t.signal});
+  assert.equal(session.current.name, '7');
+  assert.equal(session.queue.length, 13);
+  assert.deepEqual(notices, ['5']);
+});
+
+test('a failed import holds its tail without spinning and can continue exactly once', {timeout: 5000}, async t => {
+  const {playerCard} = await import('../dist/views.js');
+  const session = new MusicSession(new Connection(), 'test', () => {});
+  t.after(() => session.close());
+  const attempts = new Set(), notices = [];
+  const wav = execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','anullsrc=d=2','-f','wav','pipe:1']);
+  const held = Promise.withResolvers();
+  session.changed = () => {
+    if (!session.current && session.queue[0]?.batch?.held) held.resolve();
+  };
+  session.enqueueMany(Array.from({length: 20}, (_, i) => ({name: String(i + 1), openSource() {
+    attempts.add(i);
+    if (i < 3) throw Error('unavailable');
+    return Readable.from([wav]);
+  }})), name => notices.push(name));
+  await held.promise;
+  await session.advance();
+  assert.deepEqual([...attempts], [0,1,2]);
+  assert.equal(session.queue.length, 17);
+  assert.equal(notices.length, 1);
+  const card = playerCard({session, instance:'test'});
+  const id = session.queue[0].id;
+  assert.ok(card.components[0].components.some(b => b.custom_id === 'k7:test:continue:'+id));
+  assert.equal(session.resumeBatch('stale'), false);
+  assert.equal(session.resumeBatch(id), true);
+  assert.equal(session.resumeBatch(id), false);
+  await once(session.player, 'playing', {signal:t.signal});
+  assert.equal(session.current.name, '4');
+  assert.equal(session.queue.length, 16);
 });

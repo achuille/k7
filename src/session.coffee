@@ -6,6 +6,8 @@ import {QUEUE_LIMIT} from './collections.js'
 import {within} from './discovery.js'
 
 HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration']
+held = (entry) -> Boolean entry?.batch?.held
+activeFirst = (a,b) -> held(a) - held(b)
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
@@ -44,6 +46,7 @@ export class MusicSession
     next = @queue[0]
     return if next and @prepared?.metadata is next
     @takeIntro() if @prepared
+    return if held next
     {status, resource} = @player.state
     return unless next and @current and not @closed and status is 'playing'
     if next.warmed
@@ -68,11 +71,19 @@ export class MusicSession
     return unless @firstAudioAt and @current
     @history.unshift Object.fromEntries HISTORY_KEYS.map (key) => [key, @current[key]]
     @history.splice 20
-  playLabel: (next) -> if not (@current or @queue.length) then 'Play' else if next then 'Playing next' else 'Queued'
+  playLabel: (next) ->
+    return 'Play' if not @current and (not @queue.length or held @queue[0])
+    if next then 'Playing next' else 'Queued'
+  resumeBatch: (id) ->
+    next = @queue[0]
+    return false if @closed or @current or not held(next) or next.id isnt id
+    Object.assign next.batch, held:false, failures:0
+    @queueChanged()
   enqueue: (track, notify, next = false) -> @enqueueMany [track], notify, next
   moveNext: (id) -> @remove id, true
   clearQueue: -> Boolean(@queue.splice(0).length) and @queueChanged()
   queueChanged: ->
+    @queue.sort activeFirst if @queue.some held
     @prime()
     @changed()
     @advance() unless @current
@@ -95,16 +106,19 @@ export class MusicSession
   remove: (id, requeue = false) ->
     return if @closed or (index = @queue.findIndex (entry) -> entry.id is id) < 0
     [entry] = @queue.splice index, 1
-    @queue.unshift entry if requeue
+    if requeue
+      Object.assign entry.batch, held:false, failures:0 if held entry
+      @queue.unshift entry
     @queueChanged()
     entry
 
   advance: ->
     return if @closed or @current
     clearTimeout @idleTimer
-    unless track = @queue.shift()
+    if not @queue.length or held @queue[0]
       @idleTimer = setTimeout((=> @close() unless @hasAudience()), 120000) unless @hasAudience()
       return
+    track = @queue.shift()
     Object.assign this, current: track, failure: undefined, firstAudioAt: undefined
     resource = @takeIntro(track) ? @load(track)
     {signal} = @controller = resource.controller
@@ -123,8 +137,10 @@ export class MusicSession
     if batch
       if failed
         batch.failures++
-        if batch.failures >= 2
-          @queue = @queue.filter (entry) -> entry.batch isnt batch
+        # Give an isolated gap one more chance, but let other requests through first.
+        if batch.failures >= 3 or (batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry)
+          batch.held = true
+          @queue.sort activeFirst
           @takeIntro() if @prepared?.metadata.batch is batch
       else batch.failures = 0
     Object.assign this, current: undefined, failure: (if failed then track.name else undefined)

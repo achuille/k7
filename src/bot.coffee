@@ -105,9 +105,12 @@ controls =
   shuffle: (s) -> if s.shuffle() then "Shuffled #{s.queue.length} tracks." else 'Add at least two tracks.'
   clear: (s) -> if s.clearQueue() then 'Queue cleared.' else 'Queue empty.'
   pause: (s) -> if s.player.pause() then 'Paused' else 'Nothing to pause.'
-  resume: (s) -> if s.player.unpause() then 'Resumed' else 'Nothing paused.'
+  resume: (s) ->
+    next = s.queue[0]
+    return "Resuming · #{trackLabel(next)}" if s.resumeBatch(next?.id)
+    if s.player.unpause() then 'Resumed' else 'Nothing paused.'
   skip: (s) ->
-    msg = s.current and skipMessage(s.current,s.queue[0])
+    msg = s.current and skipMessage(s.current,(s.queue[0] unless s.queue[0]?.batch?.held))
     if msg and s.skip() then msg else 'Nothing to skip.'
 export handleCommand = (i) ->
   {guild,commandName:cmd} = i
@@ -141,15 +144,18 @@ export handleCommand = (i) ->
     return i.deferUpdate() if i.message?.id and panel.message?.id and i.message.id isnt panel.message.id
     return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId))) if action in ['add','next']
     return i.deferUpdate() if action in ['skip','toggle'] and param isnt current?.id
-    if action is 'skip' and target isnt (queue[0]?.id or 'end')
+    next = queue[0] unless queue[0]?.batch?.held
+    if action is 'skip' and target isnt (next?.id or 'end')
       panel.update true
-      return i.reply if queue[0] then "Queue changed · Next up · #{trackLabel(queue[0])}" else 'Queue changed · No next track.'
+      return i.reply if next then "Queue changed · Next up · #{trackLabel(next)}" else 'Queue changed · No next track.'
     return i.deferUpdate() if action in ['promote','remove','replay'] and (not target or target isnt panel.selection)
   else panel.follow i.channel
   switch action
     when 'stop'
       s.close()
       return reply(i,'Stopped playback.') unless panelAction
+    when 'continue'
+      panel.show() if s.resumeBatch param
     when 'view' then panel.show param,Number(target) or 0,(if extra is 'select' then i.values[0] else extra)
     when 'queue','history','nowplaying'
       panel.show if cmd is 'nowplaying' then 'player' else cmd

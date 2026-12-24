@@ -20,17 +20,23 @@ export playerCard = (panel) ->
   paused = status is 'paused'
   playing = status is 'playing'
   joining = connection and connection.state.status isnt 'ready'
+  held = queue[0]?.batch?.held
   [state,color] = switch
     when joining then ['Connecting',0x5865f2]
     when paused then ['Paused',0xf3b754]
     when playing then [(if rebuffering then 'Buffering' else 'Now playing'),0xff501e]
     when t or pendingMusic then [(if t and not t.resolving then 'Loading' else 'Searching'),0x5865f2]
-    when failure then ['No full track found',0xe44c59]
+    when held then ['Queue on hold',0xf3b754]
+    when failure then ['Couldn’t play',0xe44c59]
     else ['Ready',0x5865f2]
   fields = []
   lines = []
   controls = []
-  title = t?.title or t?.name or failure
+  title = t?.title or t?.name or (failure unless held)
+  if held and not t
+    count = queue[0].batch.failures
+    lines.push "#{count} tracks unavailable."
+    controls.push buttons(panel,["continue:#{queue[0].id}",clip('Continue with '+(queue[0].title or queue[0].name),65),Primary])
   if t
     lines.push label(t.artist) if t.artist and not hasArtistPrefix(title,t.artist)
     fields.push {name:'Requested by',value:userMention(t.requestedBy),inline:true} if t.requestedBy
@@ -40,13 +46,13 @@ export playerCard = (panel) ->
       lines.push "#{clock(elapsed)}  #{'━'.repeat(pos)}●#{'─'.repeat(14-pos)}  #{clock(t.duration)}"
       if playing and not joining and not rebuffering and t.duration>elapsed
         fields.push {name:'Ends',value:time(Math.round(Date.now()/1000+t.duration-elapsed),'R'),inline:true}
-    next = queue[0]
+    next = queue[0] unless held
     skip = if next then clip('Skip to '+(next.title or next.name),55) else 'Skip · End queue'
     toggle = if paused then ["toggle:#{t.id}",'Resume',Success,false,'▶️'] else ["toggle:#{t.id}",'Pause',Primary,not playing,'⏸️']
     controls.push buttons(panel,toggle,["skip:#{t.id}:#{next?.id or 'end'}",skip,Secondary,false,'⏭️'],['stop','Stop',Danger,false,'⏹️'])
   waiting = ("#{i+1}. #{trackLabel(song)}" for song,i in queue[...3])
   waiting.pop() while waiting.join('\n').length>1024
-  fields.push {name:"Up next · #{queue.length}",value:waiting.join('\n')} if waiting.length
+  fields.push {name:"#{if held then 'On hold' else 'Up next'} · #{queue.length}",value:waiting.join('\n')} if waiting.length
   add = if t then ['add','Add to queue',Success,false,'➕'] else ['add','Play',Success,false,'▶️']
   more = if t then ['next','Play next',Secondary,false,'⤴️'] else ['stop','Leave',Danger]
   controls.push buttons(panel,add,more,['view:queue:0',"Queue · #{queue.length}",Secondary,false,'🎵'])
@@ -84,7 +90,7 @@ export queueCard = (session,view='queue',index=0,selection) ->
   now = "#{state} · #{trackLabel(current)}" if current
   total = tracks.every((t) -> t.duration) and tracks.reduce(((sum,t) -> sum+t.duration),0)
   list = for t,i in items
-    "#{if selected is t then '▸ ' else ''}#{start+i+1}. #{trackLabel(t)}" + (if t.duration then '  '+clock(t.duration) else '')
+    "#{if selected is t then '▸ ' else ''}#{start+i+1}. #{trackLabel(t)}" + (if t.duration then '  '+clock(t.duration) else '') + (if t.batch?.held then ' · On hold' else '')
   text = list.join('\n') or (if prior then 'No history yet.' else 'Queue empty.')
   title = (if prior then 'History' else 'Up next')+" · #{tracks.length}"
   title += " · #{clock(total)}" if total

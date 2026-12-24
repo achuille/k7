@@ -52,7 +52,8 @@ export buildCatalog = (entries = []) ->
 export collectionRequest = (input) ->
   prefix = /^(album|playlist|artiste?)\s+(.+)$/i.exec input
   value = prefix?[2].trim() or input
-  unless parsed = URL.parse value
+  parsed = URL.parse value
+  if not parsed or prefix and /^[a-z][\w+.-]*:\s+/i.test(value) and not /^https?:/i.test(value)
     return unless prefix
     kind = prefix[1].toLowerCase().replace /e$/, ''
     throw Error 'Paste a public playlist link.' if kind is 'playlist'
@@ -147,12 +148,12 @@ load = ({provider, kind, value, country, url}, signal) ->
     when 'spotify' then parseSpotify await fetchHtml(value, signal), kind
     when 'deezer'
       artist = kind is 'artist'
-      path = if artist then "artist/#{value}/top?limit=30" else "album/#{value}"
+      path = if artist then "artist/#{value}/top?limit=30" else "album/#{value}?limit=#{QUEUE_LIMIT+1}"
       data = await fetchJson "https://api.deezer.com/#{path}",signal
       rows = if artist then data.data else data.tracks?.data
       tracks = []
       seen = new Set
-      for t in rows or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id) and not seen.has(t.id)
+      for t in rows or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id) and not (artist and seen.has(t.id))
         seen.add t.id
         song = item t.artist.name,t.title,"https://www.deezer.com/track/#{t.id}",t.duration*1000,t.album?.cover_medium or data.cover_medium
         song.album = t.album.title if t.album?.title
@@ -180,15 +181,21 @@ load = ({provider, kind, value, country, url}, signal) ->
       songs.sort (a, b) -> a.discNumber - b.discNumber or a.trackNumber - b.trackNumber
       tracks = for t in songs[...limit]
         appleItem t, if t.trackId then "https://music.apple.com/#{country}/song/#{t.trackId}" else url
-      {name:rows[0]?.collectionName,artist:rows[0]?.artistName,total:rows[0]?.trackCount,tracks}
+      # Album totals sometimes include a music video or digital booklet.
+      discs = new Map(([(s.discNumber or 1),s.trackCount] for s in songs))
+      total = rows[0]?.trackCount
+      if discs.size is (songs[0]?.discCount or 1) and [...discs.values()].every(Number.isInteger)
+        audioCount = [...discs.values()].reduce (sum,n) -> sum+n
+        total = audioCount if tracks.length is audioCount
+      {name:rows[0]?.collectionName,artist:rows[0]?.artistName,total,tracks}
 
-export resolveCollection = (request, signal = AbortSignal.timeout(12000)) ->
+export resolveCollection = (request, signal = AbortSignal.timeout(12000), preferred) ->
   key = JSON.stringify request
-  return hit if hit = cache.get key
   if request.provider.endsWith ' search'
     [kind] = request.provider.split ' '
     hits = await searchCatalog kind, request.value, signal
-    [match] = hits
+    match = if preferred then hits.find((hit) -> hit.url is preferred) else hits[0]
+    return resolveCollection(collectionRequest(preferred),signal) if preferred and not match
     throw Error "#{if kind is 'artist' then 'Artist' else 'Album'} not found." unless match
     try
       result = await resolveCollection collectionRequest(match.url),within(3500,signal)
@@ -199,7 +206,9 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000)) ->
       alternate = hits.find (hit) -> hit.key is match.key and hit.apple isnt match.apple
       throw err unless alternate
       result = await resolveCollection collectionRequest(alternate.url),signal
+    return result
   else
+    return hit if hit = cache.get key
     {name, artist, tracks, total} = await load request, signal
     throw Error 'No public tracks found.' unless tracks?.length
     throw Error 'Collection exceeds the 200-track limit.' if tracks.length > QUEUE_LIMIT or Number(total) > QUEUE_LIMIT

@@ -1,3 +1,4 @@
+import {albumText, albumInfo, rankAlbums} from './albums.js'
 import {LRUCache} from 'lru-cache'
 import {fetchJson, normalize, fitsQuery, within, asksForClip, rankSongs} from './discovery.js'
 
@@ -29,10 +30,13 @@ lookup = (kind,term,apple,signal) ->
     continue unless Number.isSafeInteger(id) and id>0 and typeof artist is 'string' and artist.trim()
     continue unless kind is 'artist' or typeof title is 'string' and title.trim()
     continue if kind is 'track' and not (0 < duration <= 1800)
-    rows.push {artist,title,duration,url,rank,apple}
+    entry = {artist,title,duration,url,rank,apple}
+    Object.assign(entry,albumInfo(row,apple,title)) if kind is 'album'
+    rows.push entry
   rows
 
-ranked = (term,rows) ->
+ranked = (kind,term,rows) ->
+  return rankAlbums(term,rows) if kind is 'album'
   query = normalize term
   hits = []
   for row in rows when fitsQuery(query,row.artist,row.title)
@@ -50,26 +54,46 @@ ranked = (term,rows) ->
 # the cache later without holding up a good result from the other provider.
 export searchCatalog = (kind,term,signal,waitForBoth=false) ->
   signal?.throwIfAborted()
-  key = "#{kind}:#{normalize(term)}"
-  return [] unless normalize(term) and appleFields[kind]
+  query = if kind is 'album' then albumText(term) else normalize(term)
+  key = "#{kind}:#{query}"
+  return [] unless query and appleFields[kind]
   if hits = cache.get key
     return hits
   unless job = pending.get key
-    return [] if pending.size>=16
-    job = {rows:[],ready:Promise.withResolvers()}
+    # Reuse the last, shorter query while the listener is still typing.
+    seed = []
+    if kind is 'album'
+      for n in [query.length-1..3] by -1 when prior = cache.get("album:#{query.slice(0,n)}")
+        seed = rankAlbums term,prior
+        break if seed.length
+    return seed if pending.size>=16
+    job = {rows:[],seed,grace:90,ready:Promise.withResolvers()}
     scope = AbortSignal.timeout 2200
     tasks = [true,false].map (apple) ->
       rows = await lookup kind,term,apple,scope
       job.rows.push rows...
-      job.ready.resolve() if ranked(term,rows).length
+      [top] = ranked kind,term,rows
+      if top
+        # A partial title can arrive before an exact album on the other service.
+        job.grace = 350 if kind is 'album' and (top.format isnt 'album' or top.score<130)
+        job.ready.resolve()
     job.done = Promise.allSettled(tasks).then (results) ->
+      if kind is 'album' and not seed.length and not rankAlbums(term,job.rows).length and not scope.aborted
+        parts = term.trim().split /\s+/
+        if parts.length >= 2
+          prefix = parts[...-1].join ' '
+          suffix = parts[1..].join ' '
+          broader = await Promise.allSettled [lookup(kind,prefix,false,scope),lookup(kind,suffix,true,scope)]
+          job.rows.push result.value... for result in broader when result.status is 'fulfilled'
       pending.delete key
-      hits = ranked term,job.rows
+      hits = ranked kind,term,job.rows
+      hits = seed unless hits.length
       if hits.length
         ttl = if results.every((r) -> r.status is 'fulfilled') then 120000 else 10000
         cache.set key,hits,{ttl}
       job.ready.resolve()
     pending.set key,job
+  job.ready.resolve() if job.seed[0]?.score>=170
   deadline = within 2000,signal
   timeout = Promise.withResolvers()
   deadline.addEventListener 'abort',timeout.resolve,once:true
@@ -77,9 +101,10 @@ export searchCatalog = (kind,term,signal,waitForBoth=false) ->
     deadline.throwIfAborted()
     await Promise.race [job.ready.promise,timeout.promise]
     unless deadline.aborted
-      timer = setTimeout timeout.resolve,90 unless waitForBoth
+      timer = setTimeout timeout.resolve,job.grace unless waitForBoth
       await Promise.race [job.done,timeout.promise]
-    ranked term,job.rows
+    hits = ranked kind,term,job.rows
+    if hits.length then hits else job.seed
   finally
     clearTimeout timer
     deadline.removeEventListener 'abort',timeout.resolve
@@ -91,8 +116,13 @@ export songMatches = (q,signal,strict=false) ->
 
 export librarySearch = (kind,term,signal) ->
   results = new Map
-  for {artist,title,url,key} in await searchCatalog(kind,term,signal) when not results.has key
+  for {artist,title,url,key,count,year,format,apple} in await searchCatalog(kind,term,signal) when not results.has key
+    title += " - #{if format is 'ep' then 'EP' else 'Single'}" if format in ['single','ep'] and not / - (ep|single)$/i.test(title)
     name = if title then "#{title} — #{artist}" else artist
+    if kind is 'album'
+      # Apple's collection count may include a booklet or a video.
+      detail = if apple then year else if count then "#{count} #{if count is 1 then 'track' else 'tracks'}"
+      name = name[...97-detail.length].toWellFormed()+' · '+detail if detail
     results.set key,{name:name[...100].toWellFormed(),value:url}
     break if results.size is 9
   [...results.values()]

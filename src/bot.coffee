@@ -10,7 +10,7 @@ import { trackLabel, skipMessage, link } from './views.js'
 import { VoiceStatus } from './status.js'
 import { addModal, VoicePanel } from './panel.js'
 import { parsePlayRequest, inRequestOrder } from './requests.js'
-import { autocomplete, remember, lastSearch, selectedSong } from './suggestions.js'
+import { autocomplete, remember, lastSearch, selectedSong, suggestedAlbum } from './suggestions.js'
 
 code = (err) -> err?.code ? err?.name
 {DISCORD_TOKEN,MUSIC_CATALOG_FILE} = process.env
@@ -30,9 +30,9 @@ makeTrack = (text) ->
   external = identifyExternalLink text
   pinned = findCatalogTrack external,catalog
   audio.fromLink (if pinned then identifyExternalLink(pinned.permalink) else external),pinned or selectedSong(external.url)
-lookup = (q) ->
+lookup = (q,preferred) ->
   if request = collectionRequest(q)
-    collection = await resolveCollection(request).catch -> throw Error 'Couldn’t load that public collection.'
+    collection = await resolveCollection(request,undefined,preferred).catch -> throw Error 'Couldn’t load that public collection.'
     tracks = for item,index in collection.tracks
       if item.artist and item.catalogUrl then audio.fromCatalog item,(collection if collection.kind is 'album'),index
       else {...makeTrack(item.url or item.name[...200]),name:item.name,catalogUrl:collection.url}
@@ -94,7 +94,7 @@ play = (i,modalNext) ->
     s = connect i,voice.channel
     prepareDecoder() unless s.current
     s.panel.show()
-    message = await inRequestOrder s,(-> lookup q),({collection,tracks}) ->
+    message = await inRequestOrder s,(-> lookup q,suggestedAlbum(i,q)),({collection,tracks}) ->
       throw Error('Playback request expired.') if s.closed or voiceOf(i)?.channelId isnt s.channelId
       prefix = s.playLabel(next)+' · '
       t.requestedBy = user.id for t in tracks

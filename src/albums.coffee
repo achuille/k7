@@ -1,0 +1,66 @@
+import {normalize, fitsQuery} from './discovery.js'
+
+# Keep symbols that are meaningful release names, including when typed alone.
+export albumText = (text) ->
+  normalize text.replace(/[†✝]/g,' cross ').replace(/[♡♥]/g,' heart ').replace(/∞/g,' infinity ')
+
+export albumInfo = (row,apple,title) ->
+  count = if apple then row.trackCount else row.nb_tracks
+  year = /^(\d{4})-/.exec(row.releaseDate or row.release_date)?[1]
+  format = row.record_type or / - (ep|single)$/i.exec(title)?[1].toLowerCase()
+  format ?= if count is 1 then 'single' else 'album'
+  {format,year,count}
+
+variants = /\b(deluxe|anniversary|expanded|live|remix(?:es)?|karaoke|tribute|instrumental|bonus|special|super|plus|remastered|remaster|demo|acoustic|sped up|slowed)\b/g
+abbreviate = (title) ->
+  words = title.split ' '
+  i = words.findIndex (word) -> /^\d+$/.test(word) or word in ['deluxe','edition','remastered','anniversary']
+  i = words.length if i is -1
+  return '' if i < 3
+  [words[...i].map((w) -> w[0]).join(''),words[i...]...].join ' '
+
+# Score the two fields separately. Matching an artist's name inside another
+# artist's release title is weaker than matching both artist and album.
+export rankAlbums = (term,rows) ->
+  query = albumText term
+  return [] unless query
+  numbers = query.match(/\b\d+\b/g) or []
+  hits = []
+  for row in rows
+    {format,year} = row
+    artist = albumText row.artist
+    title = albumText row.title.replace(/ - (EP|Single)$/i,'')
+    continue unless artist
+    label = if format in ['single','ep'] then format else ''
+    full = [artist,title,label,year].filter(Boolean).join ' '
+    continue unless numbers.every (n) -> n in full.split(' ')
+    abbr = abbreviate title
+    names = [title,abbr].filter(Boolean)
+    # Both services may list a symbolic debut under the artist's own name.
+    if title is artist and row.rank is 0 and query in ["#{artist} cross","#{artist} heart","#{artist} infinity"]
+      symbol = query.slice(artist.length+1)
+      related = rows.some (r) -> albumText(r.artist) is artist and /^[†✝♡♥∞]/.test(r.title) and albumText(r.title).startsWith(symbol+' ')
+      if related and rows.some((r) -> r.apple isnt row.apple and not r.rank and albumText(r.artist) is artist and albumText(r.title) is title)
+        names.push query.slice(artist.length+1)
+        full += ' '+names.at(-1)
+    continue unless fitsQuery query,full,abbr
+    q = query
+    q = q.slice(0,-5) if year and q.endsWith(' '+year) and not title.includes(year)
+    q = q.slice(0,-label.length-1) if label and q.endsWith(' '+label)
+    exact = names.some (s) -> q in ["#{artist} #{s}","#{s} #{artist}"]
+    prefix = names.some (s) -> s.startsWith(q) or "#{artist} #{s}".startsWith(q) or "#{s} #{artist}".startsWith(q)
+    joint = q isnt artist and artist.split(' ').some((w) -> w in q.split(' ')) and title.split(' ').some((w) -> w in q.split(' '))
+    score = switch
+      when exact then 190
+      when q in names then 140
+      when prefix then 95
+      when joint then 80
+      when q is artist then 70
+      else 40
+    score -= 65 if format is 'single' and not /\bsingle\b/.test query
+    score -= 20 if format is 'ep' and not /\bep\b/.test query
+    score -= 35 if (title.match(variants) or []).some((w) -> not query.includes(w))
+    score -= row.rank
+    key = JSON.stringify [artist,title or row.title,format]
+    hits.push {...row,key,score}
+  hits.sort (a,b) -> b.score-a.score or a.rank-b.rank or b.apple-a.apple

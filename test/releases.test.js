@@ -87,7 +87,7 @@ test('explicit album requests ignore a highlighted song and Deezer uses metadata
   assert.equal(collectionRequest('album '+url).value,'123');
   assert.equal(collectionRequest('https://deezer.com.example.org/album/123'),undefined);
   t.mock.method(globalThis,'fetch',async url=>{
-    assert.equal(String(url),'https://api.deezer.com/album/123');
+    assert.equal(String(url),'https://api.deezer.com/album/123?limit=201');
     return Response.json({title:name,artist:{name:artist},nb_tracks:2,tracks:{data:[
       {title:'Praise the Lamb',artist:{name:artist},id:456,duration:361,preview:'https://example.org/preview'}
     ]}});

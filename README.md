@@ -17,7 +17,7 @@ Join a voice channel and type `/play` in the text channel where you want the pla
 
 To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
-Album and artist searches check Apple Music and Deezer in parallel. Try `/album jane remover revenge` for *Revengeseekerz*. Song suggestions also check both catalogs when the main search has no relevant results.
+Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. Song suggestions also check both catalogs when the main search has no relevant results.
 
 Apple Music and Deezer links supply track lists and metadata. Albums keep disc and track order. Artist links import up to ten distinct songs, keeping alternate single and album IDs for the same recording.
 

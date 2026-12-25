@@ -1,15 +1,18 @@
 import {LRUCache} from 'lru-cache'
 import {scheduler} from 'node:timers/promises'
 import {identifyExternalLink,librarySearch} from './collections.js'
-import {songMatches,cachedSong} from './catalog-search.js'
+import {songMatches,cachedSong,searchCatalog} from './catalog-search.js'
+import {albumText,rankAlbums} from './albums.js'
+import {bandcampAlbums} from './bandcamp-search.js'
 import {songInfo} from './youtube.js'
 import {clock,clip,hasArtistPrefix} from './views.js'
-import {normalize,discover,rememberSuggestion,rankedChoices,trustedSong,isClip,asksForClip} from './discovery.js'
+import {discover,rememberSuggestion,rankedChoices,trustedSong,isClip,asksForClip} from './discovery.js'
 selections = new LRUCache max:500
 recent = new LRUCache max:200
 latest = new Map()
 shownSongs = new LRUCache max:500,ttl:60000
 shownAlbums = new LRUCache max:500,ttl:60000
+mixedResults = new LRUCache max:100,ttl:3000
 listener = (i) -> "#{i.guildId}:#{i.user.id}"
 export suggestedSong = (i,q) ->
   shown = shownSongs.get listener(i)
@@ -30,7 +33,74 @@ catalogChoices = (songs) ->
     choices.set key,{name,value:url}
     break if choices.size is 9
   [...choices.values()]
-export suggestions = (guild,value,current = -> true) ->
+albumChoice = (title,artist,url,exact=false) ->
+  {name:clip("Album · #{title} — #{artist}",100),value:url,album:true,exact}
+remaster = /\s*\((?:(?:\d{4} )?remaster(?:ed)?(?: \d{4})?|\d{4} mix)\)$/i
+soundtrack = /\s*\(original (?:game |motion picture )?soundtrack\)(?:\s*[(\[]expanded edition[)\]])?$/i
+# An artist plus a title beats a different artist's song that happens to
+# contain the whole query. Don't strip versions such as live, deluxe or remix.
+nameMatch = (q,artist,title) ->
+  return unless title and artist
+  query = albumText q
+  act = albumText artist
+  bare = title.replace(remaster,'').replace(soundtrack,'')
+  names = [albumText(title),albumText(bare),albumText(bare.replace(/(\p{L})\.(?=\p{L})/gu,'$1'))]
+  return 'both' if names.some (s) -> s and query in ["#{act} #{s}","#{s} #{act}"]
+  'title' if query and query in names
+playChoices = (q) ->
+  started = performance.now()
+  budget = AbortSignal.timeout 800
+  tracks = songMatches(q,budget).catch(-> [])
+  return catalogChoices(await tracks) unless q.length>=3 and not asksForClip(q) and albumText(q)
+  # If one catalog stalls, keep enough time for the album search.
+  fast = await Promise.race [tracks,scheduler.wait(190).then(-> null)]
+  first = fast?[0]
+  hasAlbum = first?.albumUrl and nameMatch(q,first.artist,first.album) is 'both'
+  if first and (not first.album or hasAlbum) and nameMatch(q,first.artist,first.title) is 'both'
+    choices = catalogChoices fast
+    choices.splice 1,0,albumChoice(first.album,first.artist,first.albumUrl) if first.albumUrl
+    return choices[...9]
+  [songs,albums] = await Promise.all [tracks,searchCatalog('album',q,budget,false,true).catch(-> [])]
+  if not songs.length and not albums.length and q.trim().split(/\s+/).length>=3
+    deadline = AbortSignal.timeout Math.max(1,Math.floor(1250-(performance.now()-started)))
+    albums = rankAlbums q,await bandcampAlbums(q,deadline).catch(-> [])
+  choices = catalogChoices songs
+  first = songs[0]
+  song = first and nameMatch(q,first.artist,first.title)
+  seen = new Set
+  for hit in albums when hit.format isnt 'single' and hit.count isnt 1 and hit.url.length<=100 and not seen.has(hit.key)
+    match = nameMatch q,hit.artist,hit.title
+    continue if song is 'both' and albumText(hit.artist) isnt albumText(first.artist)
+    related = song is 'both' and albumText(hit.title).includes(albumText(first.title))
+    continue if not (match or related) and hit.score < 60
+    seen.add hit.key
+    strong = match is 'both' or match is 'title' and albumText(q) isnt albumText(hit.artist)
+    wins = strong and (not song or match is 'both' and song isnt 'both')
+    index = if wins and seen.size is 1 then 0 else Math.min(choices.length,seen.size+(if song or strong then 0 else 1))
+    choices.splice index,0,albumChoice(hit.title,hit.artist,hit.url,wins)
+    break if seen.size is 2
+  if not seen.size and song and first.albumUrl
+    choices.splice 1,0,albumChoice(first.album,first.artist,first.albumUrl)
+  choices[...9]
+
+# A fast submit can arrive before Discord shows autocomplete. Reuse the same
+# short metadata lookup so the decision does not depend on which event won.
+mixedChoices = (q) ->
+  key = q.toLowerCase()
+  return hits if hits = mixedResults.get key
+  hits = playChoices(q).catch(-> [])
+  mixedResults.set key,hits
+  hits
+exactSong = (q,url) ->
+  if song = cachedSong url
+    {artist,title} = song
+    song.catalogUrl if nameMatch(q,artist,title) is 'both'
+export exactChoice = (q) ->
+  return if q.length < 3 or q.length>100 or http.test(q) or /^(album|playlist|artiste?)\s/i.test(q)
+  [top] = await mixedChoices q
+  if top?.album then (top.value if top.exact) else exactSong q,top?.value
+
+export suggestions = (guild,value,current = (-> true),mixed=false) ->
   q = clip value.trim(),100
   if (m = /^(album|artiste?)\s+(.+)$/i.exec(q)) and not http.test(m[2])
     kind = m[1].toLowerCase().replace(/e$/,'')
@@ -39,15 +109,16 @@ export suggestions = (guild,value,current = -> true) ->
     return [{name:clip("Search #{kind}s · #{m[2]}",100),value:q}]
   return [] if http.test(q) or /^(album|playlist|artiste?)\s/i.test(q)
   if q.length>=2
-    budget = AbortSignal.timeout 850
+    started = performance.now()
     choices = []
     seen = new Set()
     video = asksForClip q
     # Give the catalogs a head start. A good match needs no video search.
-    catalog = songMatches(q,budget).then(catalogChoices,-> [])
-    early = await Promise.race [catalog,scheduler.wait(290).then(-> [])]
+    catalog = if mixed then mixedChoices(q) else songMatches(q,AbortSignal.timeout(850)).then(catalogChoices,-> [])
+    early = if mixed then await catalog else await Promise.race [catalog,scheduler.wait(290).then(-> [])]
     return early if early.length or not current()
-    for song in rankedChoices(q,await discover(q,510)) when trustedSong(song) and (video or not isClip(song))
+    remaining = Math.max 1,Math.min(510,840-(performance.now()-started))
+    for song in rankedChoices(q,await discover(q,remaining)) when trustedSong(song) and (video or not isClip(song))
       {title,artist,duration,url} = song
       name = clip((if hasArtistPrefix(title,artist) then title else "#{title} — #{artist}"),89)+' · '+clock(duration)
       continue if seen.has(name) or seen.has(url)
@@ -70,19 +141,18 @@ export autocomplete = (i,q,next,resolver) ->
   else await scheduler.yield()
   choices = []
   if latest.get(key) is turn and not (i.commandName in ['artist','album'] and q.trim() is i.commandName)
-    choices = await suggestions(i.guildId,q,-> latest.get(key) is turn).catch(-> [])
+    choices = await suggestions(i.guildId,q,(-> latest.get(key) is turn),i.commandName is 'play').catch(-> [])
   return i.respond([]) unless latest.get(key) is turn
   latest.delete key
   if i.commandName in ['artist','album']
     for choice in choices when choice.value.startsWith(i.commandName+' ')
       choice.value = choice.value.slice(i.commandName.length+1)
-  if /^album /i.test(q) and http.test(choices[0]?.value)
+  if (/^album /i.test(q) or choices[0]?.album and choices[0].exact) and http.test(choices[0]?.value)
     shownAlbums.set key,{query:q,url:choices[0].value}
   else shownAlbums.delete key
   shownSongs.delete key
-  if song = cachedSong choices[0]?.value
-    {artist,title} = song
-    if normalize(q) in [normalize("#{artist} #{title}"),normalize("#{title} #{artist}")]
-      shownSongs.set key,{query:q,url:song.catalogUrl}
-  try resolver?.resolve (if http.test(q) then identifyExternalLink(q).url else choices[0]?.value),true
-  i.respond if next then ({name,value:'play next '+value} for {name,value} in choices when value.length<=90) else choices
+  if song = exactSong q,choices[0]?.value
+    shownSongs.set key,{query:q,url:song}
+  unless choices[0]?.album
+    try resolver?.resolve (if http.test(q) then identifyExternalLink(q).url else choices[0]?.value),true
+  i.respond ({name,value:(if next then 'play next '+value else value)} for {name,value} in choices when not next or value.length<=90)

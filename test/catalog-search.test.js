@@ -184,3 +184,99 @@ test('Video can be the exact catalog title without turning a clip request into a
   assert.equal(hits[0].value,'https://www.deezer.com/track/529');
   assert.deepEqual(await songMatches('Jane Remover Other clip',t.signal,true),[]);
 });
+
+test('a same-name song stays first in /play and its album is one selection away',async t=>{
+  const {autocomplete,suggestedAlbum,suggestedSong}=await import('../dist/suggestions.js');
+  const row={trackId:1703895346,collectionId:1703895203,trackCount:10,artistName:'Jane Remover',trackName:'Census Designated',
+    collectionName:'Census Designated',trackTimeMillis:360512};
+  const calls=t.mock.method(globalThis,'fetch',async input=>new URL(input).hostname==='itunes.apple.com'
+    ?response({results:[row]}):response({data:[]}));
+  const request={guildId:'same',user:{id:'me'},commandName:'play',respond:c=>c};
+  const q='Jane Remover Census Designated';
+  const hits=await autocomplete(request,q,false);
+  assert.equal(hits[0].value,'https://music.apple.com/fr/song/1703895346');
+  assert.match(hits[1]?.name??'',/^Album .*Census Designated/);
+  assert.equal(hits[1].value,'https://music.apple.com/fr/album/1703895203');
+  assert.equal(suggestedAlbum(request,q),undefined);
+  assert.equal(suggestedSong(request,q),hits[0].value);
+  assert.equal(calls.mock.callCount(),2);
+});
+
+test('partial album matches never turn a typed fragment into a whole album automatically',async t=>{
+  const {autocomplete,suggestedAlbum}=await import('../dist/suggestions.js');
+  t.mock.method(globalThis,'fetch',async input=>new URL(input).pathname==='/search/album'
+    ?response({data:[{id:9021,artist:{name:'Daft Punk'},title:'Discovery',record_type:'album',nb_tracks:14}]})
+    :response({results:[],data:[],contents:[]}));
+  const request={guildId:'partial',user:{id:'me'},commandName:'play',respond:c=>c};
+  const q='Daft Punk Disco';
+  const hits=await autocomplete(request,q,false);
+  assert.equal(hits[0].value,'https://www.deezer.com/album/9021');
+  assert.equal(suggestedAlbum(request,q),undefined);
+});
+
+test('a named artist and album beat a song by someone else named after both',async t=>{
+  const {exactChoice}=await import('../dist/suggestions.js');
+  t.mock.method(globalThis,'fetch',async input=>{
+    const path=new URL(input).pathname;
+    if(path==='/search/album')return response({data:[{id:721,artist:{name:'Beyoncé'},title:'Lemonade',nb_tracks:13}]});
+    if(path==='/search/track')return response({data:[{id:722,artist:{name:'JaayBoii'},title:'Beyonce Lemonade',duration:124}]});
+    return response({results:[]});
+  });
+  const q='beyonce lemonade';
+  const [first]=await suggestions('room',q,()=>true,true);
+  assert.equal(first.value,'https://www.deezer.com/album/721');
+  assert.equal(await exactChoice(q),first.value);
+});
+
+test('a homonymous single and a cover do not hide the full release by the requested artist',async t=>{
+  const artist={name:'NewJeans'};
+  const album={id:730,title:'Get Up',artist,record_type:'single',nb_tracks:1};
+  t.mock.method(globalThis,'fetch',async input=>{
+    const path=new URL(input).pathname;
+    if(path==='/search/track')return response({data:[{id:731,artist,title:'Get Up',duration:36,album}]});
+    if(path==='/search/album')return response({data:[album,
+      {id:732,title:"NewJeans 'Get Up'",artist:{name:'The Dreamer Piano'},record_type:'ep',nb_tracks:6},
+      {id:733,title:"NewJeans 2nd EP 'Get Up'",artist,record_type:'ep',nb_tracks:6}]});
+    return response({results:[]});
+  });
+  const hits=await suggestions('room','NewJeans Get Up',()=>true,true);
+  assert.deepEqual(hits.map(t=>t.value),['https://www.deezer.com/track/731','https://www.deezer.com/album/733']);
+});
+
+test('clicking an album can recover its track list from the other catalog without switching editions',async t=>{
+  const artist={name:'North Sky'}, title='Some Record';
+  const release={id:751,artist,title,nb_tracks:2,record_type:'album'};
+  const requested=[];
+  t.mock.method(globalThis,'fetch',async input=>{
+    const u=new URL(input);
+    requested.push(u.pathname);
+    if(u.pathname==='/search'&&u.searchParams.get('entity')==='album'){
+      return response({results:[{collectionId:750,artistName:artist.name,collectionName:title,trackCount:2}]});
+    }
+    if(u.pathname==='/search/album')return response({data:[{...release,id:752,nb_tracks:14},release]});
+    if(u.pathname==='/lookup')return response({results:[]});
+    if(u.pathname==='/album/751')return response({...release,tracks:{data:[
+      {id:753,artist,title:'First',duration:234},{id:754,artist,title:'Second',duration:199}
+    ]}});
+    return response({results:[],data:[]});
+  });
+  const [hit]=await suggestions('room','North Sky Some Record',()=>true,true);
+  assert.equal(hit.value,'https://music.apple.com/fr/album/750');
+  const list=await resolveCollection(collectionRequest(hit.value),t.signal);
+  assert.deepEqual(list.tracks.map(t=>t.title),['First','Second']);
+  assert.equal(list.url,'https://www.deezer.com/album/751');
+  assert.deepEqual(requested.slice(-2),['/lookup','/album/751']);
+});
+
+test('the mixed menu can use an artist’s Bandcamp catalog when neither store lists the release',async t=>{
+  const site='https://godspeedyoublackemperor.bandcamp.com/album/lift-your-skinny-fists';
+  t.mock.method(globalThis,'fetch',async (input,params)=>{
+    if(new URL(input).hostname!=='bandcamp.com')return response({data:[],results:[]});
+    assert.equal(JSON.parse(params.body).search_filter,'a');
+    return response({auto:{results:[{type:'a',name:'Lift Your Skinny Fists Like Antennas To Heaven',
+      band_name:'Godspeed You Black Emperor!',item_url_path:site}]}});
+  });
+  const [hit]=await suggestions('room','godspeed you black emperor lift your skinny fists',()=>true,true);
+  assert.equal(hit.value,site);
+  assert.ok(hit.album);
+});

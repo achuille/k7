@@ -127,3 +127,23 @@ test('repeated playback notifications do not edit an unchanged card or suppress 
   assert.equal(edits.length,3);
   assert.equal(edits[2].files,undefined);
 });
+
+test('the live player offers albums directly and a temporary wait does not look permanent',()=>{
+  const s=example(),p=s.panel;
+  const actions=()=>p.payload().components.flatMap(row=>row.components);
+  assert.ok(actions().some(b=>b.label==='Add album'));
+  s.current=undefined;
+  s.player.state={status:'idle'};
+  s.hasAudience=()=>true;
+  s.queue=[{name:'One',id:'held',batch:{held:true,catalog:true},retryAt:Date.now()+45000,issue:{name:'One',reason:'Audio source unavailable'}}];
+  assert.ok(actions().some(b=>b.label==='Play album'));
+  const [embed]=p.payload().embeds;
+  assert.equal(embed.author.name,'Trying again soon');
+  assert.match(embed.description,/automatic retry/);
+  assert.doesNotMatch(embed.description,/unavailable/);
+  s.queue[0].retryAt=undefined;
+  assert.equal(p.payload().embeds[0].author.name,'Audio source unavailable');
+  s.queue.push({name:'Other',id:'other',batch:{held:true,catalog:true},retryAt:Date.now()+45000});
+  assert.notEqual(p.payload().embeds[0].author.name,'Trying again soon');
+  assert.match(queueCard(s,'queue',0,'other').embeds[0].description,/automatic retry/);
+});

@@ -6,7 +6,9 @@ A self-hosted Discord music bot with a shared queue, automatic crossfades and vo
 
 ## Play
 
-Join a voice channel and type `/play` in the text channel where you want the player. Enter a title or paste a link.
+Join a voice channel and type `/play` in the text channel where you want the player. Enter the song or album name with the artist, or paste a link.
+
+Try `/play Jane Remover Revengeseekerz` and choose **Album**. If the song and album share a name, the song comes first. You can also use **Play album** or **Add album** on the player.
 
 | Command | Example |
 | --- | --- |
@@ -17,7 +19,7 @@ Join a voice channel and type `/play` in the text channel where you want the pla
 
 To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
-Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. For song suggestions, K7 waits for a short typing pause and checks both catalogs first. It keeps the displayed metadata for one minute. Entering the exact artist and title in either order selects the same result as clicking the first suggestion.
+Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. K7 keeps the displayed song metadata for one minute. If a selected album stops responding, K7 checks the other catalog for the same edition.
 
 Apple Music and Deezer links supply track lists and metadata. Albums keep disc and track order. Artist links import up to ten distinct songs, keeping alternate single and album IDs for the same recording.
 
@@ -25,15 +27,9 @@ K7 resolves each recording separately. It matches whole albums on YouTube Music 
 
 Once a recording has played in full, K7 remembers its page and skips the search next time. If YouTube refuses searches, K7 pauses them and asks the other sources first.
 
-A failed song stays at the end of the queue, even for a single request or a playlist of links. When the active queue finishes and someone is listening, each temporary failure gets one automatic retry after at least 45 seconds. Search failures wait for the service pause to end. Missing matches and length mismatches stay available for manual retry. Choose **Retry** or type `/resume` to retry the first group. New requests play first. If a recording fails, the player can link to the same track on Apple Music or Deezer. These links open the service outside Discord.
+If a track fails, K7 keeps it at the end of the queue and continues with the next track. Up to 200 held tracks can wait without using any of the 200 slots for new requests. The player shows the next automatic retry and any available listening links. These links open the service outside Discord.
 
-## Playback health
-
-Open **Queue**, select a held track and choose **Retry track** to try just that entry. The player shows when an automatic retry is due. A short voice interruption pauses playback while Discord reconnects. K7 allows 20 seconds to reconnect. If the audio stream stalls for ten seconds during playback, K7 can use its one decoder retry to resume at the same position.
-
-Run `/diagnostic` in K7’s voice channel for a private session summary. K7 counts a finish once the player drains the decoded audio. Recovered tracks are included in finishes. Failed attempts, skipped tracks, buffering and voice interruptions are counted separately. The counters reset when the session closes. They describe the player’s output and cannot confirm what each listener heard.
-
-Use `/diagnostic albums:true` to download a private JSON report for your own album requests. Each track keeps its original position across retries. A verified finish requires a drained stream and both decoded and output durations within 10% of the requested duration, capped at two seconds. K7 keeps up to 1,000 tracks across the session in memory, dropping the oldest whole requests first. Closing the session clears the report.
+When the active queue finishes and someone is listening, K7 retries temporary failures once after at least 45 seconds. Choose **Retry** to try a group again, or open **Queue**, select a track and choose **Retry track**. K7 pauses during a voice interruption and gives Discord up to 20 seconds to reconnect.
 
 ## Local recordings
 

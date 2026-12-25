@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs'
 import {songInfo} from './youtube.js'
-import {librarySearch,searchCatalog,cachedSong} from './catalog-search.js'
+import {librarySearch,searchCatalog,cachedSong,otherCatalog,equivalent} from './catalog-search.js'
 export {librarySearch}
 import {LRUCache} from 'lru-cache'
 import {bandcampPage, run} from './bandcamp.js'
@@ -189,36 +189,42 @@ load = ({provider, kind, value, country, url}, signal) ->
         total = audioCount if tracks.length is audioCount
       {name:rows[0]?.collectionName,artist:rows[0]?.artistName,total,tracks}
 
-export resolveCollection = (request, signal = AbortSignal.timeout(12000), preferred) ->
+loadCollection = (request,signal) ->
   key = JSON.stringify request
+  return hit if hit = cache.get key
+  {name, artist, tracks, total} = await load request, signal
+  throw Error 'No public tracks found.' unless tracks?.length
+  throw Error 'Collection exceeds the 200-track limit.' if tracks.length > QUEUE_LIMIT or Number(total) > QUEUE_LIMIT
+  kind = request.kind or request.provider.split(' ').at(-1)
+  if kind is 'album'
+    t.album = name for t in tracks
+    artist ?= tracks[0].artist
+  result = {kind,artist,name: name or 'Collection', tracks, url: request.url or request.value, total: Number(total) or tracks.length}
+  cache.set key, result
+  result
+
+export resolveCollection = (request, signal = AbortSignal.timeout(12000), preferred) ->
   if request.provider.endsWith ' search'
     [kind] = request.provider.split ' '
     hits = await searchCatalog kind, request.value, signal
     match = if preferred then hits.find((hit) -> hit.url is preferred) else hits[0]
     return resolveCollection(collectionRequest(preferred),signal) if preferred and not match
     throw Error "#{if kind is 'artist' then 'Artist' else 'Album'} not found." unless match
-    try
-      result = await resolveCollection collectionRequest(match.url),within(3500,signal)
-    catch err
-      signal.throwIfAborted()
-      throw err if /200-track limit/.test err.message
-      hits = await searchCatalog kind, request.value, signal, true
-      alternate = hits.find (hit) -> hit.key is match.key and hit.apple isnt match.apple
-      throw err unless alternate
-      result = await resolveCollection collectionRequest(alternate.url),signal
-    return result
+    primary = collectionRequest match.url
   else
-    return hit if hit = cache.get key
-    {name, artist, tracks, total} = await load request, signal
-    throw Error 'No public tracks found.' unless tracks?.length
-    throw Error 'Collection exceeds the 200-track limit.' if tracks.length > QUEUE_LIMIT or Number(total) > QUEUE_LIMIT
-    kind = request.kind or request.provider.split(' ').at(-1)
-    if kind is 'album'
-      t.album = name for t in tracks
-      artist ?= tracks[0].artist
-    result = {kind,artist,name: name or 'Collection', tracks, url: request.url or request.value, total: Number(total) or tracks.length}
-  cache.set key, result
-  result
+    primary = request
+    alternate = otherCatalog request.url
+    return loadCollection(primary,signal) unless alternate
+  try
+    return await loadCollection primary,within(3500,signal)
+  catch err
+    signal.throwIfAborted()
+    throw err if /200-track limit/.test err.message
+    if match
+      hits = await searchCatalog kind, request.value, signal, true
+      alternate = hits.find((hit) -> equivalent match,hit)?.url
+    throw err unless alternate
+    loadCollection collectionRequest(alternate),signal
 
 export catalogSong = ({service, country, id, url}, signal) ->
   return {...cached} if cached = cachedSong url

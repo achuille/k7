@@ -8,6 +8,20 @@ cache = new LRUCache max:160,ttl:120000
 pending = new Map()
 tracks = new LRUCache max:500,ttl:60000
 export cachedSong = (url) -> tracks.get url
+editions = new LRUCache max:400,ttl:120000
+export otherCatalog = (url) -> editions.get url
+export equivalent = (a,b) ->
+  return false unless a.key is b.key and a.apple isnt b.apple
+  return false if a.count and b.count and a.count isnt b.count
+  return false if a.year and b.year and a.year isnt b.year
+  !!a.clean is !!b.clean
+rememberEditions = (hits,ttl) ->
+  # A Discord selection returns only the URL. Retain the matching edition
+  # so clicking the suggestion has the same recovery as typing its name.
+  for hit in hits when hit.apple
+    if other = hits.find((candidate) -> equivalent hit,candidate)
+      editions.set hit.url,other.url,{ttl}
+      editions.set other.url,hit.url,{ttl}
 EDITION_WORDS = /\s+(?:deluxe|expanded|remaster(?:ed)?|anniversary|edition|version)\b/gi
 appleFields = {artist:'musicArtist',album:'album',track:'song'}
 lookup = (kind,term,apple,signal) ->
@@ -37,6 +51,11 @@ lookup = (kind,term,apple,signal) ->
     entry = {artist,title,duration,url,rank,apple}
     if kind is 'track'
       entry.album = if apple then row.collectionName else row.album?.title
+      albumId = if apple then row.collectionId else row.album?.id
+      # Some track results use a one-song single as the parent collection.
+      # Without a track count, let the album search verify the release.
+      if entry.album and Number.isSafeInteger(albumId) and albumId>0 and (row.trackCount or row.album?.nb_tracks)>1 and not / - Single$/i.test(entry.album)
+        entry.albumUrl = if apple then "https://music.apple.com/fr/album/#{albumId}" else "https://www.deezer.com/album/#{albumId}"
       entry.cover = if apple then row.artworkUrl100?.replace('100x100bb','300x300bb') else row.album?.cover_medium
     Object.assign(entry,albumInfo(row,apple,title)) if kind is 'album'
     rows.push entry
@@ -59,13 +78,18 @@ ranked = (kind,term,rows) ->
 
 # Share lookups between keystrokes and submission. A slow provider can fill
 # the cache later without holding up a good result from the other provider.
-export searchCatalog = (kind,term,signal,waitForBoth=false) ->
+export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
   signal?.throwIfAborted()
   query = if kind is 'album' then albumText(term) else normalize(term)
   key = "#{kind}:#{query}"
   return [] unless query and appleFields[kind]
   if hits = cache.get key
     return hits
+  # A mixed /play suggestion needs only the initial album results. Do not
+  # broaden a song fragment or cache a partial result as a full album search.
+  if quick
+    key = "quick:#{key}"
+    return hits if hits = cache.get key
   unless job = pending.get key
     # Reuse the last, shorter query while the listener is still typing.
     seed = []
@@ -85,7 +109,7 @@ export searchCatalog = (kind,term,signal,waitForBoth=false) ->
         job.grace = 350 if kind is 'album' and (top.format isnt 'album' or top.score<130)
         job.ready.resolve()
     job.done = Promise.allSettled(tasks).then (results) ->
-      if kind is 'album' and not seed.length and not rankAlbums(term,job.rows).length and not scope.aborted
+      if not quick and kind is 'album' and not seed.length and not rankAlbums(term,job.rows).length and not scope.aborted
         parts = term.trim().split /\s+/
         if parts.length >= 2
           prefix = parts[...-1].join ' '
@@ -101,6 +125,7 @@ export searchCatalog = (kind,term,signal,waitForBoth=false) ->
       hits = job.seed unless hits.length
       if hits.length
         ttl = if results.every((r) -> r.status is 'fulfilled') then 120000 else 10000
+        rememberEditions hits,ttl if kind is 'album'
         cache.set key,hits,{ttl}
       job.ready.resolve()
     pending.set key,job

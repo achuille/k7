@@ -55,7 +55,6 @@ decode = (resource) ->
           child.stdout.destroy Object.assign(Error('Audio stalled.'),code:'K7_STALL') if bytes and not signal.aborted
       for await chunk from child.stdout
         bytes += chunk.length
-        resource.decodedMs = Math.round(bytes / 192)
         yield chunk
       played = bytes / 192000
       expected = Math.min MAX_SECONDS,track.duration or 0

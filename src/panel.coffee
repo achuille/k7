@@ -90,9 +90,12 @@ export class VoicePanel
       if @dirty then @update()
       else if not session.closed and (delay or session.player.state.status is 'playing')
         @tick = setTimeout((=> @update()),delay ? 12000).unref()
-export addModal = (panel,next,prefill) ->
-  custom_id: "k7:#{panel.instance}:submit:#{if next then 'next' else 'add'}"
-  title: if next then 'Play next' else if panel.session?.current then 'Add to queue' else 'Play'
-  components: [row {type:ComponentType.TextInput,custom_id:'query',style:TextInputStyle.Short,label:'Song, artist, album or playlist link',
-    placeholder:(if next then 'Aphex Twin Xtal' else 'Jane Remover Census Designated'),
-    max_length:2048,required:true,value:prefill?[...200]}]
+export addModal = (panel,next,prefill,album=false) ->
+  action = if album then 'album' else if next then 'next' else 'add'
+  adding = panel.session?.current
+  custom_id: "k7:#{panel.instance}:submit:#{action}"
+  title: if album then (if adding then 'Add album' else 'Play album') else if next then 'Play next' else if adding then 'Add to queue' else 'Play'
+  components: [row {type:ComponentType.TextInput,custom_id:'query',style:TextInputStyle.Short,
+    label:(if album then 'Album name or link' else 'Song, album, artist or link'),
+    placeholder:(if album then 'Jane Remover Revengeseekerz' else if next then 'Aphex Twin Xtal' else 'Jane Remover Census Designated'),
+    max_length:2048,required:true,value:(prefill?[...200] unless album)}]

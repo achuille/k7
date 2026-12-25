@@ -83,6 +83,7 @@ test('play takes the title first and never queues a default or a recent track', 
     deferReply:async()=>{},editReply:async message=>message
   });
   const pick = t.mock.method(PublicAudio.prototype,'pick',async name=>({name}));
+  t.mock.method(globalThis,'fetch',async()=>Response.json({results:[],data:[]}));
   assert.match(await play(null), /Enter a song/);
   assert.equal(sessions.size,0);
   remember(guild.id, 'Census Designated');
@@ -98,6 +99,12 @@ test('play takes the title first and never queues a default or a recent track', 
   assert.match(await play('  Kraftwerk Autobahn  '), /Kraftwerk Autobahn/);
   assert.deepEqual(queue.map(t=>t.name),['Kraftwerk Autobahn']);
   assert.equal(pick.mock.callCount(),1);
+  pick.mock.mockImplementation(async()=>{throw Error('Internal network error at a private address')});
+  assert.equal(await play('Unavailable title'),'Search is unavailable. Try again in a moment.');
+  pick.mock.mockImplementation(async()=>{throw new DOMException('private data','TimeoutError')});
+  assert.match(await play('Slow title'),/taking too long/);
+  assert.match(await play('https://unrecognized.example/song'),/searching by name/);
+  assert.deepEqual(queue.map(t=>t.name),['Kraftwerk Autobahn']);
 });
 
 test('expired or cross-channel modals cannot create a session or change the queue', async t => {
@@ -137,12 +144,12 @@ test('album autocomplete, selection and typed submit all enqueue the same ordere
       assert.ok(items.every(t=>t.requestedBy==='me'));
       return queue.push(...items);
     }});
-  const album={id:722106551,title:'Revengeseekerz',artist:{name:'Jane Remover'}};
+  const album={id:68122,title:'Revengeseekerz',artist:{name:'Jane Remover'}};
   t.mock.method(globalThis,'fetch',async input=>{
     const u=new URL(input);
     if(u.hostname==='itunes.apple.com') return Response.json({results:[]});
     if(u.pathname==='/search/album') return Response.json({data:[album]});
-    assert.equal(u.pathname,'/album/722106551');
+    assert.equal(u.pathname,'/album/68122');
     const data=['TWICE REMOVED','Psychoboost'].map((title,i)=>({title,artist:album.artist,id:21+i,duration:239}));
     return Response.json({...album,tracks:{data},nb_tracks:data.length});
   });
@@ -172,6 +179,13 @@ test('exact typed song and dropdown keep their catalog metadata through a provid
   ]}));
   const query='Test Artist Flicker';
   const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'play'};
+  const {PublicAudio}=await import('../dist/external.js');
+  const pick=t.mock.method(PublicAudio.prototype,'pick',async()=>{throw Error('unexpected second search')});
+  const direct=await handleCommand({...base,isAutocomplete:()=>false,isChatInputCommand:()=>true,
+    options:{getString:name=>name==='query'?query:null},deferReply:async()=>{},editReply:m=>m});
+  assert.match(direct,/Test Artist — Flicker/);
+  assert.equal(queue.shift().catalogUrl,'https://www.deezer.com/track/7632');
+  assert.equal(pick.mock.callCount(),0);
   const [choice]=await handleCommand({...base,isAutocomplete:()=>true,options:{getFocused:()=>query},respond:c=>c});
   assert.equal(choice.value,'https://www.deezer.com/track/7632');
   calls.mock.mockImplementation(async()=>new Response(null,{status:503}));
@@ -184,41 +198,87 @@ test('exact typed song and dropdown keep their catalog metadata through a provid
     assert.equal(track.album,'Lights');
     assert.equal(track.catalogUrl,choice.value);
   }
-  assert.equal(calls.mock.callCount(),2);
+  assert.equal(calls.mock.callCount(),4);
 });
 
-test('diagnostic stays private to the listener and never discloses a private URL or error',async t=>{
+test('upgrade retires only the old global slash command and confirms its removal',async()=>{
+  assert.equal(commands.has('diagnostic'),false);
+  let entries=[
+    {name:'diagnostic',id:'retired',type:1,application_id:'k7'},
+    {name:'diagnostic',id:'menu',type:2,application_id:'k7'},
+    {name:'other',id:'other',type:1,application_id:'k7'}
+  ];
+  const removed=[];
+  const app={id:'k7',client:{rest:{get:async()=>structuredClone(entries)}},commands:{
+    delete:async id=>{removed.push(id);entries=entries.filter(e=>e.id!==id);},
+    create:async()=>assert.fail()
+  }};
+  assert.equal(await syncCommands(app,[]),1);
+  assert.deepEqual(removed,['retired']);
+  assert.equal(await syncCommands(app,[]),0);
+  assert.deepEqual(removed,['retired']);
+  entries.push({name:'diagnostic',id:'delayed',type:1,application_id:'k7'});
+  app.commands.delete=async()=>{};
+  await assert.rejects(syncCommands(app,[]),/still registered/i);
+});
+
+test('/play shows the matching album and accepts both the typed name and the chosen release',async t=>{
   const {sessions,handleCommand}=await offlineBot(t);
-  const {ChannelType,MessageFlags}=await import('discord.js');
+  const {ChannelType}=await import('discord.js');
   const channel={type:ChannelType.GuildVoice,id:'voice'};
-  const guild={id:'stats',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
-  const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'diagnostic',
-    isAutocomplete:()=>false,isChatInputCommand:()=>true,reply:m=>m};
-  const session={channelId:'voice',connection:{state:{status:'ready'}},player:{state:{status:'idle'}},
-    stats:{finished:4,recovered:2,failed:3,skipped:1,stalls:2,disconnects:1,lookupFailures:1},
-    panel:{follow:()=>assert.fail('do not move the public panel')},
-    queue:[{batch:{held:true},name:'private',issue:{reason:'Incomplete audio',url:'https://private.example'}}]};
-  sessions.set(guild.id,session);
-  const payload=await handleCommand(base);
-  assert.equal(payload.flags,MessageFlags.Ephemeral);
-  assert.match(payload.content,/4 finished/);
-  assert.match(payload.content,/2 recovered/);
-  assert.match(payload.content,/1 on hold/);
-  assert.doesNotMatch(payload.content,/private/);
-  assert.deepEqual(payload.files,[]);
-  const option=commands.get('diagnostic').options[0];
-  assert.equal(option.name,'albums');
-  assert.ok(!option.required);
-  base.options={getBoolean:name=>name==='albums'};
-  session.albumLog={report:user=>user==='me'?'{"albums":[]}':undefined};
-  const report=await handleCommand(base);
-  assert.equal(report.flags,MessageFlags.Ephemeral);
-  assert.equal(report.files[0].name,'k7-albums.json');
-  assert.deepEqual(JSON.parse(report.files[0].attachment.toString()),{albums:[]});
-  channel.id='other';
-  const denied=await handleCommand(base);
-  assert.deepEqual(denied.files,[]);
-  assert.equal(denied.flags,MessageFlags.Ephemeral);
-  assert.match(denied.content,/voice channel/);
-  assert.doesNotMatch(denied.content,/finished/);
+  const guild={id:'album-in-play',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
+  const queue=[];
+  sessions.set(guild.id,{channelId:channel.id,queue,current:{name:'Current'},
+    panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
+    playLabel:()=> 'Queued',enqueueMany(items,notify,next,collection){
+      assert.equal(collection.kind,'album');
+      return queue.push(...items);
+    }});
+  const album={id:722106551,title:'Revengeseekerz',artist:{name:'Jane Remover'},record_type:'album',nb_tracks:12};
+  const titles=['TWICE REMOVED','Psychoboost','Star people','Experimental Skin','angels in camo','Dreamflasher','TURN UP OR DIE','Dancing with your eyes closed','Fadeoutz','Professional Vengeance','Dark night castle','JRJRJR'];
+  const times=[239,244,259,300,221,224,281,230,200,236,258,268];
+  const requests=[];
+  t.mock.method(globalThis,'fetch',async input=>{
+    const u=new URL(input);
+    requests.push(u.hostname+u.pathname);
+    if(u.hostname==='itunes.apple.com') return Response.json({results:[]});
+    if(u.pathname==='/search/album') return Response.json({data:[album]});
+    if(u.pathname==='/album/722106551') return Response.json({...album,tracks:{data:titles.map((title,i)=>({title,artist:album.artist,id:60+i,duration:times[i]}))}});
+    return Response.json({data:[],contents:[]});
+  });
+  const query='Jane Remover Revengeseekerz';
+  const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'play'};
+  const {PublicAudio}=await import('../dist/external.js');
+  const pick=t.mock.method(PublicAudio.prototype,'pick',async()=>{throw Error('wrong song')});
+  const submit=value=>handleCommand({...base,isAutocomplete:()=>false,isChatInputCommand:()=>true,
+    options:{getString:name=>name==='query'?value:null},deferReply:async()=>{},editReply:m=>m});
+  assert.match(await submit(query),/Revengeseekerz.*12 tracks/);
+  assert.deepEqual(queue.splice(0).map(t=>t.title),titles);
+  const fast='Revengeseekerz Jane Remover';
+  const results=handleCommand({...base,isAutocomplete:()=>true,options:{getFocused:()=>fast},respond:c=>c});
+  assert.match(await submit(fast),/Revengeseekerz.*12 tracks/);
+  await results;
+  assert.deepEqual(queue.splice(0).map(t=>t.title),titles);
+  const [choice]=await handleCommand({...base,isAutocomplete:()=>true,options:{getFocused:()=>query},respond:c=>c});
+  assert.match(choice.name,/^Album .*Revengeseekerz/);
+  assert.equal(choice.value,'https://www.deezer.com/album/722106551');
+  for(const value of [query,choice.value]){
+    const reply=await submit(value);
+    assert.match(reply,/Revengeseekerz.*12 tracks/);
+    assert.deepEqual(queue.splice(0).map(t=>t.title),titles);
+  }
+  const s=sessions.get(guild.id);
+  Object.assign(s.panel,{instance:'current',session:s});
+  const button={...base,commandName:undefined,customId:'k7:current:album',
+    isMessageComponent:()=>true,isModalSubmit:()=>false,showModal:m=>m};
+  const modal=await handleCommand(button);
+  assert.equal(modal.custom_id,'k7:current:submit:album');
+  assert.equal(modal.title,'Add album');
+  assert.equal(modal.components[0].components[0].value,undefined);
+  const reply=await handleCommand({...button,customId:modal.custom_id,isModalSubmit:()=>true,isMessageComponent:()=>false,
+    fields:{getTextInputValue:()=>query},deferReply:async()=>{},editReply:m=>m});
+  assert.match(reply,/Revengeseekerz.*12 tracks/);
+  assert.deepEqual(queue.splice(0).map(t=>t.title),titles);
+  assert.ok(requests.every(host=>host.startsWith('itunes.apple.com/')||host.startsWith('api.deezer.com/')));
+  assert.equal(pick.mock.callCount(),0);
 });

@@ -213,7 +213,7 @@ test('a failed preload is attempted only once before the foreground turn',{timeo
 });
 
 test('the first held track shows its retry time and can be retried or dismissed',{timeout:3000},async t=>{
-  const {playerCard,queueCard,diagnostic}=await import('../dist/views.js');
+  const {playerCard,queueCard}=await import('../dist/views.js');
   const s=start(t);
   s.panel={session:s,instance:'panel'};
   s.hasAudience=()=>true;
@@ -222,10 +222,9 @@ test('the first held track shows its retry time and can be retried or dismissed'
   await failed.promise;
   const msg=playerCard(s.panel);
   assert.match(msg.embeds[0].description,/Next automatic retry <t:\d+:R>/);
-  assert.match(diagnostic(s),/Next automatic retry <t:\d+:R>/);
   const item=s.queue[0];
   const selection=queueCard(s,'queue',0,item.id);
-  assert.match(selection.embeds[0].description,/Search temporarily limited/);
+  assert.match(selection.embeds[0].description,/Next automatic retry/);
   const button=selection.components.flatMap(r=>r.components).find(b=>b.label==='Retry track');
   assert.equal(button.disabled,false);
   assert.equal(s.remove(item.id),item);
@@ -247,4 +246,52 @@ test('skipping and stopping during a handshake release the waiting voice listene
   s.close();
   assert.equal(c.listenerCount('ready'),count);
   assert.equal(s.stats.skipped,1);
+});
+
+test('an initially disconnected voice adapter waits for the session to be attached before joining',async t=>{
+  const c=new Voice();
+  c.change('disconnected',{reason:Reason.AdapterUnavailable});
+  let attached=false;
+  const s=new MusicSession(c,'mock',()=>{},()=>assert.ok(attached));
+  t.after(()=>s.close());
+  assert.equal(c.rejoins,0);
+  attached=true;
+  await Promise.resolve();
+  assert.equal(c.rejoins,1);
+  assert.equal(c.state.status,'signalling');
+});
+
+test('a refused voice handoff retries after the Discord adapter becomes available',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const s=start(t),c=s.connection;
+  c.rejoin=()=>{
+    if(++c.rejoins===1)return false;
+    c.change('signalling');
+    return true;
+  };
+  c.change('disconnected',{reason:Reason.AdapterUnavailable});
+  assert.equal(c.rejoins,1);
+  t.mock.timers.tick(1000);
+  assert.equal(c.rejoins,2);
+  assert.equal(c.state.status,'signalling');
+  c.change('ready');
+  t.mock.timers.tick(30000);
+  assert.equal(c.rejoins,2);
+  assert.ok(!s.closed);
+});
+
+test('connection repair is bounded and cancelled by a recovery, stop or server removal',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  for(const action of ['ready','stop','removed','offline']){
+    const s=start(t),c=s.connection;
+    c.rejoin=()=>{c.rejoins++;return false};
+    c.change('disconnected',{reason:Reason.AdapterUnavailable});
+    if(action==='ready')c.change('ready');
+    if(action==='stop')s.close();
+    if(action==='removed')c.change('disconnected',{reason:Reason.WebSocketClose,closeCode:4014});
+    for(let i=0;i<30;i++)t.mock.timers.tick(1000);
+    assert.equal(c.rejoins,action==='offline'?4:1);
+    assert.equal(!!s.closed,action!=='ready');
+    s.close();
+  }
 });

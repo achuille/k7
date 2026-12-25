@@ -4,7 +4,6 @@ import {Mixer} from './mixer.js'
 import {openAudio, crossfade} from './audio.js'
 import {QUEUE_LIMIT} from './collections.js'
 import {within, searchResumeAt} from './discovery.js'
-import {AlbumLog, recordOutcome} from './album-log.js'
 
 HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration']
 held = (entry) -> Boolean entry?.batch?.held
@@ -25,7 +24,7 @@ RETRY_MS = 45000
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
-    @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0,lookupFailures:0}
+    @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0}
     @connection.on Voice.Destroyed, @close
     @connection.on 'stateChange', (before,after) =>
       @stats.disconnects++ if before.status is Voice.Ready and after.status not in [Voice.Ready,Voice.Destroyed]
@@ -35,7 +34,9 @@ export class MusicSession
     # The voice library can repair transport errors without tearing down the player.
     @connection.on 'error', =>
       @watchVoice() unless @connection.state.status is Voice.Ready
-    @watchVoice() unless @connection.state.status is Voice.Ready
+    # Let the caller attach the player panel before rejoin emits stateChange.
+    if @connection.state.status is Voice.Disconnected then queueMicrotask @recoverConnection
+    else @watchVoice() unless @connection.state.status is Voice.Ready
     @player.on 'buffer', (empty) =>
       @stats.stalls++ if empty
       @changed()
@@ -61,17 +62,27 @@ export class MusicSession
     @voiceTimer = setTimeout(@close,20000).unref()
   voiceReady: =>
     clearTimeout @voiceTimer
-    @voiceTimer = undefined
-    @rejoining = false
+    clearTimeout @rejoinTimer
+    @voiceTimer = @rejoinTimer = undefined
+    @rejoins = 0
   recoverConnection: =>
-    return if @closed
+    return if @closed or @connection.state.status isnt Voice.Disconnected
     {reason,closeCode} = @connection.state
     return @close() if reason is Disconnect.Manual
     @watchVoice()
-    return if @rejoining or closeCode is 4014
-    @rejoining = true
-    try @connection.rejoin()
+    return if closeCode in [4014,4021,4022] or @rejoinTimer
+    # A rejected gateway payload can leave the connection in Disconnected
+    # without another event. Never send a second join during a handshake.
+    @rejoins ?= 0
+    return if @rejoins >= 4
+    @rejoins++
+    try accepted = @connection.rejoin()
     catch then @close()
+    if accepted is false and not @closed and @connection.state.status is Voice.Disconnected and @rejoins < 4
+      @rejoinTimer = setTimeout((=>
+        @rejoinTimer = undefined
+        @recoverConnection()
+      ),1000 * 2**(@rejoins-1)).unref()
   # events.once (used by entersState) also rejects on a recoverable 'error'.
   waitForVoice: (signal) ->
     new Promise (resolve,reject) =>
@@ -152,9 +163,7 @@ export class MusicSession
     @queueChanged()
   enqueue: (track, notify, next = false) -> @enqueueMany [track], notify, next
   moveNext: (id) -> @remove id, true
-  clearQueue: ->
-    entry.result.status = 'removed' for entry in @queue when entry.result
-    Boolean(@queue.splice(0).length) and @queueChanged()
+  clearQueue: -> Boolean(@queue.splice(0).length) and @queueChanged()
   queueChanged: ->
     @failure = undefined unless @queue.length
     @queue.sort activeFirst if @queue.some held
@@ -163,7 +172,11 @@ export class MusicSession
     @advance() unless @current
     true
   enqueueMany: (tracks, notify, next = false, collection) ->
-    return false if @closed or not tracks.length or @queue.length + tracks.length > QUEUE_LIMIT
+    return false if @closed or not tracks.length
+    # Reserve one full queue for new requests when earlier entries are on hold.
+    # Keep memory bounded without silently deleting any accepted entry.
+    occupied = @queue.length - Math.min(QUEUE_LIMIT, @queue.filter(held).length)
+    return false if occupied + tracks.length > QUEUE_LIMIT
     if tracks.length > 1
       catalog = collection?.kind is 'album' or tracks.every (t) -> t.externalUrl or (t.artist and t.title and t.catalogUrl)
       batch = {failures:0,catalog}
@@ -173,8 +186,6 @@ export class MusicSession
         Object.assign entry,details
         @changed() unless @closed
       entry
-    if collection?.kind is 'album'
-      (@albumLog ?= new AlbumLog).add collection,entries
     @queue[if next then 'unshift' else 'push'] ...entries
     @queueChanged()
   shuffle: ->
@@ -187,8 +198,6 @@ export class MusicSession
     if requeue
       entry.batch = {catalog:true,failures:0,automatic:entry.batch.automatic} if held entry
       @queue.unshift entry
-    else if entry.result
-      entry.result.status = 'removed'
     @queueChanged()
     entry
 
@@ -203,11 +212,7 @@ export class MusicSession
     track = @queue.shift()
     track.problem = track.problemCode = track.retryAt = track.issue = undefined
     Object.assign this, current: track, failure: undefined, firstAudioAt: undefined
-    if track.result
-      track.result.status = 'in_progress'
-      track.result.attempts++
-      track.result.decodedMs = track.result.outputMs = 0
-    resource = @currentResource = @takeIntro(track) ? @load(track)
+    resource = @takeIntro(track) ? @load(track)
     {signal} = @controller = resource.controller
     @changed()
     try
@@ -220,8 +225,9 @@ export class MusicSession
       return if signal.aborted or @current isnt track
       track.problem = if @connection.state.status is Voice.Ready then 'Playback timed out' else 'Voice connection failed'
       @finish track, if @connection.state.status is Voice.Ready then 'recording' else 'voice'
-  nextRetry: ->
+  nextRetry: (track) ->
     return Infinity unless @hasAudience()
+    return retryAt(track) if track
     Math.min ...@queue.map(retryAt)
   scheduleRetry: ->
     earliest = @nextRetry()
@@ -238,8 +244,7 @@ export class MusicSession
       if groups.size then @queueChanged() else @scheduleRetry()
     ),Math.max(0,earliest-Date.now())).unref()
   deferRecording: (track,batch,problem) ->
-    # Admission is capped at QUEUE_LIMIT waiting entries plus the current one.
-    # A failure returns that existing entry even if the last slot was just filled.
+    # The current track already passed admission, even if the queue just filled.
     unless batch.retry?.held
       batch.retry = {held:true,catalog:true,failures:0,automatic:batch.automatic}
     retry = batch.retry
@@ -256,9 +261,6 @@ export class MusicSession
       @takeIntro() if @prepared and @prepared.metadata isnt @queue[0]
   finish: (track, outcome, seamless = false) ->
     return unless track and track is @current
-    code = if failureText.has(track.problemCode) then track.problemCode else outcome
-    recordOutcome track,outcome,@currentResource,code
-    @currentResource = undefined
     failed = outcome in ['recording','voice']
     if failed
       @stats.failed++
@@ -300,8 +302,9 @@ export class MusicSession
   skip: -> @finish @current, 'skipped'
   close: =>
     return if @closed
-    Object.assign this, closed: true, current: undefined, currentResource: undefined, albumLog: undefined
+    Object.assign this, closed: true, current: undefined
     clearTimeout @voiceTimer
+    clearTimeout @rejoinTimer
     clearTimeout @idleTimer
     clearTimeout @retryTimer
     @takeIntro()

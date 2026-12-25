@@ -6,7 +6,7 @@ import {join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {Readable} from 'node:stream'
 import {within,albumUpload,catalogMatch,albumEdition,ambiguousEdit,asksForClip,discover,
-  eligible,isClip,rankSongs,sameEdition,trustedSong,instant,recordingMatch,searchLimited,MAX_SECONDS} from './discovery.js'
+  eligible,isClip,rankSongs,sameEdition,trustedSong,instant,otherCut,recordingMatch,searchLimited,MAX_SECONDS} from './discovery.js'
 import {YouTubeResolver,firstDirectAudio,raceAudio,playMatch,songInfo} from './youtube.js'
 import {catalogSong} from './collections.js'
 import {releaseTrack} from './releases.js'
@@ -87,12 +87,13 @@ export class PublicAudio
       hits = (await @candidates(query,signal,item)).filter (t) -> catalogMatch(item,t) or albumUpload(item,t)
       found.set t.url,t for t in hits when not found.has t.url
       break if found.size
-    unless found.size or not @youtube
+    # Keep other valid uploads too: the best one can be age-restricted or removed.
+    if @youtube and not (found.size and /\bsoundtrack\b/i.test(item.album or ''))
       for query in queries
-        rows = (await discover query).map((t) -> {t...,tier:recordingMatch(item,t)}).filter (t) -> t.tier
+        rows = (await discover query).map((t) -> {t...,tier:recordingMatch(item,t) or 0.5*otherCut(item,t)}).filter (t) -> t.tier
         signal.throwIfAborted()
         found.set t.url,t for t in rows.sort((a,b) -> b.tier-a.tier) when not found.has t.url
-        break if found.size
+        break if found.size and [...found.values()].some (t) -> t.tier isnt 0.5
     songs = [...found.values()]
     throw Object.assign(Error('Search paused.'),code:'K7_SEARCH') if not songs.length and searchLimited()
     songs
@@ -111,8 +112,12 @@ export class PublicAudio
     sameItem = {...item,albumArtist:album?.artist}
     nth = (n) => (scope,report) =>
       songs = (await (pending ?= @recordings sameItem,queries,signal)).filter (t) -> not tried.has t.url
-      song = songs[if retry and songs.length > 1 then (n+1) % songs.length else n]
-      throw Object.assign(Error('No matching album recording.'),code:'K7_MATCH') unless song and n < songs.length
+      # Another cut of the same recording is the last resort.
+      exact = songs.filter (t) -> t.tier isnt 0.5
+      songs = exact if exact.length or n < 2
+      at = if exact.length then n else 0
+      song = songs[if retry and songs.length > 1 then (at+1) % songs.length else at]
+      throw Object.assign(Error('No matching album recording.'),code:'K7_MATCH') unless song and at < songs.length
       @openSong song,scope,report
     sources = [known,matched].filter(Boolean).map (song) => [((scope,report) => @openSong song,scope,report),1400]
     youtube = [[nth(0),3000],[nth(1),3000]]

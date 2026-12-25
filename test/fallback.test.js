@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { clearLimits, guarded, rankSongs, recordingMatch, searchLimited } from '../dist/discovery.js';
+import { clearLimits, guarded, otherCut, rankSongs, recordingMatch, searchLimited } from '../dist/discovery.js';
 import { PublicAudio } from '../dist/external.js';
 import { bandcampAlbums, bandcampMatches } from '../dist/bandcamp-search.js';
 import { searchCatalog } from '../dist/catalog-search.js';
@@ -167,6 +167,23 @@ test('a Deezer quota answer is retried, and a tribute never replaces the album',
   assert.equal(hit.url,'https://www.deezer.com/album/2');
   assert.equal(calls,2);
   assert.deepEqual(rankAlbums('beyonce lemonade',[{artist:'Rockabye Baby!',title:tribute.title,format:'album',rank:0}]),[]);
+});
+
+test("the artist's own upload is accepted when a gapless track is cut elsewhere", () => {
+  const item = {artist:'Pink Floyd',title:'Time',album:'The Dark Side of the Moon',duration:422};
+  const official = {artist:'Pink Floyd',title:'Time',duration:414,provider:'music'};
+  assert.equal(recordingMatch(item,official),0);
+  assert.ok(otherCut(item,official));
+  for (const wrong of [{title:'Time (Live)'},{duration:380},{artist:'Tribute Band'},{title:'Money'},{provider:'video'}])
+    assert.ok(!otherCut(item,{...official,...wrong}));
+});
+
+test('a live note worded differently still names the same recording', () => {
+  const item = {artist:'Fela Kuti',title:'Mistake (Live At the Berlin Jazz Festival in 1978)',duration:886.9};
+  const song = {artist:'Fela Kuti',title:'Mistake (Live At the Berlin Jazz Festival - 1978)',duration:887};
+  assert.equal(recordingMatch(item,song),2);
+  for (const title of ['Mistake (Live At the Berlin Jazz Festival - 1979)','Zombie (Live At the Berlin Jazz Festival - 1978)','Mistake','Mistake (Live in Paris 1978)'])
+    assert.equal(recordingMatch(item,{...song,title}),0,title);
 });
 
 test('recording memory survives a restart and keeps public pages only', async t => {

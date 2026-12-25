@@ -207,6 +207,11 @@ CREDIT = /[(\[](?:(?:feat|ft|with|avec|prod)\b|bof\b|bande originale|from\b|(?:\
 export primaryArtist = (s) -> String(s or '').split(/, | & | feat\. | x /i)[0].trim()
 export plainTitle = (s) -> String(s or '').replace(CREDIT,' ').replace(/\s(?:ft|feat)\.?\s.+$/i,'').replace(/\s+/g,' ').trim() or String(s or '')
 FILLER = new Set 'official audio video lyrics lyric hd hq prod by ft feat with and explicit full song track music visualizer'.split ' '
+# Tracks that run into each other are cut at different points on each release.
+export otherCut = (record,song) ->
+  return false unless trustedSong(song) and not isClip(song) and record.duration>0
+  return false if Math.abs(record.duration-song.duration) > Math.min(15,Math.max(5,record.duration*0.05))
+  recordingMatch(record,{song...,duration:record.duration}) >= 2
 # 3: same artist and title. 2: same with other credits. 1: a labeled upload. 0: no match.
 export recordingMatch = (record,song) ->
   gap = Math.abs record.duration-song.duration
@@ -222,6 +227,11 @@ export recordingMatch = (record,song) ->
   artist = normalize song.artist.replace(/ - Topic$/,'')
   names = [record.artist,primaryArtist(record.artist),record.albumArtist].filter(Boolean).map normalize
   own = artist in names or normalize(primaryArtist song.artist) in names
+  # Stores word the same live or edition note differently.
+  noted = own and gap <= 1.5 and mods and not isClip(song) and /[(\[]/.test(song.title) and
+    normalize(song.title.split(/[(\[]/)[0]) is normalize(record.title.split(/[(\[]/)[0]) and
+    coverage(wanted,title) >= 0.75 and coverage(title,wanted) >= 0.75 and String(wanted.match(/\d+/g)) is String(title.match(/\d+/g))
+  return 2 if noted
   return (if isClip(song) then 1 else 2) if own and (title is wanted or names.some (name) -> title in ["#{name} #{wanted}","#{wanted} #{name}"])
   return 0 if gap > 1.5 or isClip(song)
   lead = names.find (name) -> name and " #{title} ".includes(" #{name} ")

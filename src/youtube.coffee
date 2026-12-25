@@ -1,5 +1,5 @@
 import {LRUCache} from 'lru-cache'
-import {isHttps, within, fetchJson} from './discovery.js'
+import {isHttps, within, fetchJson, MAX_SECONDS} from './discovery.js'
 import {once} from 'node:events'
 
 PREFIX = 96 * 1024
@@ -54,9 +54,9 @@ export class YouTubeResolver
 validate = (data, target) ->
   media = URL.parse data?.url
   throw Error('No direct audio') unless data?.id is videoId(target) and isHttps(media) and media.hostname.endsWith('.googlevideo.com') and
-    Number.isSafeInteger(data.filesize) and 0 < data.filesize<=100*1024*1024 and data.title and
+    Number.isSafeInteger(data.filesize) and 0 < data.filesize<=160*1024*1024 and data.title and
     not /\b(teaser|preview|snippet|extrait|trailer)\b/i.test(data.title) and not data.is_live and not data.has_drm and
-    32<=data.duration<=1800 and (not data.availability or data.availability in ['public','unlisted'])
+    0<data.duration<=MAX_SECONDS and (not data.availability or data.availability in ['public','unlisted'])
   media
 range = (data,target,signal,start,end) ->
   media = validate data,target
@@ -149,6 +149,8 @@ export raceAudio = (signal,sources) ->
       throw errors[0] if errors.length and errors.every (e) -> e?.code is 'K7_MATCH'
       mismatch = errors.find (e) -> e?.code is 'K7_DURATION'
       throw mismatch if mismatch
+      limited = errors.find (e) -> e?.code is 'K7_SEARCH'
+      throw limited if limited and errors.every (e) -> e?.code in ['K7_SEARCH','K7_MATCH']
       throw Object.assign Error('Audio source unavailable.'),code:'K7_SOURCE'
     winner = await Promise.race [attempt,once(signal,'abort',signal:stopped.signal)]
     signal.throwIfAborted()

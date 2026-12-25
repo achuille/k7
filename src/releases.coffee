@@ -1,4 +1,4 @@
-import {albumUpload, fetchJson, fold, within} from './discovery.js'
+import {fetchJson, fold, guarded, recordingMatch, searchLimited, within} from './discovery.js'
 
 # Resolve once per import. Cache identifiers only, never signed audio URLs.
 releases = new WeakMap
@@ -25,7 +25,7 @@ api = (method,params,signal,music=true) ->
     "contents/tabbedSearchResultsRenderer/tabs/tabRenderer/content/sectionListRenderer/contents/musicShelfRenderer/contents/musicResponsiveListItemRenderer(navigationEndpoint/browseEndpoint/browseId,#{columns})"
   else
     'contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents/itemSectionRenderer/contents/lockupViewModel(contentId,metadata/lockupMetadataViewModel(title/content,metadata/contentMetadataViewModel/metadataRows/metadataParts/text/content))'
-  data = await fetchJson "https://#{host}.youtube.com/youtubei/v1/#{method}?prettyPrint=false",signal,{context,params...},{},fields
+  data = await guarded "#{host}.youtube.com", -> fetchJson "https://#{host}.youtube.com/youtubei/v1/#{method}?prettyPrint=false",signal,{context,params...},{},fields
   data.contents
 
 candidates = (album,signal,playlist) ->
@@ -47,27 +47,27 @@ candidates = (album,signal,playlist) ->
     return [] unless /^MPRE[\w-]+$/.test(id) and artistKey(owner) is artistKey(artist)
     if albumKey(column(row,0)) is albumKey(name) then id else []
 
+rowSong = (album,track,row,playlist) ->
+  id = row?.playlistItemData?.videoId
+  return unless /^[\w-]{11}$/.test(id or '') and not row.musicItemRendererDisplayPolicy?.includes('GREY_OUT')
+  time = text row.fixedColumns?[0]?.musicResponsiveListItemFixedColumnRenderer?.text
+  return unless /^(?:\d+:)?\d+:\d\d$/.test time
+  duration = time.split(':').reduce ((n,v) -> n*60+Number(v)),0
+  title = column row,0
+  artist = column(row,1) or (unless playlist then album.artist)
+  return unless title and artist and duration
+  song = {title,artist,duration,provider:'video',url:"https://www.youtube.com/watch?v=#{id}"}
+  same = artistKey(artist) is artistKey(track.artist) and trackKey(title) is trackKey(track.title) and Math.abs(duration-track.duration)<=3
+  song if same or recordingMatch({track...,albumArtist:album.artist},song) >= 2
+
+# Validate each position. A few missing rows leave gaps, a different edition is refused.
 export matchRelease = (album,rows,playlist=false) ->
   return unless rows?.length >= album.tracks.length and (playlist or rows.length is album.tracks.length)
-  seen = new Set
-  result = []
-  for track,i in album.tracks
-    row = rows[i]?.musicResponsiveListItemRenderer
-    id = row?.playlistItemData?.videoId
-    return unless /^[\w-]{11}$/.test(id or '') and not seen.has(id) and not row.musicItemRendererDisplayPolicy?.includes('GREY_OUT')
-    seen.add id
-    time = text row.fixedColumns?[0]?.musicResponsiveListItemFixedColumnRenderer?.text
-    return unless /^\d+:\d\d$/.test time
-    duration = time.split(':').reduce ((n,v) -> n*60+Number(v)),0
-    return unless Number.isFinite(track.duration) and 32<=duration<=1800 and Math.abs(duration-track.duration)<=3
-    title = column row,0
-    artist = column(row,1) or (unless playlist then album.artist)
-    song = {title,artist,duration,provider:'video',url:"https://www.youtube.com/watch?v=#{id}"}
-    return unless artistKey(artist) is artistKey(track.artist)
-    return unless title and track.title
-    return unless trackKey(title) is trackKey(track.title) or albumUpload(track,song)
-    result.push song
-  result
+  songs = album.tracks.map (track,i) -> rowSong album,track,rows[i]?.musicResponsiveListItemRenderer,playlist
+  found = songs.filter Boolean
+  return unless found.length and found.length >= Math.ceil(songs.length*0.8)
+  return unless new Set(found.map((song) -> song.url)).size is found.length
+  songs
 
 resolve = (album,signal) ->
   soundtrack = /\bsoundtrack\b/i.test album.name
@@ -87,7 +87,7 @@ export releaseTrack = (album,index,signal) ->
   unless pending = releases.get album
     pending = resolve(album,within(3200,signal)).catch(-> null)
     releases.set album,pending
-    pending.then (songs) -> releases.delete(album) if not songs and signal.aborted
+    pending.then (songs) -> releases.delete(album) if not songs and (signal.aborted or searchLimited())
   songs = await pending
   signal.throwIfAborted()
   songs?[index]

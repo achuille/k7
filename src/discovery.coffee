@@ -12,6 +12,29 @@ export fetchJson = (url,signal,body,headers={},fields) ->
   return fetchJson(url,signal,body,headers) if fields and r.status is 400
   throw Object.assign(Error('Search failed.'),status:r.status)
 
+# Pause a search host after a refusal instead of extending the limit with more requests.
+export MAX_SECONDS = 7200
+limits = new Map
+export guarded = (host,request) ->
+  limit = limits.get(host) or {until:0,strikes:0}
+  throw Object.assign Error('Search paused.'),code:'K7_SEARCH' if Date.now() < limit.until
+  try
+    result = await request()
+    limits.delete host
+    result
+  catch err
+    now = limits.get(host) or {until:0,strikes:0,hung:0}
+    if Date.now() >= now.until
+      if err.status in [403,429]
+        limits.set host,{until:Date.now()+Math.min(900000,30000*2**now.strikes),strikes:now.strikes+1,hung:0}
+      # A limited host can also leave requests unanswered.
+      else if err.name is 'TimeoutError'
+        hung = (now.hung or 0)+1
+        limits.set host,if hung < 3 then {now...,hung} else {until:Date.now()+30000,strikes:now.strikes,hung:0}
+    throw err
+export searchLimited = -> [...limits.values()].some (limit) -> Date.now() < limit.until
+export clearLimits = -> limits.clear()
+
 export normalize = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
 words = (s) -> normalize(s).split(' ').filter(Boolean)
 cleanQuery = (q) -> normalize q.replace(/\b(?:lyrics?|paroles|official|officiel|audio|video|clip)\b/gi,'')
@@ -57,8 +80,10 @@ coverage = (query,candidate) ->
     return 1 if w in tokens or w.length>4 and joined.includes(w)
     if tokens.some((t) -> similar(w,t)) then 0.84 else 0
   keys.reduce(((sum,w) -> sum+hit(w)),0) / (keys.length or 1)
-allowed = (req,{song,raw,mods},requested=mask(req)) ->
-  Boolean(song.title and song.url and 32<=song.duration<=1800) and not (mods & ~requested) and
+# A catalog entry supplies the length, so interludes and long tracks are valid.
+allowed = (req,{song,raw,mods},requested=mask(req),known) ->
+  [least,most] = if known then [1,MAX_SECONDS] else [32,1800]
+  Boolean(song.title and song.url and least<=song.duration<=most) and not (mods & ~requested) and
     not /\b(preview|teaser|snippet|extrait|trailer|shorts|sneak peek|audio commentary|votez pour|interview|behind the scenes)\b/.test(raw) and
     (not /\b(mix|version)\b/.test(raw) or /\b(original|album) (mix|version)\b/.test(raw) or
       /\b(mix|version|extended|club|instrumental|radio|acoustic|live|remix)\b/.test(req))
@@ -91,7 +116,7 @@ export rankedChoices = (q,songs) ->
   relevant = all.filter (s) -> fitsQuery cleanQuery(q),s.artist,baseTitle(s)
   preferred = first.filter (s) -> fitsQuery cleanQuery(q),s.artist,baseTitle(s)
   [...new Map(preferred.concat(relevant).map((s) -> [s.url,s])).values()]
-export rankSongs = (q,songs,{suggestions}={}) ->
+export rankSongs = (q,songs,{suggestions,known}={}) ->
   request = normalize q
   clean = cleanQuery q
   clip = asksForClip q
@@ -103,7 +128,7 @@ export rankSongs = (q,songs,{suggestions}={}) ->
   lead = items.find (s) -> s.song.provider is 'music' and s.song.rank is 0
   pinned = lead?.artist and requested.length>1 and " #{clean} ".includes(" #{lead.artist} ") and not /\b(remix|rework|cover|bootleg|mashup)\b/.test(clean)
   unique = new Map()
-  for s in items when allowed(request,s,mods) and (not clip or s.clip)
+  for s in items when allowed(request,s,mods,known) and (not clip or s.clip)
     {song,raw,artist,title} = s
     continue if pinned and artist isnt lead.artist and not artist.startsWith(lead.artist+' ')
     continue if /\b(tribute|karaoke|cover)\b/.test(artist) and not clean.includes(artist)
@@ -122,7 +147,7 @@ export rankSongs = (q,songs,{suggestions}={}) ->
     else score += 6 if song.topic or /\b(official audio|audio officiel|album version)\b/.test(raw)
     unique.set song.url,{...song,matched,score} if score > (unique.get(song.url)?.score ? -Infinity)
   ranked = [...unique.values()].sort (a,b) -> b.score-a.score
-  return [] if lead and not clip and not allowed(request,lead,mods) and exactTitle(clean,lead.artist,lead.title) and not ranked.some((t) -> original(t,lead))
+  return [] if lead and not clip and not allowed(request,lead,mods,known) and exactTitle(clean,lead.artist,lead.title) and not ranked.some((t) -> original(t,lead))
   if suggestions then ranked else playable(ranked,songs,requested.length,parts.length>1)
 playable = (ranked,songs,count,split) ->
   strong = ranked.filter (s) -> s.matched>=0.78
@@ -141,7 +166,7 @@ export albumUpload = (record,song) ->
   album = normalize record.album.replace(/\s*\(original (?:game )?soundtrack\)$/i,'')
   return false unless album and normalize(song.artist) is normalize(record.artist)
   return false unless normalize(song.title) in ["#{album} official #{normalize(record.title)}", "#{album} #{normalize(record.title)}"]
-  song.duration >= 32 and Math.abs(song.duration-record.duration)<=3
+  Math.abs(song.duration-record.duration)<=3
 export catalogMatch = (record,candidate) ->
   return false if record.duration and Math.abs(record.duration-candidate.duration)>Math.max(3,record.duration*0.012)
   [r,c] = [record,candidate].map norm
@@ -156,6 +181,32 @@ export catalogMatch = (record,candidate) ->
   return false unless performer and (performer is primary(record.artist) or c.artist is r.artist)
   Boolean(r.title and c.title) and (r.title.replaceAll(' ','') is c.title.replaceAll(' ','') or
     c.title.startsWith(r.title+' x ') and " #{r.artist} #{r.raw} ".includes(" #{c.title.slice(r.title.length+3)} "))
+# Store credits differ between services. Drop only notes that never name another recording.
+CREDIT = /[(\[](?:(?:feat|ft|with|avec|prod)\b|bof\b|bande originale|from\b|(?:\d{4} )?(?:digital )?remaster|(?:\d{4} )?(?:mix|version)[)\]]|album version|official|audio|visuali[sz]er|lyrics?|explicit|clean|hd\b|hq\b|mono\b|stereo\b)[^)\]]*[)\]]?/gi
+export primaryArtist = (s) -> String(s or '').split(/, | & | feat\. | x /i)[0].trim()
+export plainTitle = (s) -> String(s or '').replace(CREDIT,' ').replace(/\s(?:ft|feat)\.?\s.+$/i,'').replace(/\s+/g,' ').trim() or String(s or '')
+FILLER = new Set 'official audio video lyrics lyric hd hq prod by ft feat with and explicit full song track music visualizer'.split ' '
+# 3: same artist and title. 2: same with other credits. 1: a labeled upload. 0: no match.
+export recordingMatch = (record,song) ->
+  gap = Math.abs record.duration-song.duration
+  return 0 unless record.duration > 0 and gap <= Math.max(3,record.duration*0.012)
+  return (if isClip(song) then 1 else 3) if catalogMatch(record,song) or albumUpload(record,song)
+  return 0 if gap > 2
+  wanted = normalize plainTitle record.title
+  return 0 unless wanted
+  mods = mask normalize song.title
+  return 0 if mods isnt (mods & mask(normalize record.title))
+  return 0 if mask(wanted) and not mods
+  title = normalize plainTitle song.title
+  artist = normalize song.artist.replace(/ - Topic$/,'')
+  names = [record.artist,primaryArtist(record.artist),record.albumArtist].filter(Boolean).map normalize
+  own = artist in names or normalize(primaryArtist song.artist) in names
+  return (if isClip(song) then 1 else 2) if own and (title is wanted or names.some (name) -> title in ["#{name} #{wanted}","#{wanted} #{name}"])
+  return 0 if gap > 1.5 or isClip(song)
+  lead = names.find (name) -> name and " #{title} ".includes(" #{name} ")
+  return 0 unless lead and " #{title} ".includes(" #{wanted} ")
+  known = new Set words "#{record.artist} #{record.albumArtist or ''} #{record.title} #{record.album or ''}"
+  if words(title).every((word) -> known.has(word) or FILLER.has(word)) then 1 else 0
 export sameRecording = (a,b) ->
   text = "#{b.artist} #{b.title}"
   Math.abs(a.duration-b.duration)<=Math.max(8,a.duration*0.05) and coverage(a.title.replace(PAREN,''),text)>=0.9 and coverage(a.artist,text)>=0.8
@@ -193,9 +244,9 @@ youtube = (query,music,quick=false) ->
   [host,clientName,clientVersion,params,_,fields] = providers[Number(music)]
   context = {client:{clientName,clientVersion,hl:'fr',gl:'FR'}}
   base = "https://#{host}/youtubei/v1/"
-  data = if quick
-    await fetchJson base+'music/get_search_suggestions?prettyPrint=false',within(350),{context,input:query}
-  else await fetchJson base+'search?prettyPrint=false',within(1900),{context,query,params},{},fields
+  data = await guarded host, ->
+    if quick then fetchJson base+'music/get_search_suggestions?prettyPrint=false',within(350),{context,input:query}
+    else fetchJson base+'search?prettyPrint=false',within(1900),{context,query,params},{},fields
   youtubeResults data,music,quick
 
 cache = new LRUCache max:120

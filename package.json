@@ -10,7 +10,7 @@
     "start": "node --env-file-if-exists=.env dist/bot.js",
     "test": "node --test test/*.test.js",
     "postinstall": "node src/install-voice-clock.js",
-    "build": "coffee --no-header -bc -o dist src/*.coffee && cp src/ha.js dist/",
+    "build": "coffee --no-header -bc -o dist src/*.coffee && cp src/ha.js src/update.js dist/",
     "prestart": "npm run build",
     "pretest": "npm run build"
   },

@@ -17,6 +17,6 @@ export class ReplayCache extends LRUCache
         chunks = null if (size += chunk.length)>maxEntrySize
         chunks?.push chunk
         yield chunk
-      entries.set key,{chunks,details:{...meta}},{size} if size and chunks and not signal.aborted and meta?.sourcePage and meta.duration>=32
+      entries.set key,{chunks,details:{...meta}},{size} if size and chunks and not signal.aborted and meta?.sourcePage and meta.duration>0
       return
     Readable.from copy(this),{objectMode:false,signal}

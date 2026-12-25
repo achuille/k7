@@ -11,10 +11,12 @@ activeFirst = (a,b) -> held(a) - held(b)
 failureText = new Map [
   ['K7_MATCH','No matching recording']
   ['K7_DURATION','Wrong track length']
+  ['K7_SEARCH','Search temporarily limited']
   ['K7_SOURCE','Audio source unavailable']
   ['K7_SHORT','Incomplete audio']
   ['K7_DECODE','Invalid audio file']
 ]
+RETRY_MS = 45000
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
@@ -126,7 +128,9 @@ export class MusicSession
   advance: ->
     return if @closed or @current
     clearTimeout @idleTimer
+    clearTimeout @retryTimer
     if not @queue.length or held @queue[0]
+      @scheduleRetry()
       @idleTimer = setTimeout((=> @close() unless @hasAudience()), 120000) unless @hasAudience()
       return
     track = @queue.shift()
@@ -144,13 +148,24 @@ export class MusicSession
       return if signal.aborted or @current isnt track
       track.problem = if @connection.state.status is Voice.Ready then 'Playback timed out' else 'Voice connection failed'
       @finish track, if @connection.state.status is Voice.Ready then 'recording' else 'voice'
+  scheduleRetry: ->
+    next = @queue[0]
+    batch = next?.batch
+    return unless batch?.temporary and not batch.automatic and @hasAudience()
+    @retryTimer = setTimeout((=>
+      return unless @queue[0] is next and not @current and @hasAudience()
+      batch.automatic = true
+      @resumeBatch next.id
+    ),RETRY_MS).unref()
   deferRecording: (track,batch,problem) ->
     return if @queue.length >= QUEUE_LIMIT
     unless batch.retry?.held
-      batch.retry = {held:true,catalog:true,failures:0}
+      batch.retry = {held:true,catalog:true,failures:0,automatic:batch.automatic}
     retry = batch.retry
     retry.failures++
     retry.problem = problem
+    # A missing match is final. A refused search or stream can recover.
+    retry.temporary = true unless track.problem in ['No matching recording','Wrong track length']
     Object.assign track,batch:retry,id:crypto.randomUUID(),warmed:false
     @queue.push track
     # Give another request a turn during a run of failures, preserving both lists.
@@ -193,6 +208,7 @@ export class MusicSession
     return if @closed
     Object.assign this, closed: true, current: undefined
     clearTimeout @idleTimer
+    clearTimeout @retryTimer
     @takeIntro()
     @queue.length = 0
     @changed()

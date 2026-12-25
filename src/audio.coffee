@@ -3,6 +3,7 @@ import {spawn} from 'node:child_process'
 import {Readable, Transform, pipeline} from 'node:stream'
 import {levelFrames} from './level.js'
 import {FRAME_BYTES, samples} from './mixer.js'
+import {MAX_SECONDS} from './discovery.js'
 
 FORMATS = 'aac,flac,matroska,mp3,mov,mpegts,ogg,wav'
 YOUTUBE = /^https:\/\/(www|music)\.youtube\.com\/watch\?v=/
@@ -14,7 +15,7 @@ decoder = (seconds) ->
   seek = if seconds then ['-ss', String(seconds)] else []
   spawn 'ffmpeg', [
     '-v', 'error', '-nostdin', '-threads', '1', '-protocol_whitelist', 'pipe', '-format_whitelist', FORMATS, '-probesize', '4096', '-analyzeduration', '20000', '-i', 'pipe:0'
-    ...seek, '-map', '0:a:0', '-t', '1800', '-threads', '1', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'
+    ...seek, '-map', '0:a:0', '-t', String(MAX_SECONDS), '-threads', '1', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'
   ], stdio: ['pipe', 'pipe', 'ignore']
 
 export prepareDecoder = ->
@@ -45,15 +46,15 @@ decode = (resource) ->
       completed = once(child, 'close').then (([code]) -> code is 0), -> false
       source = await track.openSource signal, track.describe, attempt is 1 and not bytes
       signal.throwIfAborted()
-      feed source.once('end', -> resource.downloaded = true),child,100 * 1024 * 1024
+      feed source.once('end', -> resource.downloaded = true),child,160 * 1024 * 1024
       for await chunk from child.stdout
         bytes += chunk.length
         yield chunk
       played = bytes / 192000
-      return if played > start and await completed and Math.min(1800, track.duration or 0) - played <= 2
+      return if played > start and await completed and Math.min(MAX_SECONDS, track.duration or 0) - played <= 2
       throw Object.assign Error('Invalid audio.'),code:(if played then 'K7_SHORT' else 'K7_DECODE')
     catch error
-      throw error if attempt or signal.aborted or error.code is 'K7_MATCH'
+      throw error if attempt or signal.aborted or error.code in ['K7_MATCH','K7_SEARCH']
     finally
       source?.destroy()
       abort?[Symbol.dispose]()

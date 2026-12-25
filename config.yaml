@@ -11,5 +11,7 @@ map:
     read_only: true
 options:
   discord_token: ""
+  update_extractor: true
 schema:
   discord_token: password?
+  update_extractor: bool?

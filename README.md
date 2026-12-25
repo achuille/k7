@@ -21,7 +21,11 @@ Album and artist searches check Apple Music and Deezer in parallel. Use an artis
 
 Apple Music and Deezer links supply track lists and metadata. Albums keep disc and track order. Artist links import up to ten distinct songs, keeping alternate single and album IDs for the same recording.
 
-K7 resolves each recording separately. Unavailable tracks move to the end of the queue while the rest keep playing. Choose **Retry** or type `/resume` to try the skipped tracks again. New requests play first. If a recording fails, the player can link to the same track on Apple Music or Deezer. These links open the service outside Discord.
+K7 resolves each recording separately. It matches whole albums on YouTube Music first, then tries other verified uploads, the artist’s Bandcamp page and SoundCloud. Every copy must have the same artist, title, version and length. DRM-protected streams are skipped.
+
+Once a recording has played in full, K7 remembers its page and skips the search next time. If YouTube refuses searches, K7 pauses them and asks the other sources first.
+
+Unavailable tracks move to the end of the queue while the rest keep playing. Temporary failures get one automatic second try. Choose **Retry** or type `/resume` to try skipped tracks yourself. New requests play first. If a recording fails, the player can link to the same track on Apple Music or Deezer. These links open the service outside Discord.
 
 ## Local recordings
 
@@ -38,12 +42,14 @@ npm ci
 cp .env.example .env
 ```
 
-Set `DISCORD_TOKEN` in `.env`, then run `npm start`. On first launch, K7 prints an invite link that requests Administrator access. Review the permissions before inviting it.
+Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file path to keep remembered recordings after a restart. On first launch, K7 prints an invite link that requests Administrator access. Review the permissions before inviting it.
 
 Run `npm test` to check playback and commands offline.
 
 ## Home Assistant OS
 
 On amd64, copy a clean checkout into [`/local_apps/k7`](https://contributors.home-assistant.io/apps/first-app/), refresh the app store and install K7. Set `discord_token` in the app configuration, then start the app.
+
+K7 checks PyPI daily for a newer yt-dlp and switches after it starts correctly. Turn off `update_extractor` to keep the bundled version.
 
 [Twemoji](https://github.com/jdecked/twemoji) by Twitter and contributors · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · resized for the preview.

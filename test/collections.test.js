@@ -63,13 +63,15 @@ test('catalog playback is lazy and excludes previews and incompatible durations'
   const expected={name:'Jane Remover — Census Designated',artist:'Jane Remover',title:'Census Designated',duration:320,catalogUrl:'https://music.apple.com/fr/song/456'};
   const record=player.fromCatalog(expected);
   let queries=0;
-  player.candidates=async()=>{queries++;return [30,235,321].map(duration=>({...expected,duration})).concat([{...expected,title:'Census Designated Again'},{...expected,artist:'Another artist'}])};
-  player.search=(_query,_signal,_info,_retry,hits)=>Readable.from([JSON.stringify(hits)]);
+  player.candidates=async()=>{queries++;return [30,235,321].map(duration=>({...expected,duration,url:'v'+duration})).concat([{...expected,title:'Census Designated Again',url:'again'},{...expected,artist:'Another artist',url:'other'}])};
+  const opened=[];
+  player.openResolved=(url,_signal,describe)=>{opened.push(url);describe?.({sourcePage:url,duration:321});return Readable.from(['audio']);};
   assert.equal(queries,0);
-  assert.deepEqual(JSON.parse(await text(record.openSource(t.signal))),[{...expected,duration:321}]);
+  assert.equal(await text(record.openSource(t.signal)),'audio');
+  assert.deepEqual(opened,['v321']);
   assert.equal(queries,1);
   player.candidates=async()=>[{duration:235}];
-  await assert.rejects(text(record.openSource(t.signal)),/No matching album recording/);
+  await assert.rejects(text(player.fromCatalog(expected).openSource(t.signal)),/No matching album recording/);
 });
 
 test('playlist redirects stay on Apple Music and only parsed results are cached',async t=>{

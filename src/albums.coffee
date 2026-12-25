@@ -25,6 +25,9 @@ export rankAlbums = (term,rows) ->
   query = albumText term
   return [] unless query
   numbers = query.match(/\b\d+\b/g) or []
+  # A cover act can put the requested artist's name in its release title.
+  named = (artist) -> artist.length > 2 and " #{query} ".includes(" #{artist} ")
+  requested = rows.some (row) -> named albumText(row.artist)
   hits = []
   for row in rows
     {format,year} = row
@@ -60,6 +63,7 @@ export rankAlbums = (term,rows) ->
     score -= 65 if format is 'single' and not /\bsingle\b/.test query
     score -= 20 if format is 'ep' and not /\bep\b/.test query
     score -= 35 if (title.match(variants) or []).some((w) -> not query.includes(w))
+    score -= 90 if requested and not named(artist) and not artist.split(' ').some((w) -> w.length > 2 and w in query.split(' '))
     score -= row.rank
     key = JSON.stringify [artist,title or row.title,format]
     hits.push {...row,key,score}

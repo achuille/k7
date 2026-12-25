@@ -219,6 +219,7 @@ client.once Events.ClientReady,(ready) ->
 shutdown = ->
   s.close() for s from sessions.values()
   audio.youtube.close()
+  audio.memory.save()
   client.destroy()
 process.once signal,shutdown for signal in ['SIGINT','SIGTERM']
 client.login(token).catch (err) ->

@@ -1,6 +1,6 @@
 import {albumText, albumInfo, rankAlbums} from './albums.js'
 import {LRUCache} from 'lru-cache'
-import {fetchJson, normalize, fitsQuery, within, asksForClip, rankSongs} from './discovery.js'
+import {fetchJson, normalize, fitsQuery, within, asksForClip, rankSongs, MAX_SECONDS} from './discovery.js'
 
 # Both providers supply metadata only. Never retain a preview or a URL from a search response.
 cache = new LRUCache max:160,ttl:120000
@@ -29,7 +29,7 @@ lookup = (kind,term,apple,signal) ->
       url = "https://www.deezer.com/#{kind}/#{id}"
     continue unless Number.isSafeInteger(id) and id>0 and typeof artist is 'string' and artist.trim()
     continue unless kind is 'artist' or typeof title is 'string' and title.trim()
-    continue if kind is 'track' and not (0 < duration <= 1800)
+    continue if kind is 'track' and not (0 < duration <= MAX_SECONDS)
     entry = {artist,title,duration,url,rank,apple}
     Object.assign(entry,albumInfo(row,apple,title)) if kind is 'album'
     rows.push entry

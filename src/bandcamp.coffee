@@ -1,6 +1,7 @@
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {Readable} from 'node:stream'
+import {MAX_SECONDS} from './discovery.js'
 export run = promisify execFile
 entities = {'&quot;': '"', '&#39;': "'", '&amp;': '&'}
 
@@ -14,12 +15,13 @@ export bandcampAudio = (page, signal, describe) ->
     data = await bandcampPage page, signal
     track = data.trackinfo?.find (t) -> t.track_id is data.current?.id
     media = URL.parse track?.file?['mp3-128']
-    unless /^https:\/\/[a-z\d-]+\.bcbits\.com\/stream\//.test(media?.href) and 0 < track.duration <= 1800
+    unless /^https:\/\/[a-z\d-]+\.bcbits\.com\/stream\//.test(media?.href) and 0 < track.duration <= MAX_SECONDS
       throw Error 'No full Bandcamp stream.'
     res = await fetch media, {signal, redirect: 'error'}
     expected = track.duration * 16000
-    delta = Math.abs(res.headers.get('content-length') - expected)
-    unless res.ok and res.headers.get('content-type')?.startsWith('audio/mpeg') and delta <= Math.max(4096, expected * 0.015)
+    # The embedded cover adds a fixed amount. Only a short file is incomplete.
+    extra = Number(res.headers.get('content-length')) - expected
+    unless res.ok and res.headers.get('content-type')?.startsWith('audio/mpeg') and -Math.max(4096, expected * 0.015) <= extra <= 2 * 1024 * 1024
       await res.body?.cancel()
       throw Error 'Incomplete Bandcamp stream.'
     artwork = "https://f4.bcbits.com/img/a#{data.art_id}_10.jpg" if Number.isSafeInteger data.art_id

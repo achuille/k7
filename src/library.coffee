@@ -2,6 +2,7 @@ import {constants, createReadStream} from 'node:fs'
 import {lstat, readdir} from 'node:fs/promises'
 import {join, extname, basename} from 'node:path'
 import {run} from './bandcamp.js'
+import {MAX_SECONDS} from './discovery.js'
 
 # A catalog ID takes precedence over a name or folder match.
 recordingKey = (url) ->
@@ -39,7 +40,7 @@ candidates = (root,key,{album,artist,title}) ->
 
 recording = (root, item, signal) ->
   key = recordingKey item.catalogUrl
-  return unless key and 0 < item.duration <= 1800
+  return unless key and 0 < item.duration <= MAX_SECONDS
   try
     for {path,pinned} in await candidates root,key,item
       signal.throwIfAborted()

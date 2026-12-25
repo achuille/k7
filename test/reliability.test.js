@@ -54,7 +54,7 @@ test('direct playback validates the full audio response and video ID before play
   let details;
   const fetch=t.mock.method(globalThis,'fetch',async()=>new Response('abcdef',{status:206,headers:{
     'content-length':'6','content-type':'audio/webm','content-range':'bytes 0-5/6'}}));
-  for (const bad of [{id:'differentID'},{title:'lips (preview)'},{duration:30},{is_live:true},{has_drm:true},{url:'https://example.net'}]) {
+  for (const bad of [{id:'differentID'},{title:'lips (preview)'},{duration:0},{duration:9000},{is_live:true},{has_drm:true},{url:'https://example.net'}]) {
     await assert.rejects(text(directAudio({...meta,...bad},lips.url,t.signal)));
   }
   assert.equal(fetch.mock.callCount(),0);

@@ -1,7 +1,7 @@
 FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production PATH="/opt/k7-venv/bin:${PATH}"
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl python3-venv libopus0 && rm -rf /var/lib/apt/lists/* \
- && python3 -m venv /opt/k7-venv && pip install --no-cache-dir 'yt-dlp[default]==2026.11.23'
+ && python3 -m venv /opt/k7-venv && pip install --no-cache-dir 'yt-dlp[default]==2026.12.12'
 WORKDIR /app
 
 FROM runtime AS build

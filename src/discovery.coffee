@@ -3,36 +3,56 @@ import {LRUCache} from 'lru-cache'
 export fold = (s) -> String(s ? '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
 export isHttps = (u) -> u?.protocol is 'https:' and not (u.username or u.password or u.port)
 export within = (ms,signal) -> if signal then AbortSignal.any([signal,AbortSignal.timeout(ms)]) else AbortSignal.timeout(ms)
-export fetchJson = (url,signal,body,headers={},fields) ->
+export fetchJson = (url,signal,body,headers={},fields,tries=2) ->
   options = {signal,redirect:'error'}
   Object.assign(options,method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)) if body
   r = await fetch (if fields then url+'&fields='+fields else url),options
-  return r.json() if r.ok
+  if r.ok
+    data = await r.json()
+    # Deezer reports its short request quota inside a successful answer.
+    return data unless data?.error?.code is 4 and String(url).startsWith('https://api.deezer.com/')
+    throw Object.assign(Error('Search failed.'),status:429) unless tries
+    await wait 700,undefined,{signal}
+    return fetchJson url,signal,body,headers,fields,tries-1
   await r.body?.cancel()
   return fetchJson(url,signal,body,headers) if fields and r.status is 400
   throw Object.assign(Error('Search failed.'),status:r.status)
 
-# Pause a search host after a refusal instead of extending the limit with more requests.
 export MAX_SECONDS = 7200
+# Pause a search host after a refusal instead of extending the limit with more requests.
+# A refusal can take ten seconds to arrive, long after the caller gave up. The request keeps
+# running so its real answer is known, and two overdue requests hold back new ones.
+OVERDUE = 2000
+PATIENCE = 12000
 limits = new Map
-export guarded = (host,request) ->
-  limit = limits.get(host) or {until:0,strikes:0}
-  throw Object.assign Error('Search paused.'),code:'K7_SEARCH' if Date.now() < limit.until
-  try
-    result = await request()
-    limits.delete host
-    result
-  catch err
-    now = limits.get(host) or {until:0,strikes:0,hung:0}
-    if Date.now() >= now.until
-      if err.status in [403,429]
-        limits.set host,{until:Date.now()+Math.min(900000,30000*2**now.strikes),strikes:now.strikes+1,hung:0}
-      # A limited host can also leave requests unanswered.
-      else if err.name is 'TimeoutError'
-        hung = (now.hung or 0)+1
-        limits.set host,if hung < 3 then {now...,hung} else {until:Date.now()+30000,strikes:now.strikes,hung:0}
-    throw err
-export searchLimited = -> [...limits.values()].some (limit) -> Date.now() < limit.until
+paused = (limit) -> limit and (limit.late >= 2 or Date.now() < limit.until)
+export guarded = (host,signal,request) ->
+  signal.throwIfAborted()
+  limits.set host,limit = {until:0,strikes:0,late:0} unless limit = limits.get host
+  throw Object.assign Error('Search paused.'),code:'K7_SEARCH' if paused limit
+  overdue = false
+  timer = setTimeout (-> overdue = true; limit.late++),OVERDUE
+  timer.unref()
+  pause = ->
+    return if Date.now() < limit.until
+    limit.until = Date.now()+Math.min(900000,60000*2**limit.strikes)
+    limit.strikes++
+  work = do ->
+    try
+      result = await request AbortSignal.timeout(PATIENCE)
+      limit.strikes = 0 unless Date.now() < limit.until
+      result
+    catch err
+      pause() if err.status in [403,429] or err.name is 'TimeoutError'
+      throw err
+    finally
+      clearTimeout timer
+      limit.late-- if overdue
+  await new Promise (resolve,reject) ->
+    stop = -> reject signal.reason
+    signal.addEventListener 'abort',stop,{once:true}
+    work.then(resolve,reject).finally -> signal.removeEventListener 'abort',stop
+export searchLimited = -> [...limits.values()].some paused
 export clearLimits = -> limits.clear()
 
 export normalize = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
@@ -244,9 +264,9 @@ youtube = (query,music,quick=false) ->
   [host,clientName,clientVersion,params,_,fields] = providers[Number(music)]
   context = {client:{clientName,clientVersion,hl:'fr',gl:'FR'}}
   base = "https://#{host}/youtubei/v1/"
-  data = await guarded host, ->
-    if quick then fetchJson base+'music/get_search_suggestions?prettyPrint=false',within(350),{context,input:query}
-    else fetchJson base+'search?prettyPrint=false',within(1900),{context,query,params},{},fields
+  data = await guarded host,within(if quick then 350 else 1900),(signal) ->
+    if quick then fetchJson base+'music/get_search_suggestions?prettyPrint=false',signal,{context,input:query}
+    else fetchJson base+'search?prettyPrint=false',signal,{context,query,params},{},fields
   youtubeResults data,music,quick
 
 cache = new LRUCache max:120

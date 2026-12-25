@@ -6,14 +6,27 @@ cache = new LRUCache max:200,ttl:600000
 PAGE = /^https:\/\/([a-z\d-]+)\.bandcamp\.com\/track\/[\w%-]{1,180}$/
 squash = (s) -> normalize(s).replaceAll ' ',''
 
+api = (text,filter,signal) ->
+  data = await fetchJson 'https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic',signal,
+    {search_text:text.slice(0,160),search_filter:filter,full_page:false,fan_id:null}
+  (data.auto?.results or []).filter (row) -> row?.type is filter and row.band_name and row.name
+
+# Releases missing from the two main catalogs. Only an artist's own page is accepted.
+ALBUM = /^https:\/\/([a-z\d-]+)\.bandcamp\.com\/album\/[\w%-]{1,180}$/
+export bandcampAlbums = (term,signal) ->
+  (await api term,'a',signal).flatMap ({band_name,name,item_url_path},rank) ->
+    site = ALBUM.exec(item_url_path or '')?[1]
+    owner = squash band_name
+    # The listener has to name the artist, since any page can reuse an album title.
+    return [] unless site and owner and squash(site).includes(owner) and squash(term).includes owner
+    {artist:band_name,title:name,url:item_url_path,rank,apple:false,format:'album'}
+
 export bandcampMatches = (item,signal) ->
-  query = "#{primaryArtist item.artist} #{plainTitle item.title}".slice 0,160
+  query = "#{primaryArtist item.artist} #{plainTitle item.title}"
   unless rows = cache.get query
-    data = await fetchJson 'https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic',within(4000,signal),
-      {search_text:query,search_filter:'t',full_page:false,fan_id:null}
-    rows = (data.auto?.results or []).flatMap (t) ->
+    rows = (await api query,'t',within(4000,signal)).flatMap (t) ->
       site = PAGE.exec(t?.item_url_path or '')?[1]
-      return [] unless t.type is 't' and site and t.band_name and t.name
+      return [] unless site
       {artist:t.band_name,title:t.name,album:t.album_name,site,url:t.item_url_path,provider:'bandcamp'}
     cache.set query,rows if rows.length
   owner = squash primaryArtist item.artist

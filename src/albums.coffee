@@ -11,7 +11,11 @@ export albumInfo = (row,apple,title) ->
   format ?= if count is 1 then 'single' else 'album'
   {format,year,count}
 
-variants = /\b(deluxe|anniversary|expanded|live|remix(?:es)?|karaoke|tribute|instrumental|bonus|special|super|plus|remastered|remaster|demo|acoustic|sped up|slowed)\b/g
+variants = /\b(deluxe|anniversary|expanded|live|remix(?:es)?|karaoke|tribute|instrumental|bonus|special|super|plus|demo|acoustic|sped up|slowed)\b/g
+# Stores label the usual edition of an older album as a remaster or an anniversary issue.
+EDITION = /\s*[(\[][^)\]]*\b(?:remaster(?:ed)?|deluxe|anniversary|expanded|edition|version|\d{4} mix)\b[^)\]]*[)\]]/gi
+# Never play a tribute in place of the album it covers.
+TRIBUTE = /\b(?:tribute|karaoke|renditions of|lullaby versions?|made famous|cover version)\b|\bcover$/
 abbreviate = (title) ->
   words = title.split ' '
   i = words.findIndex (word) -> /^\d+$/.test(word) or word in ['deluxe','edition','remastered','anniversary']
@@ -34,11 +38,13 @@ export rankAlbums = (term,rows) ->
     artist = albumText row.artist
     title = albumText row.title.replace(/ - (EP|Single)$/i,'')
     continue unless artist
+    continue if TRIBUTE.test(title) and not TRIBUTE.test(query)
     label = if format in ['single','ep'] then format else ''
     full = [artist,title,label,year].filter(Boolean).join ' '
     continue unless numbers.every (n) -> n in full.split(' ')
     abbr = abbreviate title
-    names = [title,abbr].filter(Boolean)
+    plain = albumText row.title.replace(/ - (EP|Single)$/i,'').replace(EDITION,'')
+    names = [title,abbr,(plain if plain isnt title)].filter(Boolean)
     # Both services may list a symbolic debut under the artist's own name.
     if title is artist and row.rank is 0 and query in ["#{artist} cross","#{artist} heart","#{artist} infinity"]
       symbol = query.slice(artist.length+1)
@@ -64,6 +70,7 @@ export rankAlbums = (term,rows) ->
     score -= 20 if format is 'ep' and not /\bep\b/.test query
     score -= 35 if (title.match(variants) or []).some((w) -> not query.includes(w))
     score -= 90 if requested and not named(artist) and not artist.split(' ').some((w) -> w.length > 2 and w in query.split(' '))
+    score -= 8 if /\bremaster(?:ed)?\b/.test(title) and not /\bremaster/.test query
     score -= row.rank
     key = JSON.stringify [artist,title or row.title,format]
     hits.push {...row,key,score}

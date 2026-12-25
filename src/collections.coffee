@@ -163,10 +163,10 @@ load = ({provider, kind, value, country, url}, signal) ->
       {name:data.title,artist:data.artist?.name,tracks,total:data.nb_tracks}
     when 'apple playlist' then parseApple await fetchHtml(value, signal)
     when 'bandcamp'
-      {current, trackinfo} = await bandcampPage value, signal
+      {artist, current, trackinfo} = await bandcampPage value, signal
       tracks = for {title, title_link} from trackinfo or [] when title and /^\/track\/[\w%-]+$/.test(title_link)
         {name: title, url: new URL(title_link, value).href}
-      {name: current?.title, tracks}
+      {name: current?.title, artist, tracks}
     when 'extractor'
       args = ['--ignore-config', '--flat-playlist', '--dump-single-json', '--playlist-end', String(QUEUE_LIMIT + 1), '--', value]
       {stdout} = await run 'yt-dlp', args, {signal, maxBuffer: 12 * 1024 * 1024}

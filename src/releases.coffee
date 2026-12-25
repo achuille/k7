@@ -25,7 +25,7 @@ api = (method,params,signal,music=true) ->
     "contents/tabbedSearchResultsRenderer/tabs/tabRenderer/content/sectionListRenderer/contents/musicShelfRenderer/contents/musicResponsiveListItemRenderer(navigationEndpoint/browseEndpoint/browseId,#{columns})"
   else
     'contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents/itemSectionRenderer/contents/lockupViewModel(contentId,metadata/lockupMetadataViewModel(title/content,metadata/contentMetadataViewModel/metadataRows/metadataParts/text/content))'
-  data = await guarded "#{host}.youtube.com", -> fetchJson "https://#{host}.youtube.com/youtubei/v1/#{method}?prettyPrint=false",signal,{context,params...},{},fields
+  data = await guarded "#{host}.youtube.com",signal,(scope) -> fetchJson "https://#{host}.youtube.com/youtubei/v1/#{method}?prettyPrint=false",scope,{context,params...},{},fields
   data.contents
 
 candidates = (album,signal,playlist) ->

@@ -1,10 +1,12 @@
 import {albumText, albumInfo, rankAlbums} from './albums.js'
+import {bandcampAlbums} from './bandcamp-search.js'
 import {LRUCache} from 'lru-cache'
 import {fetchJson, normalize, fitsQuery, within, asksForClip, rankSongs, MAX_SECONDS} from './discovery.js'
 
 # Both providers supply metadata only. Never retain a preview or a URL from a search response.
 cache = new LRUCache max:160,ttl:120000
 pending = new Map()
+EDITION_WORDS = /\s+(?:deluxe|expanded|remaster(?:ed)?|anniversary|edition|version)\b/gi
 appleFields = {artist:'musicArtist',album:'album',track:'song'}
 lookup = (kind,term,apple,signal) ->
   if apple
@@ -85,9 +87,13 @@ export searchCatalog = (kind,term,signal,waitForBoth=false) ->
           suffix = parts[1..].join ' '
           broader = await Promise.allSettled [lookup(kind,prefix,false,scope),lookup(kind,suffix,true,scope)]
           job.rows.push result.value... for result in broader when result.status is 'fulfilled'
+        unless scope.aborted or rankAlbums(term,job.rows).length
+          job.rows.push (await bandcampAlbums(term,scope).catch(-> []))...
       pending.delete key
       hits = ranked kind,term,job.rows
-      hits = seed unless hits.length
+      # An edition that no store lists falls back to the usual one.
+      job.seed = rankAlbums plain,job.rows if kind is 'album' and not hits.length and not seed.length and (plain = term.replace EDITION_WORDS,'') isnt term
+      hits = job.seed unless hits.length
       if hits.length
         ttl = if results.every((r) -> r.status is 'fulfilled') then 120000 else 10000
         cache.set key,hits,{ttl}

@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { text } from 'node:stream/consumers';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { clearLimits, guarded, rankSongs, recordingMatch, searchLimited } from '../dist/discovery.js';
 import { PublicAudio } from '../dist/external.js';
-import { bandcampMatches } from '../dist/bandcamp-search.js';
+import { bandcampAlbums, bandcampMatches } from '../dist/bandcamp-search.js';
+import { searchCatalog } from '../dist/catalog-search.js';
 import { RecordingMemory } from '../dist/memory.js';
 import { matchRelease } from '../dist/releases.js';
 import { rankAlbums } from '../dist/albums.js';
@@ -91,19 +93,80 @@ test('a refusing or silent search host is paused and reported as such', async t 
   t.after(clearLimits);
   let calls = 0;
   const refuse = () => { calls++; throw Object.assign(Error('no'),{status:403}); };
-  await assert.rejects(guarded('one',refuse),{status:403});
-  await assert.rejects(guarded('one',refuse),{code:'K7_SEARCH'});
+  await assert.rejects(guarded('one',t.signal,refuse),{status:403});
+  await assert.rejects(guarded('one',t.signal,refuse),{code:'K7_SEARCH'});
   assert.equal(calls,1);
   assert.ok(searchLimited());
   const audio = new PublicAudio('stub');
   audio.candidates = async () => [];
   await assert.rejects(text(audio.fromCatalog(record).openSource(t.signal)),{code:'K7_SEARCH'});
   clearLimits();
-  const hang = () => { calls++; throw new DOMException('late','TimeoutError'); };
-  for (let i=0;i<3;i++) await assert.rejects(guarded('two',hang),{name:'TimeoutError'});
-  await assert.rejects(guarded('two',hang),{code:'K7_SEARCH'});
-  clearLimits();
   await assert.rejects(text(audio.fromCatalog(record).openSource(t.signal)),{code:'K7_MATCH'});
+});
+
+test('a refusal that arrives after the caller gave up still pauses the host', async t => {
+  t.after(clearLimits);
+  clearLimits();
+  let calls = 0;
+  const late = () => { calls++; return delay(80).then(() => { throw Object.assign(Error('no'),{status:403}); }); };
+  await assert.rejects(guarded('slow',AbortSignal.timeout(20),late),{name:'TimeoutError'});
+  assert.ok(!searchLimited());
+  await delay(120);
+  assert.ok(searchLimited());
+  await assert.rejects(guarded('slow',t.signal,late),{code:'K7_SEARCH'});
+  assert.equal(calls,1);
+});
+
+test('a short budget never pauses a healthy host, unanswered requests do', async t => {
+  t.after(clearLimits);
+  clearLimits();
+  const slow = () => delay(60).then(() => 'late');
+  for (let i=0;i<5;i++) await assert.rejects(guarded('quick',AbortSignal.timeout(10),slow),{name:'TimeoutError'});
+  await delay(100);
+  assert.equal(await guarded('quick',t.signal,slow),'late');
+  assert.ok(!searchLimited());
+  let answer;
+  const hang = () => new Promise(done => { answer = done; });
+  for (let i=0;i<2;i++) guarded('mute',AbortSignal.timeout(10),hang).catch(() => {});
+  await delay(2100);
+  await assert.rejects(guarded('mute',t.signal,hang),{code:'K7_SEARCH'});
+  answer('ok');
+  await delay(5);
+  assert.equal(await guarded('mute',t.signal,() => 'back'),'back');
+});
+
+test("an album missing from both catalogs is found on the artist's own Bandcamp page", async t => {
+  const name = 'Lift Your Skinny Fists Like Antennas to Heaven';
+  const page = site => `https://${site}.bandcamp.com/album/lift-your-skinny-fists`;
+  const row = (site,extra) => ({type:'a',name,band_name:'Godspeed You Black Emperor!',item_url_path:page(site),...extra});
+  t.mock.method(globalThis,'fetch',async input => String(input).includes('bandcamp.com')
+    ? Response.json({auto:{results:[row('compressedalbums'),row('godspeedyoublackemperor'),row('godspeedyoublackemperor',{type:'t'})]}})
+    : Response.json({data:[],results:[]}));
+  assert.equal((await bandcampAlbums('godspeed you black emperor',t.signal)).length,1);
+  const [hit] = await searchCatalog('album','godspeed you black emperor lift your skinny fists',t.signal);
+  assert.equal(hit.url,page('godspeedyoublackemperor'));
+});
+
+test('an edition missing from the stores falls back to the usual album', async t => {
+  t.mock.method(globalThis,'fetch',async input => String(input).includes('deezer')
+    ? Response.json({data:[{id:7,title:'channel ORANGE',artist:{name:'Frank Ocean'},nb_tracks:17,record_type:'album'}]})
+    : Response.json({results:[]}));
+  const [hit] = await searchCatalog('album','frank ocean channel orange deluxe',t.signal);
+  assert.equal(hit.url,'https://www.deezer.com/album/7');
+});
+
+test('a Deezer quota answer is retried, and a tribute never replaces the album', async t => {
+  let calls = 0;
+  const row = (id,title,name) => ({id,title,artist:{name},nb_tracks:12,record_type:'album'});
+  const tribute = row(1,"Lullaby Renditions of Beyoncé's Lemonade",'Rockabye Baby!');
+  t.mock.method(globalThis,'fetch',async input => {
+    if (!String(input).includes('deezer')) return Response.json({results:[]});
+    return Response.json(calls++ ? {data:[tribute,row(2,'Lemonade','Beyoncé')]} : {error:{type:'Exception',message:'Quota limit exceeded',code:4}});
+  });
+  const [hit] = await searchCatalog('album','beyonce lemonade',t.signal);
+  assert.equal(hit.url,'https://www.deezer.com/album/2');
+  assert.equal(calls,2);
+  assert.deepEqual(rankAlbums('beyonce lemonade',[{artist:'Rockabye Baby!',title:tribute.title,format:'album',rank:0}]),[]);
 });
 
 test('recording memory survives a restart and keeps public pages only', async t => {

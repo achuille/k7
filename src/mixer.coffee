@@ -48,6 +48,9 @@ export class Mixer extends AudioPlayer
           return Buffer.from @encoder.encode master frame, @pcm
         unless finished
           @emit 'buffer', @state.rebuffering = true if ++misses is 3 and resource.mix
+          # Ten seconds of missing frames, leaving twenty seconds before the hard stop.
+          resource.interruptStall?() if misses is 500
+          resource.stalled = true if misses >= @behaviors.maxMissedFrames
           return null
         resource.transition?()
         return @state.resource?.read() ? null unless @state.resource is resource

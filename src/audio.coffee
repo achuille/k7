@@ -37,6 +37,7 @@ decode = (resource) ->
   for attempt in [0..1]
     start = bytes / 192000
     resource.downloaded = false
+    resource.retried = true if attempt
     child = source = abort = undefined
     signal.throwIfAborted()
     try
@@ -47,15 +48,24 @@ decode = (resource) ->
       source = await track.openSource signal, track.describe, attempt is 1 and not bytes
       signal.throwIfAborted()
       feed source.once('end', -> resource.downloaded = true),child,160 * 1024 * 1024
+      # Use the normal truncated-stream recovery at the exact decoded position.
+      # Only the active mixer can trigger it, never a paused or prefetched track.
+      unless attempt
+        resource.interruptStall = ->
+          child.stdout.destroy Object.assign(Error('Audio stalled.'),code:'K7_STALL') if bytes and not signal.aborted
       for await chunk from child.stdout
         bytes += chunk.length
         yield chunk
       played = bytes / 192000
-      return if played > start and await completed and Math.min(MAX_SECONDS, track.duration or 0) - played <= 2
+      expected = Math.min MAX_SECONDS,track.duration or 0
+      # A flat two-second grace period used to accept almost empty interludes.
+      tolerance = Math.min 2, expected * 0.1
+      return if played > start and await completed and expected - played <= tolerance
       throw Object.assign Error('Invalid audio.'),code:(if played then 'K7_SHORT' else 'K7_DECODE')
     catch error
       throw error if attempt or signal.aborted or error.code in ['K7_MATCH','K7_SEARCH']
     finally
+      resource.interruptStall = undefined
       source?.destroy()
       abort?[Symbol.dispose]()
       child?.kill 'SIGKILL'

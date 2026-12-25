@@ -27,6 +27,12 @@ Once a recording has played in full, K7 remembers its page and skips the search 
 
 A failed song stays at the end of the queue, even for a single request or a playlist of links. When the active queue finishes and someone is listening, each temporary failure gets one automatic retry after at least 45 seconds. Search failures wait for the service pause to end. Missing matches and length mismatches stay available for manual retry. Choose **Retry** or type `/resume` to retry the first group. New requests play first. If a recording fails, the player can link to the same track on Apple Music or Deezer. These links open the service outside Discord.
 
+## Playback health
+
+Open **Queue**, select a held track and choose **Retry track** to try just that entry. The player shows when an automatic retry is due. A short voice interruption pauses playback while Discord reconnects. K7 allows 20 seconds to reconnect. If the audio stream stalls for ten seconds during playback, K7 can use its one decoder retry to resume at the same position.
+
+Run `/diagnostic` in K7’s voice channel for a private session summary. K7 counts a finish once the player drains the decoded audio. Recovered tracks are included in finishes. Failed attempts, skipped tracks, buffering and voice interruptions are counted separately. The counters reset when the session closes. They describe the player’s output and cannot confirm what each listener heard.
+
 ## Local recordings
 
 K7 checks your own files first. Set `MUSIC_LIBRARY` to a dedicated folder, or use the `music` folder in K7’s Home Assistant app configuration. Albums can keep their `Artist/Album/06 Title.flac` layout. K7 verifies the artist, album, title and duration. A subscription entry alone supplies no local audio.
@@ -44,7 +50,7 @@ cp .env.example .env
 
 Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file path to keep remembered recordings after a restart. On first launch, K7 prints an invite link that requests Administrator access. Review the permissions before inviting it.
 
-Run `npm test` to check playback and commands offline.
+Run `npm test` to check playback and commands offline. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
 
 ## Home Assistant OS
 

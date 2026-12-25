@@ -10,6 +10,23 @@ export trackLabel = (t) ->
   name = clip label(t.name).replace(/[\[\]]/g,'\\$&'),125
   if url = link(t) then hyperlink(name,hideLinkEmbed(url.replaceAll('>','%3E'))) else name
 export skipMessage = (t,n) -> 'Skipped '+trackLabel(t)+(if n then ' → '+trackLabel(n) else ' · End of queue')
+retryLabel = (session) ->
+  at = session.nextRetry?()
+  return unless Number.isFinite at
+  if at <= Date.now() then 'Automatic retry when the queue is free' else "Next automatic retry #{time(Math.ceil(at/1000),'R')}"
+export diagnostic = (session) ->
+  {stats,queue,connection,player} = session
+  waiting = queue.filter (t) -> t.batch?.held
+  lines = [
+    "**K7 · This session**"
+    "Voice #{connection.state.status} · Player #{if player.state.rebuffering then 'buffering' else player.state.status}"
+    "#{stats.finished} finished (#{stats.recovered} recovered) · #{stats.skipped} skipped"
+    "#{stats.failed} failed playback attempts · #{stats.lookupFailures} failed lookups"
+    "#{stats.stalls} buffering events · #{stats.disconnects} voice interruptions"
+    "#{queue.length - waiting.length} queued · #{waiting.length} on hold"
+  ]
+  lines.push retryLabel(session) unless session.current
+  lines.filter(Boolean).join '\n'
 card = (embed,components) -> {allowedMentions:{parse:[]},components,embeds:[embed]}
 buttons = (panel,specs...) ->
   components = for [id,text,style=Secondary,disabled=false,emoji] in specs.filter(Boolean)
@@ -41,6 +58,7 @@ export playerCard = (panel) ->
   if held and not t and not pendingMusic
     count = queue.filter((song) -> song.batch is first).length
     lines.push issue?.reason or 'Couldn’t play' unless state is issue?.reason
+    lines.push retryText if retryText = retryLabel panel.session
     action = if retry then "Retry #{count} #{if count is 1 then 'track' else 'tracks'}" else 'Continue with '+(queue[0].title or queue[0].name)
     controls.push buttons(panel,["continue:#{queue[0].id}",clip(action,65),Primary])
   if t
@@ -89,13 +107,14 @@ export queueCard = (session,view='queue',index=0,selection) ->
     key = ":#{page}:#{selected?.id}"
     actions = switch
       when selected and prior then [["replay#{key}",'Add to queue',Success]]
-      when selected then [["promote#{key}",'Play next',Primary,selected is tracks[0]],["remove#{key}",'Remove',Danger]]
+      when selected then [["promote#{key}",(if selected.batch?.held then 'Retry track' else 'Play next'),Primary,selected is tracks[0] and not selected.batch?.held],["remove#{key}",'Remove',Danger]]
       when prior then []
       when selection is 'confirm' then [["view:queue:#{page}",'Cancel'],["clear:#{page}","Clear all #{tracks.length} tracks",Danger]]
       else [tracks.length>1 and ['shuffle','Shuffle'],["view:queue:#{page}:confirm",'Clear queue']]
     controls.push buttons(panel,actions...) if actions.length
   state = {paused:'Paused',playing:'Playing'}[player.state.status] or 'Loading'
   now = "#{state} · #{trackLabel(current)}" if current
+  issue = selected.issue?.reason if not prior and selected?.batch?.held
   total = tracks.every((t) -> t.duration) and tracks.reduce(((sum,t) -> sum+t.duration),0)
   list = for t,i in items
     "#{if selected is t then '▸ ' else ''}#{start+i+1}. #{trackLabel(t)}" + (if t.duration then '  '+clock(t.duration) else '') + (if t.batch?.held then ' · On hold' else '')
@@ -103,4 +122,4 @@ export queueCard = (session,view='queue',index=0,selection) ->
   title = (if prior then 'History' else 'Up next')+" · #{tracks.length}"
   title += " · #{clock(total)}" if total
   title += "    #{page+1}/#{pages}" if pages>1
-  card {color:(if prior then 0x7d74ef else 0xff501e),title,description:clip([now,text].filter(Boolean).join('\n\n'),4096)},controls
+  card {color:(if prior then 0x7d74ef else 0xff501e),title,description:clip([now,issue,text].filter(Boolean).join('\n\n'),4096)},controls

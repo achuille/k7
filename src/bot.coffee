@@ -1,12 +1,12 @@
 import { prepareDecoder } from './audio.js'
-import { ChannelType, Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js'
+import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits } from 'discord.js'
 import { joinVoiceChannel } from '@discordjs/voice'
 import { songMatches } from './catalog-search.js'
 import { PublicAudio } from './external.js'
 import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest, resolveCollection, catalogSong, pageTitle, QUEUE_LIMIT } from './collections.js'
 import { MusicSession } from './session.js'
 import { commands, syncCommands } from './commands.js'
-import { trackLabel, skipMessage, link } from './views.js'
+import { trackLabel, skipMessage, link, diagnostic } from './views.js'
 import { VoiceStatus } from './status.js'
 import { addModal, VoicePanel } from './panel.js'
 import { parsePlayRequest, inRequestOrder } from './requests.js'
@@ -94,7 +94,12 @@ play = (i,modalNext) ->
     s = connect i,voice.channel
     prepareDecoder() unless s.current
     s.panel.show()
-    message = await inRequestOrder s,(-> lookup (suggestedSong(i,q) or q),suggestedAlbum(i,q)),({collection,tracks}) ->
+    findTracks = ->
+      try await lookup (suggestedSong(i,q) or q),suggestedAlbum(i,q)
+      catch error
+        s.stats.lookupFailures++
+        throw error
+    message = await inRequestOrder s,findTracks,({collection,tracks}) ->
       throw Error('Playback request expired.') if s.closed or voiceOf(i)?.channelId isnt s.channelId
       prefix = s.playLabel(next)+' · '
       t.requestedBy = user.id for t in tracks
@@ -136,6 +141,13 @@ export handleCommand = (i) ->
     return unless i.isChatInputCommand()
     return reply(i,'Server unavailable.') unless guild?.available
     return play(i) if command.options.length
+    if cmd is 'diagnostic'
+      result = switch
+        when channel?.type isnt ChannelType.GuildVoice then joinFirst
+        when not s then 'Nothing playing.'
+        when s.channelId isnt channel.id then wrongChannel
+        else diagnostic s
+      return i.reply({content:result,flags:MessageFlags.Ephemeral})
     return reply(i,joinFirst) unless channel?.type is ChannelType.GuildVoice
     return reply(i,wrongChannel) if s and s.channelId isnt channel.id
     if cmd is 'join'

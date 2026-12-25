@@ -181,3 +181,28 @@ test('exact typed song and dropdown keep their catalog metadata through a provid
   }
   assert.equal(calls.mock.callCount(),2);
 });
+
+test('diagnostic stays private to the listener and never discloses a private URL or error',async t=>{
+  const {sessions,handleCommand}=await offlineBot(t);
+  const {ChannelType,MessageFlags}=await import('discord.js');
+  const channel={type:ChannelType.GuildVoice,id:'voice'};
+  const guild={id:'stats',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
+  const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'diagnostic',
+    isAutocomplete:()=>false,isChatInputCommand:()=>true,reply:m=>m};
+  const session={channelId:'voice',connection:{state:{status:'ready'}},player:{state:{status:'idle'}},
+    stats:{finished:4,recovered:2,failed:3,skipped:1,stalls:2,disconnects:1,lookupFailures:1},
+    panel:{follow:()=>assert.fail('do not move the public panel')},
+    queue:[{batch:{held:true},name:'private',issue:{reason:'Incomplete audio',url:'https://private.example'}}]};
+  sessions.set(guild.id,session);
+  const payload=await handleCommand(base);
+  assert.equal(payload.flags,MessageFlags.Ephemeral);
+  assert.match(payload.content,/4 finished/);
+  assert.match(payload.content,/2 recovered/);
+  assert.match(payload.content,/1 on hold/);
+  assert.doesNotMatch(payload.content,/private/);
+  channel.id='other';
+  const denied=await handleCommand(base);
+  assert.equal(denied.flags,MessageFlags.Ephemeral);
+  assert.match(denied.content,/voice channel/);
+  assert.doesNotMatch(denied.content,/finished/);
+});

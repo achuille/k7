@@ -11,6 +11,7 @@ defs = [
   ['shuffle', 'Shuffle the upcoming songs'], ['clear', 'Remove all upcoming songs'],
   ['nowplaying', 'Show the current track and player'], ['history', 'Browse the last 20 tracks and add one again'],
   ['status', 'Toggle the track title in the voice channel status'],
+  ['diagnostic', 'Privately check playback, interruptions and retries for this voice session'],
 ]
 export commands = new Map
 for [name,description,hint] in defs

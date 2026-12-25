@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs'
 import {songInfo} from './youtube.js'
-import {librarySearch,searchCatalog} from './catalog-search.js'
+import {librarySearch,searchCatalog,cachedSong} from './catalog-search.js'
 export {librarySearch}
 import {LRUCache} from 'lru-cache'
 import {bandcampPage, run} from './bandcamp.js'
@@ -164,8 +164,8 @@ load = ({provider, kind, value, country, url}, signal) ->
     when 'apple playlist' then parseApple await fetchHtml(value, signal)
     when 'bandcamp'
       {artist, current, trackinfo} = await bandcampPage value, signal
-      tracks = for {title, title_link} from trackinfo or [] when title and /^\/track\/[\w%-]+$/.test(title_link)
-        {name: title, url: new URL(title_link, value).href}
+      tracks = for {title, title_link, duration} from trackinfo or [] when title and /^\/track\/[\w%-]+$/.test(title_link)
+        {name: title, url: new URL(title_link, value).href, duration:(duration if Number.isFinite(duration) and duration > 0)}
       {name: current?.title, artist, tracks}
     when 'extractor'
       args = ['--ignore-config', '--flat-playlist', '--dump-single-json', '--playlist-end', String(QUEUE_LIMIT + 1), '--', value]
@@ -221,6 +221,7 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000), prefer
   result
 
 export catalogSong = ({service, country, id, url}, signal) ->
+  return {...cached} if cached = cachedSong url
   if service is 'Deezer'
     track = await fetchJson "https://api.deezer.com/track/#{id}",signal
     return unless String(track.id) is id and track.title and track.artist?.name and track.duration

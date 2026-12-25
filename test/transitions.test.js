@@ -347,6 +347,8 @@ test('player shows a safe reason and the official link for a failed recording', 
     assert.equal(card.embeds[0].author.name, label);
     assert.equal(card.embeds[0].url, catalogUrl);
     assert.doesNotMatch(JSON.stringify(card), /sensitive provider/);
+    assert.equal(card.components[0].components[0].label,'Retry 1 track');
+    session.clearQueue();
   }
 });
 
@@ -418,4 +420,42 @@ test('a fully unavailable catalog finishes one pass, gives another request prior
   assert.equal(playerCard({session,instance:'test'}).components[0].components[0].label,'Retry 42 tracks');
   assert.equal(session.clearQueue(),true);
   assert.equal(session.queue.length,0);
+});
+
+test('a single transient failure stays available for retry and can reach the end of playback', {timeout:5000}, async t=>{
+  const session=new MusicSession(new Connection(),'test',()=>{});
+  t.after(()=>session.close());
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=0.6','-f','wav','pipe:1']);
+  const failed=Promise.withResolvers();
+  let restored=false;
+  session.enqueue({name:'Solo',openSource(){
+    if(!restored) throw Object.assign(Error(),{code:'K7_SEARCH'});
+    return Readable.from([wav]);
+  }},failed.resolve);
+  await failed.promise;
+  assert.equal(session.queue.length,1);
+  assert.equal(session.history.length,0);
+  restored=true;
+  const done=once(session.player,'idle',{signal:t.signal});
+  assert.equal(session.resumeBatch(session.queue[0].id),true);
+  await done;
+  assert.deepEqual(session.history.map(t=>t.name),['Solo']);
+  assert.ok(session.connection.packets.length>=30);
+  assert.equal(session.queue.length,0);
+});
+
+test('a playlist of individual links keeps unavailable entries and plays the next working link', {timeout:5000}, async t=>{
+  const s=new MusicSession(new Connection(),'test',()=>{});
+  t.after(()=>s.close());
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=1','-f','wav','pipe:1']);
+  const outcome=Promise.withResolvers();
+  s.player.once('playing',()=>outcome.resolve(s.current.name));
+  s.changed=()=>{if(!s.current&&s.queue[0]?.batch?.held)outcome.resolve('held');};
+  s.enqueueMany([1,2,3,4].map(n=>({name:'Track '+n,externalUrl:'https://example.org/'+n,openSource(){
+    if(n!==4)throw Object.assign(Error(),{code:'K7_MATCH'});
+    return Readable.from([wav]);
+  }})),()=>{});
+  assert.equal(await outcome.promise,'Track 4');
+  assert.deepEqual(s.queue.map(t=>t.name),['Track 1','Track 2','Track 3']);
+  assert.ok(s.queue.every(t=>t.batch.held));
 });

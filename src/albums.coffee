@@ -9,7 +9,7 @@ export albumInfo = (row,apple,title) ->
   year = /^(\d{4})-/.exec(row.releaseDate or row.release_date)?[1]
   format = row.record_type or / - (ep|single)$/i.exec(title)?[1].toLowerCase()
   format ?= if count is 1 then 'single' else 'album'
-  {format,year,count}
+  {format,year,count,clean:row.collectionExplicitness is 'cleaned'}
 
 variants = /\b(deluxe|anniversary|expanded|live|remix(?:es)?|karaoke|tribute|instrumental|bonus|special|super|plus|demo|acoustic|sped up|slowed)\b/g
 # Stores label the usual edition of an older album as a remaster or an anniversary issue.
@@ -75,3 +75,13 @@ export rankAlbums = (term,rows) ->
     key = JSON.stringify [artist,title or row.title,format]
     hits.push {...row,key,score}
   hits.sort (a,b) -> b.score-a.score or a.rank-b.rank or b.apple-a.apple
+  # Keep a longer edition visible beside a clean release with fewer tracks.
+  if (top = hits[0])?.clean and top.count
+    base = albumText top.title.replace(EDITION,'')
+    alternate = hits.find (hit) ->
+      hit.count > top.count and hit.format is top.format and albumText(hit.artist) is albumText(top.artist) and
+        albumText(hit.title.replace(EDITION,'')) is base and hit.key isnt top.key
+    if alternate
+      hits.splice hits.indexOf(alternate),1
+      hits.splice 1,0,alternate
+  hits

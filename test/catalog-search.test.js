@@ -141,3 +141,46 @@ test('a raw album retry from autocomplete keeps exactly one command prefix', asy
   const [play]=await autocomplete(request,'album missing catalog',false);
   assert.equal(play.value,'album missing catalog');
 });
+
+test('typing a title over successive Discord events only requests metadata for the final text',async t=>{
+  const calls=[], replies=[];
+  const {autocomplete}=await import('../dist/suggestions.js');
+  const i={guildId:'typing',user:{id:'me'},commandName:'play',respond:c=>replies.push(c)};
+  t.mock.method(globalThis,'fetch',async input=>{
+    const u=new URL(input);
+    calls.push([u.hostname,u.searchParams.get('q')||u.searchParams.get('term')]);
+    return response({results:[],data:[{id:821,artist:{name:'Example'},title:'Sunbeam',duration:185}]});
+  });
+  const pending=[];
+  for(const q of ['Example Su','Example Sun','Example Sunbeam']){
+    pending.push(autocomplete(i,q,false));
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  await Promise.all(pending);
+  assert.deepEqual(calls.sort(),[['api.deezer.com','Example Sunbeam'],['itunes.apple.com','Example Sunbeam']]);
+  assert.equal(replies.length,3);
+  assert.deepEqual(replies.slice(0,2),[[],[]]);
+  assert.equal(replies[2][0].value,'https://www.deezer.com/track/821');
+});
+
+test('catalog durations admit real interludes and long pieces but exclude previews',async t=>{
+  const {songMatches}=await import('../dist/catalog-search.js');
+  t.mock.method(globalThis,'fetch',async()=>response({results:[],data:[
+    {artist:{name:'Example'},title:'Opener',duration:12,id:12},
+    {artist:{name:'Example'},title:'Opener (Preview)',duration:8,id:8},
+    {artist:{name:'Example'},title:'Suite',duration:2460,id:2460}
+  ]}));
+  for(const [title,seconds] of [['Opener',12],['Suite',2460]]){
+    const hits=await songMatches('Example '+title,t.signal,true);
+    assert.deepEqual(hits.map(h=>h.duration),[seconds]);
+  }
+});
+
+test('Video can be the exact catalog title without turning a clip request into a song',async t=>{
+  const {songMatches}=await import('../dist/catalog-search.js');
+  const video={artist:{name:'Jane Remover'},title:'Video',duration:523,id:529};
+  t.mock.method(globalThis,'fetch',async()=>response({results:[],data:[video,{...video,id:530,title:'Other'}]}));
+  const hits=await suggestions('room','Jane Remover Video');
+  assert.equal(hits[0].value,'https://www.deezer.com/track/529');
+  assert.deepEqual(await songMatches('Jane Remover Other clip',t.signal,true),[]);
+});

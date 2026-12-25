@@ -53,6 +53,7 @@ export guarded = (host,signal,request) ->
     signal.addEventListener 'abort',stop,{once:true}
     work.then(resolve,reject).finally -> signal.removeEventListener 'abort',stop
 export searchLimited = -> [...limits.values()].some paused
+export searchResumeAt = -> Math.max 0, ...[...limits.values()].map((limit) -> limit.until)
 export clearLimits = -> limits.clear()
 
 export normalize = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()

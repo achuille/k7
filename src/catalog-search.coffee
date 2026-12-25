@@ -3,9 +3,11 @@ import {bandcampAlbums} from './bandcamp-search.js'
 import {LRUCache} from 'lru-cache'
 import {fetchJson, normalize, fitsQuery, within, asksForClip, rankSongs, MAX_SECONDS} from './discovery.js'
 
-# Both providers supply metadata only. Never retain a preview or a URL from a search response.
+# Retain only catalog metadata and cover art. Construct listening links from validated IDs.
 cache = new LRUCache max:160,ttl:120000
 pending = new Map()
+tracks = new LRUCache max:500,ttl:60000
+export cachedSong = (url) -> tracks.get url
 EDITION_WORDS = /\s+(?:deluxe|expanded|remaster(?:ed)?|anniversary|edition|version)\b/gi
 appleFields = {artist:'musicArtist',album:'album',track:'song'}
 lookup = (kind,term,apple,signal) ->
@@ -33,6 +35,9 @@ lookup = (kind,term,apple,signal) ->
     continue unless kind is 'artist' or typeof title is 'string' and title.trim()
     continue if kind is 'track' and not (0 < duration <= MAX_SECONDS)
     entry = {artist,title,duration,url,rank,apple}
+    if kind is 'track'
+      entry.album = if apple then row.collectionName else row.album?.title
+      entry.cover = if apple then row.artworkUrl100?.replace('100x100bb','300x300bb') else row.album?.cover_medium
     Object.assign(entry,albumInfo(row,apple,title)) if kind is 'album'
     rows.push entry
   rows
@@ -116,18 +121,26 @@ export searchCatalog = (kind,term,signal,waitForBoth=false) ->
     deadline.removeEventListener 'abort',timeout.resolve
 
 export songMatches = (q,signal,strict=false) ->
-  return [] if asksForClip(q)
   hits = await searchCatalog 'track',q,signal
-  rankSongs q,hits,{suggestions:not strict}
+  if asksForClip q
+    # A title can itself be “Video”. Require the complete artist and title.
+    matches = hits.filter ({title,artist}) ->
+      normalize(title) in ['video','clip'] and normalize(q) in [normalize("#{artist} #{title}"),normalize("#{title} #{artist}")]
+  else
+    matches = rankSongs q,hits,{suggestions:not strict,known:true}
+  for {url,artist,title,duration,album,cover} in matches
+    tracks.set url,{artist,title,duration,album,cover,name:"#{artist} — #{title}",catalogUrl:url}
+  matches
 
 export librarySearch = (kind,term,signal) ->
   results = new Map
-  for {artist,title,url,key,count,year,format,apple} in await searchCatalog(kind,term,signal) when not results.has key
+  for {artist,title,url,key,count,year,format,apple,clean} in await searchCatalog(kind,term,signal) when not results.has key
     title += " - #{if format is 'ep' then 'EP' else 'Single'}" if format in ['single','ep'] and not / - (ep|single)$/i.test(title)
     name = if title then "#{title} — #{artist}" else artist
     if kind is 'album'
       # Apple's collection count may include a booklet or a video.
       detail = if apple then year else if count then "#{count} #{if count is 1 then 'track' else 'tracks'}"
+      detail = ['Clean',detail].filter(Boolean).join(' · ') if clean
       name = name[...97-detail.length].toWellFormed()+' · '+detail if detail
     results.set key,{name:name[...100].toWellFormed(),value:url}
     break if results.size is 9

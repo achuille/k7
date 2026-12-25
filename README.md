@@ -17,7 +17,7 @@ Join a voice channel and type `/play` in the text channel where you want the pla
 
 To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
-Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. Song suggestions also check both catalogs when the main search has no relevant results.
+Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. For song suggestions, K7 waits for a short typing pause and checks both catalogs first. It keeps the displayed metadata for one minute. Entering the exact artist and title in either order selects the same result as clicking the first suggestion.
 
 Apple Music and Deezer links supply track lists and metadata. Albums keep disc and track order. Artist links import up to ten distinct songs, keeping alternate single and album IDs for the same recording.
 
@@ -25,7 +25,7 @@ K7 resolves each recording separately. It matches whole albums on YouTube Music 
 
 Once a recording has played in full, K7 remembers its page and skips the search next time. If YouTube refuses searches, K7 pauses them and asks the other sources first.
 
-Unavailable tracks move to the end of the queue while the rest keep playing. Temporary failures get one automatic second try. Choose **Retry** or type `/resume` to try skipped tracks yourself. New requests play first. If a recording fails, the player can link to the same track on Apple Music or Deezer. These links open the service outside Discord.
+A failed song stays at the end of the queue, even for a single request or a playlist of links. When the active queue finishes and someone is listening, each temporary failure gets one automatic retry after at least 45 seconds. Search failures wait for the service pause to end. Missing matches and length mismatches stay available for manual retry. Choose **Retry** or type `/resume` to retry the first group. New requests play first. If a recording fails, the player can link to the same track on Apple Music or Deezer. These links open the service outside Discord.
 
 ## Local recordings
 

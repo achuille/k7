@@ -152,3 +152,32 @@ test('album autocomplete, selection and typed submit all enqueue the same ordere
     assert.deepEqual(queue.splice(0).map(t=>t.title),['TWICE REMOVED','Psychoboost']);
   }
 });
+
+test('exact typed song and dropdown keep their catalog metadata through a provider outage',async t=>{
+  const {sessions,handleCommand}=await offlineBot(t);
+  const {ChannelType}=await import('discord.js');
+  const channel={type:ChannelType.GuildVoice,id:'voice'};
+  const guild={id:'songs',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
+  const queue=[];
+  sessions.set(guild.id,{channelId:channel.id,queue,current:{name:'Current'},
+    panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
+    playLabel:()=> 'Queued',enqueueMany:items=>queue.push(...items)});
+  const calls=t.mock.method(globalThis,'fetch',async()=>Response.json({results:[],data:[
+    {artist:{name:'Test Artist'},title:'Flicker',duration:15,id:7632,album:{title:'Lights'}}
+  ]}));
+  const query='Test Artist Flicker';
+  const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'play'};
+  const [choice]=await handleCommand({...base,isAutocomplete:()=>true,options:{getFocused:()=>query},respond:c=>c});
+  assert.equal(choice.value,'https://www.deezer.com/track/7632');
+  calls.mock.mockImplementation(async()=>new Response(null,{status:503}));
+  for(const value of [choice.value,query]){
+    const reply=await handleCommand({...base,isAutocomplete:()=>false,isChatInputCommand:()=>true,
+      options:{getString:name=>name==='query'?value:null},deferReply:async()=>{},editReply:m=>m});
+    assert.match(reply,/Test Artist — Flicker/);
+    const track=queue.shift();
+    assert.equal(track.duration,15);
+    assert.equal(track.album,'Lights');
+    assert.equal(track.catalogUrl,choice.value);
+  }
+  assert.equal(calls.mock.callCount(),2);
+});

@@ -28,7 +28,7 @@ test('Bandcamp rejects a preview-sized response before emitting audio', async t 
   const { bandcampAudio } = await import('../dist/bandcamp.js');
   const dir = await mkdtemp(join(tmpdir(), 'k7-bandcamp-'));
   const player = { artist:'Kraftwerk', current:{id:123}, trackinfo:[{ track_id:123, title:'Autobahn',
-    duration:283, file:{ 'mp3-128':'https://t4.bcbits.com/stream/music/mp3-128/123' } }] };
+    title_link:'/track/autobahn', duration:283, file:{ 'mp3-128':'https://t4.bcbits.com/stream/music/mp3-128/123' } }] };
   const page = '<div data-tralbum="' + JSON.stringify(player).replaceAll('"','&quot;') + '">';
   await writeFile(join(dir,'curl'), '#!' + process.execPath + '\nprocess.stdout.write(' + JSON.stringify(page) + ')', {mode:0o700});
   const path = process.env.PATH;
@@ -37,6 +37,10 @@ test('Bandcamp rejects a preview-sized response before emitting audio', async t 
   t.mock.method(globalThis,'fetch',async () => new Response('preview', {
     headers:{ 'content-type':'audio/mpeg', 'content-length':String(30*16000) }
   }));
+  const {resolveCollection,collectionRequest}=await import('../dist/collections.js');
+  const album=await resolveCollection(collectionRequest('https://kraftwerk.bandcamp.com/album/autobahn'),t.signal);
+  assert.equal(album.tracks[0].duration,283);
+  assert.equal(album.tracks[0].url,'https://kraftwerk.bandcamp.com/track/autobahn');
   let selected = false;
   await assert.rejects(buffer(bandcampAudio('https://kraftwerk.bandcamp.com/track/autobahn',t.signal,()=>{selected=true})), /Incomplete/);
   assert.equal(selected,false);

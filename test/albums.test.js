@@ -173,3 +173,14 @@ test('a late exact album outranks an early partial title from another catalog',a
   });
   assert.equal(await first('flume skin',t.signal),'989');
 });
+
+test('a shorter clean release is labelled and its expanded edition stays above unrelated albums',async t=>{
+  const artist='Example Collective',title='Enter the Hall (36 Chambers)';
+  catalogs(t,[[artist,title+' [Expanded Edition]',15],[artist,title,9],
+    ['Example Collective Meets Another','Enter the Hall Revisited',14]],
+    [{artistName:artist,collectionName:title,collectionId:681,collectionExplicitness:'cleaned',trackCount:9}]);
+  const hits=await librarySearch('album','example collective enter the hall',t.signal);
+  assert.match(hits[0].name,/Clean/);
+  assert.match(hits[1].name,/Expanded Edition/);
+  assert.match(hits[1].name,/15 tracks/);
+});

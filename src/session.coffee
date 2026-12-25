@@ -3,7 +3,7 @@ import {entersState, VoiceConnectionStatus as Voice} from '@discordjs/voice'
 import {Mixer} from './mixer.js'
 import {openAudio, crossfade} from './audio.js'
 import {QUEUE_LIMIT} from './collections.js'
-import {within} from './discovery.js'
+import {within, searchResumeAt} from './discovery.js'
 
 HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration']
 held = (entry) -> Boolean entry?.batch?.held
@@ -24,7 +24,9 @@ export class MusicSession
     @connection.on(Voice.Destroyed, @close).on 'error', @close
     @player.on('buffer', @changed).on 'stateChange', ({resource, status: previous}, {status}) =>
       @changed()
-      return @finish(resource?.metadata, not resource?.complete or previous is 'buffering') if status is 'idle'
+      if status is 'idle'
+        failed = not resource?.complete or previous is 'buffering'
+        return @finish resource?.metadata, (if failed then 'recording' else false)
       return unless status is 'playing'
       @firstAudioAt ?= performance.now()
       @prime()
@@ -43,6 +45,7 @@ export class MusicSession
     onFailure = (failed,err) =>
       if @prepared is failed then @takeIntro()
       else if @controller is failed.controller
+        entry.problemCode = err?.code
         entry.problem = failureText.get(err?.code) or 'Audio source unavailable'
         @finish entry, 'recording'
     trim = if entry is @current and not @history.length then 60 else 30
@@ -102,7 +105,7 @@ export class MusicSession
   enqueueMany: (tracks, notify, next = false) ->
     return false if @closed or not tracks.length or @queue.length + tracks.length > QUEUE_LIMIT
     if tracks.length > 1
-      catalog = tracks.every (t) -> t.artist and t.title and t.catalogUrl
+      catalog = tracks.every (t) -> t.externalUrl or (t.artist and t.title and t.catalogUrl)
       batch = {failures:0,catalog}
     entries = tracks.map (track) =>
       entry = {...track,batch,notify,id:crypto.randomUUID()}
@@ -134,6 +137,7 @@ export class MusicSession
       @idleTimer = setTimeout((=> @close() unless @hasAudience()), 120000) unless @hasAudience()
       return
     track = @queue.shift()
+    track.problem = track.problemCode = track.retryAt = track.issue = undefined
     Object.assign this, current: track, failure: undefined, firstAudioAt: undefined
     resource = @takeIntro(track) ? @load(track)
     {signal} = @controller = resource.controller
@@ -149,23 +153,33 @@ export class MusicSession
       track.problem = if @connection.state.status is Voice.Ready then 'Playback timed out' else 'Voice connection failed'
       @finish track, if @connection.state.status is Voice.Ready then 'recording' else 'voice'
   scheduleRetry: ->
-    next = @queue[0]
-    batch = next?.batch
-    return unless batch?.temporary and not batch.automatic and @hasAudience()
+    return unless @hasAudience()
+    due = (entry) ->
+      return Infinity unless held(entry) and entry.retryAt?
+      if entry.problemCode is 'K7_SEARCH' then Math.max(entry.retryAt,searchResumeAt()) else entry.retryAt
+    earliest = Math.min ...@queue.map(due)
+    return unless Number.isFinite earliest
     @retryTimer = setTimeout((=>
-      return unless @queue[0] is next and not @current and @hasAudience()
-      batch.automatic = true
-      @resumeBatch next.id
-    ),RETRY_MS).unref()
+      return if @closed or @current or not @hasAudience()
+      # Split out only the due tracks. Keep other failures available for manual retry.
+      groups = new Map()
+      now = Date.now()
+      for entry in @queue when due(entry) <= now
+        batch = entry.batch
+        groups.set(batch,{catalog:true,automatic:true,failures:0}) unless groups.has batch
+        entry.batch = groups.get batch
+      if groups.size then @queueChanged() else @scheduleRetry()
+    ),Math.max(0,earliest-Date.now())).unref()
   deferRecording: (track,batch,problem) ->
     return if @queue.length >= QUEUE_LIMIT
     unless batch.retry?.held
       batch.retry = {held:true,catalog:true,failures:0,automatic:batch.automatic}
     retry = batch.retry
     retry.failures++
-    retry.problem = problem
-    # A missing match is final. A refused search or stream can recover.
-    retry.temporary = true unless track.problem in ['No matching recording','Wrong track length']
+    track.issue = problem
+    track.retryAt = undefined
+    unless batch.automatic or track.problemCode in ['K7_MATCH','K7_DURATION']
+      track.retryAt = Date.now()+RETRY_MS
     Object.assign track,batch:retry,id:crypto.randomUUID(),warmed:false
     @queue.push track
     # Give another request a turn during a run of failures, preserving both lists.
@@ -179,7 +193,7 @@ export class MusicSession
     if failed
       {name,artist,title,duration} = track
       problem = {name,artist,title,duration,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
-      track.issue = problem
+      batch ?= {catalog:true,failures:0} if failed is 'recording'
     if batch
       if failed
         batch.failures++

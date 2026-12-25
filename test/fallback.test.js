@@ -205,19 +205,58 @@ test('a cover act naming the artist in its title ranks below the artist', () => 
   assert.equal(rankAlbums('newjeans get up',rows)[0].artist,'NewJeans');
 });
 
-test('temporary failures get one automatic second pass, missing songs do not', t => {
-  t.mock.timers.enable({apis:['setTimeout']});
-  const retry = (temporary,automatic) => {
-    const resumed = [];
-    const next = {id:'x',batch:{held:true,temporary,automatic}};
-    const session = {queue:[next],hasAudience:() => true,resumeBatch:id => resumed.push(id)};
-    MusicSession.prototype.scheduleRetry.call(session);
-    t.mock.timers.tick(60000);
-    return resumed;
+function retrySession(t) {
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+  const resumed=[];
+  const session=Object.assign(Object.create(MusicSession.prototype),{
+    queue:[],hasAudience:()=>true,changed(){},prime(){},
+    advance(){while(this.queue.length&&!this.queue[0].batch.held) resumed.push(this.queue.shift());}
+  });
+  const defer=(batch,name,code)=>{
+    const track={name,problemCode:code};
+    session.deferRecording(track,batch,{name,reason:code});
+    return track;
   };
-  assert.deepEqual(retry(true),['x']);
-  assert.deepEqual(retry(false),[]);
-  assert.deepEqual(retry(true,true),[]);
+  return {session,resumed,defer};
+}
+
+test('temporary failures get one automatic second pass across batches, missing songs do not', t => {
+  const {session,resumed,defer}=retrySession(t);
+  const album={};
+  defer({},'Absent','K7_MATCH');
+  defer(album,'Wrong','K7_DURATION');
+  defer(album,'A','K7_SOURCE');
+  defer(album,'B','K7_SHORT');
+  defer({},'C','K7_SOURCE');
+  session.scheduleRetry();
+  t.mock.timers.tick(45000);
+  assert.deepEqual(resumed.map(t=>t.name),['A','B','C']);
+  assert.deepEqual(session.queue.map(t=>t.name),['Absent','Wrong']);
+  assert.equal(resumed[0].batch,resumed[1].batch);
+  assert.notEqual(resumed[1].batch,resumed[2].batch);
+  for(const entry of resumed) session.deferRecording(entry,entry.batch,entry.issue);
+  session.scheduleRetry();
+  t.mock.timers.tick(1000000);
+  assert.equal(resumed.length,3);
+  assert.equal(session.queue.length,5);
+});
+
+test('retry waits out a provider pause and requires a listener',async t=>{
+  const {session,resumed,defer}=retrySession(t);
+  clearLimits();
+  t.after(clearLimits);
+  await assert.rejects(guarded('limited',t.signal,async()=>{throw Object.assign(Error(),{status:429});}));
+  defer({},'Paused','K7_SEARCH');
+  session.scheduleRetry();
+  t.mock.timers.tick(45000);
+  assert.equal(resumed.length,0);
+  session.hasAudience=()=>false;
+  t.mock.timers.tick(20000);
+  assert.equal(resumed.length,0);
+  session.hasAudience=()=>true;
+  session.scheduleRetry();
+  t.mock.timers.tick(1000);
+  assert.equal(resumed[0].name,'Paused');
 });
 
 test('the extractor switches only to a newer version that starts', async t => {

@@ -23,12 +23,13 @@ export playerCard = (panel) ->
   first = queue[0]?.batch
   held = first?.held
   retry = held and first.catalog
-  issue = (if held then first.problem else failure) unless t or pendingMusic
+  issue = (if held then queue[0].issue or first.problem else failure) unless t or pendingMusic
   [state,color] = switch
     when joining then ['Connecting',0x5865f2]
     when paused then ['Paused',0xf3b754]
     when playing then [(if rebuffering then 'Buffering' else 'Now playing'),0xff501e]
     when t or pendingMusic then [(if t and not t.resolving then 'Loading' else 'Searching'),0x5865f2]
+    when retry and queue.length is 1 and issue then [issue.reason,0xe44c59]
     when retry then ['Skipped tracks',0xf3b754]
     when held then ['Queue on hold',0xf3b754]
     when failure then [failure.reason,0xe44c59]
@@ -39,7 +40,7 @@ export playerCard = (panel) ->
   title = t?.title or t?.name or issue?.name
   if held and not t and not pendingMusic
     count = queue.filter((song) -> song.batch is first).length
-    lines.push issue?.reason or 'Couldn’t play'
+    lines.push issue?.reason or 'Couldn’t play' unless state is issue?.reason
     action = if retry then "Retry #{count} #{if count is 1 then 'track' else 'tracks'}" else 'Continue with '+(queue[0].title or queue[0].name)
     controls.push buttons(panel,["continue:#{queue[0].id}",clip(action,65),Primary])
   if t

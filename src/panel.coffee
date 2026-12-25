@@ -47,7 +47,7 @@ export class VoicePanel
     if not closed and @view is 'queue'
       issue = queue.find((t) => t.id is @selection and t.batch?.held)?.issue
     else if not closed and @view isnt 'history' and not current and not pendingMusic
-      issue = if queue[0]?.batch?.held then queue[0].batch.problem else failure
+      issue = if queue[0]?.batch?.held then queue[0].issue or queue[0].batch.problem else failure
     if issue
       @loadLinks issue
       if issue.links?.length

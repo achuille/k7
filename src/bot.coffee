@@ -103,7 +103,7 @@ play = (i,modalNext) ->
       throw Error('Playback request expired.') if s.closed or voiceOf(i)?.channelId isnt s.channelId
       prefix = s.playLabel(next)+' · '
       t.requestedBy = user.id for t in tracks
-      throw Error("Queue full. Limit: #{QUEUE_LIMIT} tracks.") unless s.enqueueMany tracks,s.reportFailure,next
+      throw Error("Queue full. Limit: #{QUEUE_LIMIT} tracks.") unless s.enqueueMany tracks,s.reportFailure,next,collection
       [first] = tracks
       if collection
         count = if tracks.length < collection.total then "#{tracks.length} of #{collection.total}" else tracks.length
@@ -140,14 +140,21 @@ export handleCommand = (i) ->
       return autocomplete i,(if cmd is 'play' then query else "#{cmd} #{query}"),next,(audio.youtube if warm)
     return unless i.isChatInputCommand()
     return reply(i,'Server unavailable.') unless guild?.available
-    return play(i) if command.options.length
     if cmd is 'diagnostic'
+      files = []
       result = switch
         when channel?.type isnt ChannelType.GuildVoice then joinFirst
         when not s then 'Nothing playing.'
         when s.channelId isnt channel.id then wrongChannel
-        else diagnostic s
-      return i.reply({content:result,flags:MessageFlags.Ephemeral})
+        else
+          summary = diagnostic s
+          if i.options?.getBoolean?('albums')
+            if report = s.albumLog?.report i.user.id
+              files.push {attachment:Buffer.from(report),name:'k7-albums.json'}
+            else summary += '\nNo album requests from you in this session.'
+          summary
+      return i.reply({content:result,files,flags:MessageFlags.Ephemeral})
+    return play(i) if command.options.length
     return reply(i,joinFirst) unless channel?.type is ChannelType.GuildVoice
     return reply(i,wrongChannel) if s and s.channelId isnt channel.id
     if cmd is 'join'

@@ -131,7 +131,12 @@ test('album autocomplete, selection and typed submit all enqueue the same ordere
   const queue=[];
   sessions.set(guild.id,{channelId:channel.id,queue,current:{name:'Current'},
     panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
-    playLabel:()=> 'Queued',enqueueMany:items=>queue.push(...items)});
+    playLabel:()=> 'Queued',enqueueMany(items,notify,next,collection){
+      assert.equal(collection.kind,'album');
+      assert.equal(collection.name,'Revengeseekerz');
+      assert.ok(items.every(t=>t.requestedBy==='me'));
+      return queue.push(...items);
+    }});
   const album={id:722106551,title:'Revengeseekerz',artist:{name:'Jane Remover'}};
   t.mock.method(globalThis,'fetch',async input=>{
     const u=new URL(input);
@@ -200,8 +205,19 @@ test('diagnostic stays private to the listener and never discloses a private URL
   assert.match(payload.content,/2 recovered/);
   assert.match(payload.content,/1 on hold/);
   assert.doesNotMatch(payload.content,/private/);
+  assert.deepEqual(payload.files,[]);
+  const option=commands.get('diagnostic').options[0];
+  assert.equal(option.name,'albums');
+  assert.ok(!option.required);
+  base.options={getBoolean:name=>name==='albums'};
+  session.albumLog={report:user=>user==='me'?'{"albums":[]}':undefined};
+  const report=await handleCommand(base);
+  assert.equal(report.flags,MessageFlags.Ephemeral);
+  assert.equal(report.files[0].name,'k7-albums.json');
+  assert.deepEqual(JSON.parse(report.files[0].attachment.toString()),{albums:[]});
   channel.id='other';
   const denied=await handleCommand(base);
+  assert.deepEqual(denied.files,[]);
   assert.equal(denied.flags,MessageFlags.Ephemeral);
   assert.match(denied.content,/voice channel/);
   assert.doesNotMatch(denied.content,/finished/);

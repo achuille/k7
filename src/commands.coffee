@@ -18,6 +18,7 @@ for [name,description,hint] in defs
   input = if name is 'playlist' then 'link' else 'query'
   query = {name:input,type:Option.String,description:hint,autocomplete:input is 'query',required:true,max_length:2048}
   commands.set name,{name,description,type:1,contexts:[0],integration_types:[0],options:(if hint then [query,position] else [])}
+commands.get('diagnostic').options.push {name:'albums',type:Option.Boolean,description:'Include a private track report for your album requests in this session'}
 signature = (c) ->
   options = for o in c.options or []
     [o.name,o.description,o.type,!!o.required,!!o.autocomplete,o.max_length,o.min_length,o.choices?.map((v) -> [v.name,v.value])]

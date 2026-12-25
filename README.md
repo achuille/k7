@@ -33,6 +33,8 @@ Open **Queue**, select a held track and choose **Retry track** to try just that 
 
 Run `/diagnostic` in K7’s voice channel for a private session summary. K7 counts a finish once the player drains the decoded audio. Recovered tracks are included in finishes. Failed attempts, skipped tracks, buffering and voice interruptions are counted separately. The counters reset when the session closes. They describe the player’s output and cannot confirm what each listener heard.
 
+Use `/diagnostic albums:true` to download a private JSON report for your own album requests. Each track keeps its original position across retries. A verified finish requires a drained stream and both decoded and output durations within 10% of the requested duration, capped at two seconds. K7 keeps up to 1,000 tracks across the session in memory, dropping the oldest whole requests first. Closing the session clears the report.
+
 ## Local recordings
 
 K7 checks your own files first. Set `MUSIC_LIBRARY` to a dedicated folder, or use the `music` folder in K7’s Home Assistant app configuration. Albums can keep their `Artist/Album/06 Title.flac` layout. K7 verifies the artist, album, title and duration. A subscription entry alone supplies no local audio.

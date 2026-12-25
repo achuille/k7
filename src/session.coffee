@@ -4,6 +4,7 @@ import {Mixer} from './mixer.js'
 import {openAudio, crossfade} from './audio.js'
 import {QUEUE_LIMIT} from './collections.js'
 import {within, searchResumeAt} from './discovery.js'
+import {AlbumLog, recordOutcome} from './album-log.js'
 
 HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration']
 held = (entry) -> Boolean entry?.batch?.held
@@ -151,7 +152,9 @@ export class MusicSession
     @queueChanged()
   enqueue: (track, notify, next = false) -> @enqueueMany [track], notify, next
   moveNext: (id) -> @remove id, true
-  clearQueue: -> Boolean(@queue.splice(0).length) and @queueChanged()
+  clearQueue: ->
+    entry.result.status = 'removed' for entry in @queue when entry.result
+    Boolean(@queue.splice(0).length) and @queueChanged()
   queueChanged: ->
     @failure = undefined unless @queue.length
     @queue.sort activeFirst if @queue.some held
@@ -159,10 +162,10 @@ export class MusicSession
     @changed()
     @advance() unless @current
     true
-  enqueueMany: (tracks, notify, next = false) ->
+  enqueueMany: (tracks, notify, next = false, collection) ->
     return false if @closed or not tracks.length or @queue.length + tracks.length > QUEUE_LIMIT
     if tracks.length > 1
-      catalog = tracks.every (t) -> t.externalUrl or (t.artist and t.title and t.catalogUrl)
+      catalog = collection?.kind is 'album' or tracks.every (t) -> t.externalUrl or (t.artist and t.title and t.catalogUrl)
       batch = {failures:0,catalog}
     entries = tracks.map (track) =>
       entry = {...track,batch,notify,id:crypto.randomUUID()}
@@ -170,6 +173,8 @@ export class MusicSession
         Object.assign entry,details
         @changed() unless @closed
       entry
+    if collection?.kind is 'album'
+      (@albumLog ?= new AlbumLog).add collection,entries
     @queue[if next then 'unshift' else 'push'] ...entries
     @queueChanged()
   shuffle: ->
@@ -182,6 +187,8 @@ export class MusicSession
     if requeue
       entry.batch = {catalog:true,failures:0,automatic:entry.batch.automatic} if held entry
       @queue.unshift entry
+    else if entry.result
+      entry.result.status = 'removed'
     @queueChanged()
     entry
 
@@ -196,7 +203,11 @@ export class MusicSession
     track = @queue.shift()
     track.problem = track.problemCode = track.retryAt = track.issue = undefined
     Object.assign this, current: track, failure: undefined, firstAudioAt: undefined
-    resource = @takeIntro(track) ? @load(track)
+    if track.result
+      track.result.status = 'in_progress'
+      track.result.attempts++
+      track.result.decodedMs = track.result.outputMs = 0
+    resource = @currentResource = @takeIntro(track) ? @load(track)
     {signal} = @controller = resource.controller
     @changed()
     try
@@ -227,7 +238,8 @@ export class MusicSession
       if groups.size then @queueChanged() else @scheduleRetry()
     ),Math.max(0,earliest-Date.now())).unref()
   deferRecording: (track,batch,problem) ->
-    return if @queue.length >= QUEUE_LIMIT
+    # Admission is capped at QUEUE_LIMIT waiting entries plus the current one.
+    # A failure returns that existing entry even if the last slot was just filled.
     unless batch.retry?.held
       batch.retry = {held:true,catalog:true,failures:0,automatic:batch.automatic}
     retry = batch.retry
@@ -244,6 +256,9 @@ export class MusicSession
       @takeIntro() if @prepared and @prepared.metadata isnt @queue[0]
   finish: (track, outcome, seamless = false) ->
     return unless track and track is @current
+    code = if failureText.has(track.problemCode) then track.problemCode else outcome
+    recordOutcome track,outcome,@currentResource,code
+    @currentResource = undefined
     failed = outcome in ['recording','voice']
     if failed
       @stats.failed++
@@ -258,13 +273,13 @@ export class MusicSession
     if failed
       {name,artist,title,duration} = track
       problem = {name,artist,title,duration,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
-      batch ?= {catalog:true,failures:0} if outcome is 'recording'
+      batch ?= {catalog:true,failures:0}
     if batch
       if failed
         batch.failures++
         batch.problem = problem
         # A missing recording says nothing about the next item in a catalog list.
-        if batch.catalog and outcome is 'recording'
+        if batch.catalog or outcome is 'voice'
           @deferRecording track,batch,problem
         else if batch.failures >= 3 or (batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry)
           batch.held = true
@@ -285,7 +300,7 @@ export class MusicSession
   skip: -> @finish @current, 'skipped'
   close: =>
     return if @closed
-    Object.assign this, closed: true, current: undefined
+    Object.assign this, closed: true, current: undefined, currentResource: undefined, albumLog: undefined
     clearTimeout @voiceTimer
     clearTimeout @idleTimer
     clearTimeout @retryTimer

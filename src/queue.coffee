@@ -146,12 +146,14 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
       await i.deferUpdate()
       await previous.catch(->) if previous
       return unless state.turn is turn and s.panel.pages.peek(id) is state
-      # Wait for the previous write before using its menu or loading links.
-      # The selected entry may also have been removed or retried meanwhile.
+      # Only a new choice still offered by the same menu can supersede a
+      # successful write. Other controls refer to the old card's selection.
       latest = state.display
-      if latest.view isnt display.view or latest.page isnt display.page or latest.filters isnt filters or (action is 'cancel' and latest isnt display)
-        state.turn = state.confirmed
-        return stale()
+      if latest isnt display
+        sameMenu = latest.view is display.view and latest.page is display.page and latest.filters is filters
+        unless action is 'select' and sameMenu and selection in latest.ids
+          state.turn = state.confirmed
+          return stale()
       if links and stillListening() and find(selection)?.issue is links and entry.batch?.held
         await s.panel.loadLinks links
         return unless state.turn is turn and s.panel.pages.peek(id) is state

@@ -686,6 +686,40 @@ test('a removed held selection never starts a lookup after a slow acknowledgemen
   assert.equal(selected(result),undefined);
 });
 
+test('a late selection cannot fetch links for an entry displaced from a refreshed menu',async()=>{
+  const held=entry('Double','one',{batch:{held:true},issue:{artist:'Local',title:'Double',duration:30}});
+  const r=room([...many(9),held]),page=await r.open(),gate=Promise.withResolvers(),lookups=[];
+  r.panel.loadLinks=async issue=>lookups.push(issue);
+  r.s.enqueue({name:'New'},undefined,true);
+  const refresh=r.press(page,'Refresh',{update:async card=>{await gate.promise;return card;}});
+  const late=r.choose(page,held.id);
+  gate.resolve();
+  const current=await refresh;
+  assert.ok(!ids(current).includes(held.id));
+  privateError(await late);
+  assert.deepEqual(lookups,[]);
+  assert.equal(selected(await r.press(current,'Refresh')),undefined);
+  assert.equal(r.s.queue.at(-1),held);
+});
+
+for(const action of ['Refresh','Show in queue','Back to results','Deselect']){
+  test('a delayed '+action+' cannot restore or dismiss an earlier selection after a successful choice',async()=>{
+    const r=room([entry('Double','one'),entry('Double','one')]),[a,b]=r.s.queue;
+    const first=await r.choose(await r.find(await r.open(),'double'),a.id);
+    const page=action==='Back to results'?await r.press(first,'Show in queue'):first;
+    const gate=Promise.withResolvers();
+    const next=r.choose(page,b.id,{update:async card=>{await gate.promise;return card;}});
+    const late=r.press(page,action);
+    gate.resolve();
+    const current=await next;
+    privateError(await late);
+    assert.equal(selected(await r.press(current,'Refresh')),b.id);
+    privateError(await r.press(page,'Remove'));
+    assert.deepEqual(r.s.queue,[a,b]);
+    assert.equal(r.s.queueRevision,1);
+  });
+}
+
 test('Find, dismissal, filtering and a separate Add form have independent lifetimes until Done',async()=>{
   const r=room(many(3)),page=await r.open();
   const old=await r.press(page,'Find');

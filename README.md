@@ -34,7 +34,7 @@ While you’re in K7’s voice channel, open **Queue** on the player or type `/q
 K7 waits for Discord to acknowledge a slash command, player button or private queue edit before changing playback or the queue. It then checks that you’re still in the right voice channel and that the action still applies. An expired interaction leaves the queue intact. Double-clicking a queue button applies the change once. If an edit goes through but its result doesn’t appear, choose **Refresh** to check the queue before trying again.
 
 - Select a track to see who requested it, then choose **Play next** or **Remove**. Choosing another track retires the previous buttons. Other listeners can still edit different tracks at the same time. **Shuffle** mixes only the upcoming tracks and leaves tracks on hold in order.
-- Choose **Add** on your page to search privately. A delayed or failed selection leaves your form open, even on the same page. Opening another **Add** form replaces the previous one. **Done** closes the page and cancels any pending addition from that page. Only you see the search result or error. Once accepted, the track and requester appear in the shared queue.
+- Choose **Add** on your page to search privately. A delayed or failed selection leaves your form open, even on the same page. Opening another **Add** form replaces the previous one. Once Discord acknowledges **Done** on your current page, K7 closes it and cancels any pending addition, even while a selection is loading. Only you see the search result or error. Once accepted, the track and requester appear in the shared queue.
 - Open **History** or type `/history` to add one of the last 20 tracks again.
 - **Clear queue** and `/clear` ask for confirmation before removing all upcoming and held tracks. The current track stays. **Cancel** invalidates that confirmation immediately. If the queue changes before you confirm, review it again. Use `/stop` to end the session.
 
@@ -50,11 +50,15 @@ During buffering or a voice interruption, the player hides the estimated end tim
 
 If the connection times out, K7 keeps the interrupted track and queue in memory for **five minutes**. In the original voice channel, choose **Reconnect & restart** (or **Reconnect** if no track was playing), `/resume` or `/join`. The interrupted track starts from the beginning. Searches can finish while disconnected and new requests wait for reconnection. Another failed attempt does not extend the deadline.
 
-K7 recognizes delayed disconnects from earlier voice connections, even across several failed attempts or a quick `/stop` followed by `/join`. Stopping K7, moving or removing it from voice, restarting the bot or letting the deadline expire ends the current session and discards its queue.
+When K7 moves an idle player to another voice channel, the panel shows **Connecting** until Discord confirms the move. If the gateway refuses the move, the original player keeps its history. If the connection drops during an accepted move, K7 retries in the requested channel.
+
+K7 recognizes delayed arrivals and disconnects from earlier voice connections, even across several failed attempts or a quick `/stop` followed by `/join`. The session ends and the queue is discarded if you stop K7, move it yourself, remove it from voice, restart the bot or let the deadline expire.
 
 If the voice channel status is empty, K7 can show the current track there. Use `/status` with the **Set Voice Channel Status** permission to switch titles on or off for this session. The reply is private and your choice survives a reconnect.
 
-If the initial status check fails temporarily, K7 retries after delays of 1, 2, 4 and 8 seconds. Changing tracks doesn’t restart these delays. K7 checks again after a disconnect interrupts the initial check or Discord reports a temporary error while clearing the title. It resumes updates if the status is empty or still shows K7’s last title. A manual status takes precedence.
+If the initial status check fails temporarily, K7 retries after delays of 1, 2, 4 and 8 seconds. Changing tracks doesn’t restart these delays. K7 checks again after a disconnect interrupts the initial check or Discord reports a temporary error while clearing the title. It resumes updates if the status is empty or still shows K7’s last title.
+
+After a quick restart in the same channel, K7 lets the previous player finish clearing its title before checking the status again. Playback can start in the meantime. A manual status takes precedence.
 
 ## Local recordings
 

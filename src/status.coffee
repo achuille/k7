@@ -3,15 +3,14 @@ import {playbackState} from './views.js'
 export class VoiceStatus
   constructor: (@channel,@session) -> @watch()
   watch: ->
-    return if @started
+    return if @started or @session.closed
     @watched?.off? 'ready',@ready
     @watched = @session.connection
     return unless @watched?.once
     if @watched.state.status is 'ready' then queueMicrotask @ready
     else @watched.once 'ready',@ready
   ready: =>
-    return if @session.closed or @session.resumeUntil or @session.connection isnt @watched
-    @started = true
+    return if not @watched or @session.closed or @session.resumeUntil or @session.connection isnt @watched
     @watched = undefined
     @start().catch(->)
   observe: (status) ->
@@ -21,12 +20,17 @@ export class VoiceStatus
     if @watched and (@session.closed or @watched isnt @session.connection)
       @watched.off? 'ready',@ready
       @watched = undefined
-    return unless @enabled and (not @timer or @session.closed)
-    clearTimeout @timer
-    @timer = setTimeout((=> @sync().catch(->)),(if @session.closed then 0 else 200)).unref()
+    return @timer = clearTimeout(@timer) unless @enabled
+    return @sync().catch(->) if @session.closed
+    @timer ?= setTimeout((=> @sync().catch(->)),200).unref()
   start: ->
+    # A slow first read can outlive its transport. Only the live connection
+    # can finish initialization or decide to preserve an existing status.
+    connection = @session.connection
     {status} = await @channel.client.rest.get Routes.channel(@channel.id)
-    return false if @session.closed or @session.resumeUntil or @enabled or status or @foreign
+    return false if @session.closed or @session.resumeUntil or @session.connection isnt connection
+    @started = true
+    return false if @enabled or status or @foreign
     @enabled = true
     @sync()
   toggle: ->

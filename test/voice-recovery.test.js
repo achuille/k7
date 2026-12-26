@@ -20,12 +20,12 @@ class Connection extends EventEmitter {
 
 // Exercise the real session, controls and gateway callbacks with metadata only.
 // No decoder, audio frames, credentials or network connections are used.
-async function room(t,initial='ready'){
+async function room(t,initial='ready',getStatus=async()=>({})){
   t.mock.timers.enable({apis:['Date','setTimeout'],now:1000000});
   const voices=[],starts=[],writes=[];
   const client=Object.assign(new EventEmitter(),{user:{id:'bot'}});
   const channel={id:'voice',joinable:true,speakable:true,type:ChannelType.GuildVoice,
-    client:{rest:{get:async()=>({}),put:async(route,{body})=>writes.push(body.status)}}};
+    client:{rest:{get:getStatus,put:async(route,{body})=>writes.push(body.status)}}};
   const cache=new Collection(['one','two'].map(id=>[id,{id,channel,channelId:channel.id}]));
   const guild={id:'server',available:true,voiceStates:{cache}};
   const join=({guildId,channelId})=>{
@@ -484,6 +484,93 @@ test('only the live voice connection can write the track status after a failed f
   voices[2].change('ready');
   await s.voiceStatus.sync();
   assert.deepEqual(writes,['♫ First','Reconnecting · First',null]);
+});
+
+for(const firstResult of ['empty','occupied','failed']){
+  test('a first '+firstResult+' status read settling during retention is retried on reconnect',async t=>{
+    const first=Promise.withResolvers();
+    let reads=0;
+    const r=await room(t,'ready',async()=>++reads===1?first.promise:{});
+    assert.equal(reads,1);
+    r.s.enqueue({name:'Current'});
+    r.interrupt();
+    if(firstResult==='failed')first.reject(Error('offline'));
+    else first.resolve({status:firstResult==='occupied'?'Old value':null});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(r.writes,[]);
+    await r.command('resume');
+    r.voices[1].change('ready');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(reads,2);
+    assert.deepEqual(r.writes,['♫ Current']);
+    assert.equal(r.voices[0].listenerCount('ready'),0);
+    assert.equal(r.voices[1].listenerCount('ready'),1);
+    assert.equal(r.s.voiceStatus.timer,undefined);
+  });
+}
+
+for(const order of ['older first','newer first']){
+  test('overlapping status reads respect the new connection’s existing status, '+order,async t=>{
+    const first=Promise.withResolvers(),second=Promise.withResolvers();
+    let reads=0;
+    const r=await room(t,'ready',async()=>++reads===1?first.promise:second.promise);
+    r.s.enqueue({name:'Current'});
+    r.interrupt();
+    await r.command('resume');
+    r.voices[1].change('ready');
+    assert.equal(reads,2);
+    const empty=()=>first.resolve({status:null}),occupied=()=>second.resolve({status:'Quiz night'});
+    const [early,late]=order==='older first'?[empty,occupied]:[occupied,empty];
+    early();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(r.writes,[]);
+    late();
+    await new Promise(resolve=>setImmediate(resolve));
+    await r.s.voiceStatus.sync();
+    assert.deepEqual(r.writes,[]);
+    assert.ok(!r.s.voiceStatus.enabled);
+  });
+}
+
+test('a late first status read cannot write after stop, and leaves no ready listener or timer',async t=>{
+  const first=Promise.withResolvers();
+  const r=await room(t,'ready',()=>first.promise);
+  r.s.enqueue({name:'Current'});
+  await r.command('stop');
+  first.resolve({});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(r.writes,[]);
+  assert.equal(r.s.voiceStatus.timer,undefined);
+  assert.equal(r.voices[0].listenerCount('ready'),0);
+});
+
+test('a listener disabling status is respected across reconnects',async t=>{
+  let reads=0;
+  const r=await room(t,'ready',async()=>{reads++;return {};});
+  r.s.enqueue({name:'Current'});
+  await r.s.voiceStatus.sync();
+  assert.equal(await r.s.voiceStatus.toggle(),'Track status off.');
+  r.interrupt();
+  await r.command('resume');
+  r.voices[1].change('ready');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,1);
+  assert.deepEqual(r.writes,['♫ Current',null]);
+  assert.equal(r.s.voiceStatus.timer,undefined);
+});
+
+test('closing a session clears the status once and cancels its pending refresh immediately',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'Current'});
+  await r.s.voiceStatus.sync();
+  r.s.voiceStatus.update();
+  assert.ok(r.s.voiceStatus.timer);
+  await r.command('stop');
+  assert.equal(r.s.voiceStatus.timer,undefined);
+  t.mock.timers.tick(1000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(r.writes,['♫ Current',null]);
+  assert.equal(r.s.voiceStatus.busy,undefined);
 });
 
 test('searches finishing out of order across a disconnect stay queued until an explicit reconnect',async t=>{

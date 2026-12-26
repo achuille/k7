@@ -285,7 +285,7 @@ test('the ready transport identifies a stale leave when the gateway join was mis
   assert.ok(r.s.closed);
 });
 
-for(const membership of ['still here','removed','moved','new connection']){
+for(const membership of ['still here','removed','moved','new connection','new session','temporary failure']){
   test('an ambiguous leave checks live membership and respects '+membership,async t=>{
     const r=await room(t),gate=Promise.withResolvers();
     r.s.enqueue({name:'Current'});
@@ -301,11 +301,18 @@ for(const membership of ['still here','removed','moved','new connection']){
       await r.command('resume');
       r.voices[2].change('ready');
     }
+    if(membership==='new session')r.self('new-gateway-session');
     if(membership==='removed')gate.reject(Object.assign(Error('unknown voice state'),{status:404}));
+    else if(membership==='temporary failure')gate.reject(Object.assign(Error('unavailable'),{status:503}));
     else gate.resolve({channelId:membership==='still here'?'voice':'other'});
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(Boolean(r.s.closed),['removed','moved'].includes(membership));
     if(!r.s.closed)assert.equal(r.s.current.name,'Current');
+    if(membership==='temporary failure'){
+      r.leave();
+      assert.ok(r.s.closed);
+      assert.equal(checks.length,1);
+    }
   });
 }
 

@@ -167,9 +167,13 @@ export class MusicSession
     # Check live membership when possible, without racing a subsequent restart.
     if retired and Date.now() <= retired.until
       return if @resumeUntil or not after.guild.voiceStates?.fetch
-      connection = @connection
-      state = await after.guild.voiceStates.fetch('@me',force:true).catch(-> null)
-      return if @closed or @connection isnt connection or state?.channelId is @channelId
+      {connection,voiceSessionId} = this
+      try state = await after.guild.voiceStates.fetch('@me',force:true)
+      catch err
+        # A missing state confirms removal. An unavailable API cannot do so.
+        return unless err.status is 404
+      return if @closed or @connection isnt connection or @voiceSessionId isnt voiceSessionId
+      return if state?.channelId is @channelId
     @close()
   recoverConnection: =>
     return if @closed or @connection?.state.status isnt Voice.Disconnected

@@ -76,7 +76,7 @@ async function room(t,initial='ready'){
     s.connection.change('connecting');
     t.mock.timers.tick(20000);
   };
-  return {s,voices,channel,cache,starts,writes,command,click,play,button,leave,interrupt,bot,client,guild};
+  return {s,voices,channel,cache,starts,writes,command,click,play,button,leave,interrupt,bot,client,guild,interact};
 }
 
 test('a short voice loss keeps the original playback resource and never reopens it',async t=>{
@@ -410,6 +410,34 @@ test('a failed last search leaves an empty session with the original expiry',asy
   t.mock.timers.tick(300000);
   assert.equal(r.bot.sessions.size,0);
   assert.equal(r.voices.length,1);
+});
+
+test('a private Add survives a voice outage without announcing the search on an idle player',async t=>{
+  const r=await room(t),{s,interact}=r;
+  const location={channel:{id:'other'},channelId:'other'};
+  const page=await interact('one',{...location,commandName:'queue'});
+  const add=page.components.flatMap(row=>row.components).find(c=>c.label==='Add');
+  const message={id:'private',flags:new Set([MessageFlags.Ephemeral])};
+  const modal=await interact('one',{...location,message,customId:add.custom_id,showModal:async data=>data});
+  const started=Promise.withResolvers(),search=Promise.withResolvers();
+  r.bot.audio.pick=async()=>{started.resolve();return search.promise;};
+  const pending=interact('one',{...location,message,customId:modal.custom_id,
+    isModalSubmit:()=>true,isMessageComponent:()=>false,fields:{getTextInputValue:()=>'Q'},
+    deferReply:async options=>assert.equal(options.flags,MessageFlags.Ephemeral),editReply:async data=>data
+  });
+  await started.promise;
+  assert.equal(s.panel.payload().embeds[0].author.name,'Ready');
+  r.interrupt();
+  assert.ok(s.resumeUntil);
+  assert.doesNotMatch(s.panel.payload().embeds[0].description,/Searching/);
+  search.resolve({name:'Shared'});
+  assert.match((await pending).content,/Queued for reconnect/);
+  assert.equal(s.panel.channel.id,'text');
+  assert.equal(s.requestTail,undefined);
+  assert.deepEqual(r.starts,[]);
+  await r.command('resume');
+  r.voices[1].change('ready');
+  assert.deepEqual(r.starts,['Shared']);
 });
 
 test('stop while reconnecting cancels late ready and search events together',async t=>{

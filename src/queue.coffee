@@ -2,7 +2,6 @@ import {MessageFlags} from 'discord.js'
 import {LRUCache} from 'lru-cache'
 import {queueCard,trackLabel,link} from './views.js'
 import {addModal} from './panel.js'
-import {lastSearch} from './suggestions.js'
 
 changed = 'Queue changed. Review it and try again.'
 expired = 'This page expired. Use /queue to open a new one.'
@@ -25,6 +24,13 @@ export openQueue = (i,s,view='queue',selection) ->
     pages.delete state.id
     throw err
 
+export consumeQueueAdd = (i,s,id,token) ->
+  state = s.panel.pages?.get id
+  return false unless state?.user is i.user.id and token and state.modal is token
+  return false if i.message and i.message.id isnt state.message
+  state.modal = undefined
+  true
+
 export browseQueue = (i,s,makeTrack,stillListening) ->
   [,,,id,issued,view,page,action,key] = i.customId.split ':'
   return i.deferUpdate() unless view in ['queue','held','history'] and i.message?.flags?.has(MessageFlags.Ephemeral)
@@ -40,7 +46,12 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
   browsing = action in [undefined,'tab','refresh','select','done']
   if not browsing and issued isnt state.turn.toString(36)
     return refuse i,if action in ['remove','promote','retry'] and not find(key) then gone else changed
-  return i.showModal(addModal(s.panel,false,lastSearch(i.guildId))) if action is 'add'
+  if action is 'add'
+    state.modal = crypto.randomUUID()[...12]
+    modal = addModal s.panel,false
+    modal.custom_id = "k7:#{s.panel.instance}:submit:queue:#{id}:#{state.modal}"
+    return i.showModal modal
+  state.modal = undefined
   turn = ++state.turn
   previous = state.writing
   if action is 'done'

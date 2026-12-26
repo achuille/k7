@@ -43,7 +43,7 @@ test('a full album on hold leaves room for another album without losing a track'
   assert.equal(s.queue.length,0);
 });
 
-test('a due automatic retry lets an in-flight listener request commit first',async t=>{
+for(const quiet of [false,true])test('a due automatic retry waits for '+(quiet?'private Add':'public play'),async t=>{
   const {inRequestOrder}=await import('../dist/requests.js');
   t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
   const s=makeSession(),gate=Promise.withResolvers(),order=[];
@@ -55,11 +55,13 @@ test('a due automatic retry lets an in-flight listener request commit first',asy
   };
   s.deferRecording({name:'Retry',problemCode:'K7_SOURCE'},{},{});
   s.scheduleRetry();
-  const request=inRequestOrder(s,()=>gate.promise,name=>s.enqueue({name}));
+  const request=inRequestOrder(s,()=>gate.promise,name=>s.enqueue({name}),quiet);
+  assert.equal(Boolean(s.pendingMusic),!quiet);
   t.mock.timers.tick(45000);
   assert.deepEqual(order,[]);
   gate.resolve('New');
   await request;
+  assert.equal(s.requestTail,undefined);
   assert.deepEqual(order,['New']);
   s.current=undefined;
   s.advance();

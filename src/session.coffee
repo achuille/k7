@@ -93,7 +93,7 @@ export class MusicSession
     @voiceTimer = setTimeout(@interruptVoice,@voiceDeadline-Date.now()).unref()
   interruptVoice: =>
     return if @closed
-    return @close() if @voiceBlocked or not (@current or @queue.length or @pendingMusic)
+    return @close() if @voiceBlocked or not (@current or @queue.length or @requestTail)
     # Keep accepted requests but release the decoder, preload and transport.
     # A failed manual join never extends the original grace period.
     unless @resumeUntil
@@ -329,7 +329,7 @@ export class MusicSession
       return if @closed or @resumeUntil or @current or not @hasAudience()
       return if @connection and @connection.state.status isnt Voice.Ready
       # Let a new request finish before retrying an older failure.
-      return @pendingMusic.then(=> @advance()) if @pendingMusic
+      return @requestTail.then(=> @advance()) if @requestTail
       # Split out only the due tracks. Keep other failures available for manual retry.
       groups = new Map()
       now = Date.now()

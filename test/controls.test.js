@@ -6,6 +6,7 @@ import {attachPlayer} from '../dist/player.js';
 import {MusicSession} from '../dist/session.js';
 import {VoicePanel} from '../dist/panel.js';
 import {QUEUE_LIMIT} from '../dist/collections.js';
+import {remember,lastSearch} from '../dist/suggestions.js';
 
 const components = card => card.components.flatMap(row=>row.components);
 const button = (card,label) => {
@@ -17,7 +18,7 @@ const button = (card,label) => {
 // Use actual command dispatch, session mutations and component IDs. No transport or decoder.
 function room(){
   const client=new EventEmitter();
-  const {sessions,handleCommand}=attachPlayer(client);
+  const {sessions,handleCommand,audio}=attachPlayer(client);
   const channel={id:'voice',type:ChannelType.GuildVoice};
   const cache=new Map(['one','two'].map(id=>[id,{channelId:channel.id,channel}]));
   const guild={id:'server',available:true,voiceStates:{cache}};
@@ -45,7 +46,7 @@ function room(){
     ...options
   });
   const interact = (user,options) => handleCommand(interaction(user,options));
-  return {s,panel,cache,sessions,interact,
+  return {s,panel,cache,sessions,interact,audio,
     dispatch:(user,options)=>client.emit(Events.InteractionCreate,interaction(user,options)),
     click:(user,customId)=>interact(user,{customId}),
     command:(user,commandName)=>interact(user,{commandName})};
@@ -448,4 +449,102 @@ test('the public hold shortcut opens just the failures, without moving or pausin
   assert.deepEqual(components(hold).find(c=>c.options).options.map(o=>o.value),[last.id]);
   assert.equal(r.s.player.state.status,'playing');
   assert.equal(r.s.queue.at(-1),last);
+});
+
+async function privateAdd(r,channelId='other-text'){
+  const channel={id:channelId},message={id:'private-one',flags:new Set([MessageFlags.Ephemeral])};
+  const location={channelId,channel,message};
+  const page=await r.interact('one',{...location,commandName:'queue'});
+  const open=()=>personal(r,'one',{...location,showModal:async data=>data}).press(page,'Add');
+  const modal=await open();
+  const acknowledgements=[],publicCalls=[];
+  for(const name of ['show','bump','update']) r.panel[name]=()=>publicCalls.push(name);
+  const submit=(text,extra={})=>r.interact('one',{
+    ...location,customId:modal.custom_id,isModalSubmit:()=>true,isMessageComponent:()=>false,
+    fields:{getTextInputValue:()=>text},deferReply:async options=>acknowledgements.push(options),
+    editReply:async data=>data,...extra
+  });
+  const verify=()=>{
+    assert.deepEqual(acknowledgements,[{flags:MessageFlags.Ephemeral}]);
+    assert.deepEqual(publicCalls,[]);
+    assert.equal(r.panel.channel.id,'text');
+  };
+  return {modal,submit,verify,open,page,acknowledgements,publicCalls};
+}
+
+for(const failure of ['empty','no results','unavailable','left during search','full','stopped']){
+  test('private Add in another channel stays private when '+failure,async t=>{
+    const r=room(),form=await privateAdd(r);
+    t.mock.method(globalThis,'fetch',async()=>Response.json({results:[],data:[]}));
+    if(failure==='full')r.s.enqueueMany(Array.from({length:QUEUE_LIMIT-3},()=>({name:'Other'})));
+    const before=r.s.queue.slice(),started=Promise.withResolvers(),release=Promise.withResolvers();
+    const pick=t.mock.method(r.audio,'pick',async()=>{
+      started.resolve();
+      await release.promise;
+      if(failure==='no results')throw Error('No matching official recording.');
+      if(failure==='unavailable')throw Error('private provider details');
+      return {name:'Found'};
+    });
+    const result=form.submit(failure==='empty'?'   ':'Missing title');
+    if(failure!=='empty'){
+      await started.promise;
+      if(failure==='left during search')r.cache.delete('one');
+      if(failure==='stopped')r.sessions.delete('server');
+    }
+    release.resolve();
+    const response=await result;
+    form.verify();
+    assert.match(response.content,({
+      empty:/Enter a song/,'no results':/find that song/,unavailable:/Search is unavailable/,'left during search':/voice channel/,
+      full:/Queue full/,stopped:/Playback stopped/
+    })[failure]);
+    assert.deepEqual(response.allowedMentions.parse,[]);
+    assert.equal(pick.mock.callCount(),failure==='empty'?0:1);
+    assert.deepEqual(r.s.queue,before);
+  });
+}
+
+test('a stale, foreign or out-of-voice Add modal always fails privately before searching',async()=>{
+  for(const reason of ['left','expired','another listener','done','replaced']){
+    const r=room(),form=await privateAdd(r);
+    if(reason==='left')r.cache.delete('one');
+    if(reason==='expired')r.sessions.clear();
+    if(reason==='done')await personal(r,'one',{deleteReply:async()=>{}}).press(form.page,'Done');
+    if(reason==='replaced')await form.open();
+    const reply=await form.submit('Q',reason==='another listener'?{user:{id:'two'}}:{});
+    assert.equal(reply.flags,MessageFlags.Ephemeral);
+    assert.match(reply.content,/expired|voice channel/i);
+    assert.deepEqual(form.acknowledgements,[]);
+    assert.deepEqual(form.publicCalls,[]);
+    assert.equal(r.panel.channel.id,'text');
+    assert.equal(r.s.queue.length,3);
+  }
+});
+
+test('a successful private Add shares the track once and keeps the raw search out of public history',async t=>{
+  const r=room();
+  remember('server','Earlier public request');
+  const form=await privateAdd(r);
+  assert.equal(form.modal.components[0].components[0].value,undefined);
+  t.mock.method(globalThis,'fetch',async()=>Response.json({results:[],data:[]}));
+  const pick=t.mock.method(r.audio,'pick',async()=>({name:'Shared title'}));
+  const [success,duplicate]=await Promise.all([form.submit('private search'),form.submit('private search')]);
+  form.verify();
+  assert.equal(duplicate.flags,MessageFlags.Ephemeral);
+  assert.match(success.content,/Queued.*Shared title/);
+  assert.deepEqual(success.allowedMentions.parse,[]);
+  assert.equal(pick.mock.callCount(),1);
+  assert.equal(r.s.queue.length,4);
+  assert.equal(r.s.queue.at(-1).requestedBy,'one');
+  assert.equal(lastSearch('server'),'Earlier public request');
+});
+
+test('an unacknowledged private Add cannot enqueue or fall back to a public response',async t=>{
+  const r=room(),form=await privateAdd(r,'text');
+  const pick=t.mock.method(r.audio,'pick',async()=>({name:'Unacknowledged'}));
+  const reply=await form.submit('Q',{deferReply:async()=>{throw Error('expired');}});
+  assert.equal(reply,undefined);
+  assert.equal(pick.mock.callCount(),0);
+  assert.equal(r.s.queue.length,3);
+  assert.deepEqual(form.publicCalls,[]);
 });

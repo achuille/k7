@@ -85,3 +85,25 @@ test('slow link captions never hold up a later queue operation', async()=>{
   } finally {caption.resolve('Track one')}
   assert.deepEqual(await Promise.all([first,second]),['Track one',2]);
 });
+
+test('private and public lookups share order but only public requests announce a search',async()=>{
+  const updates=[],commits=[];
+  const session={panel:{update:()=>updates.push(Boolean(session.pendingMusic))}};
+  const first=Promise.withResolvers(),last=Promise.withResolvers();
+  const add=(request,quiet)=>inRequestOrder(session,()=>request,value=>commits.push(value),quiet);
+  const a=add(first.promise,true);
+  assert.deepEqual(updates,[]);
+  const b=add('public',false);
+  const c=add(last.promise,true);
+  assert.deepEqual(updates,[true]);
+  first.resolve('first');
+  await Promise.all([a,b]);
+  assert.deepEqual(commits,['first','public']);
+  assert.deepEqual(updates,[true,false]);
+  assert.ok(session.requestTail);
+  last.resolve('last');
+  await c;
+  assert.deepEqual(commits,['first','public','last']);
+  assert.deepEqual(updates,[true,false]);
+  assert.equal(session.requestTail,undefined);
+});

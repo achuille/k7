@@ -7,7 +7,7 @@ import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest
 import { MusicSession } from './session.js'
 import { commands } from './commands.js'
 import { trackLabel, skipMessage } from './views.js'
-import { openQueue, browseQueue } from './queue.js'
+import { openQueue, browseQueue, consumeQueueAdd } from './queue.js'
 import { VoiceStatus } from './status.js'
 import { addModal, VoicePanel } from './panel.js'
 import { parsePlayRequest, inRequestOrder } from './requests.js'
@@ -76,7 +76,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       if s.channelId is channel.id
         s.panel.follow output
         return s
-      throw Error(wrongChannel) if s.current or s.queue.length or s.pendingMusic or s.hasAudience()
+      throw Error(wrongChannel) if s.current or s.queue.length or s.requestTail or s.hasAudience()
       s.close()
     voice = openVoice guild,channel
     remove = -> sessions.delete guild.id if sessions.get(guild.id) is s
@@ -92,30 +92,40 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     result = await (if ack then i.editReply(text) else i.reply(text))
     panel.bump() if (panel = sessions.get(i.guildId)?.panel) and i.channelId is panel.channel.id
     result
-  play = (i,modalNext,albumInput=false) ->
+  play = (i,modalNext,albumInput=false,queueSession) ->
     {guild,user,commandName:cmd,options} = i
-    ack = i.deferReply().then (-> true),(-> false)
+    ack = i.deferReply(if queueSession then {flags:MessageFlags.Ephemeral} else undefined).then (-> true),(-> false)
+    respond = (content) ->
+      return reply(i,content,ack) unless queueSession
+      i.editReply {content,allowedMentions:{parse:[]}} if await ack
     try
       text = if modalNext? then i.fields.getTextInputValue('query') else options.getString(if cmd is 'playlist' then 'link' else 'query')
-      return reply(i,'Enter a song, album, artist or link.',ack) unless text?.trim()
+      return respond('Enter a song, album, artist or link.') unless text?.trim()
       req = parsePlayRequest text,not modalNext?
       voice = voiceOf(i)
       voice = await guild.voiceStates.fetch(user.id,force:true).catch(->) unless voice?.channel
-      return reply(i,joinFirst,ack) unless voice?.channel?.type is ChannelType.GuildVoice
+      return respond(joinFirst) unless voice?.channel?.type is ChannelType.GuildVoice
       q = if modalNext? or cmd is 'play' then req.query else "#{cmd} #{req.query}"
       q = "album #{q}" if albumInput and not /^album\s/i.test(q)
       pos = options?.getString('position')
       next = if pos then pos is 'next' else req.next or modalNext
-      s = connect i,voice.channel
-      prepareDecoder() unless s.current or s.resumeUntil
-      s.panel.show()
+      s = queueSession or connect i,voice.channel
+      unless queueSession
+        prepareDecoder() unless s.current or s.resumeUntil
+        s.panel.show()
+      validate = ->
+        throw Error(requestExpired) if s.closed or sessions.get(i.guildId) isnt s
+        throw Error(wrongChannel) if voiceOf(i)?.channelId isnt s.channelId
       findTracks = ->
+        if queueSession
+          throw Error(requestExpired) unless await ack
+          validate()
         preferred = suggestedAlbum i,q
         return lookup(q,preferred) if /^album /i.test(q)
         selected = preferred or suggestedSong(i,q) or await exactChoice(q)
         lookup selected or q
-      message = await inRequestOrder s,findTracks,({collection,tracks}) ->
-        throw Error(requestExpired) if s.closed or voiceOf(i)?.channelId isnt s.channelId
+      commit = ({collection,tracks}) ->
+        validate()
         prefix = s.playLabel(next)+' · '
         t.requestedBy = user.id for t in tracks
         # The live player shows holds and automatic retries. Keep the text channel quiet.
@@ -129,10 +139,11 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         if entry?.resolving and caption = await pageTitle(first.external).catch(->)
           entry.describe({...caption,resolving:false}) if entry.resolving and not s.closed
         prefix+trackLabel(entry or first)
+      message = await inRequestOrder s,findTracks,commit,Boolean(queueSession)
       message += '\nUse /resume to reconnect.' if s.resumeUntil and not s.reconnecting
-      remember guild.id,q unless url q
-      reply i,message,ack
-    catch err then reply i,friendlyError(err,cmd),ack
+      remember guild.id,q unless queueSession or url q
+      respond message
+    catch err then respond friendlyError(err,cmd)
   whisper = (i,content) -> i.reply {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
   controls =
     shuffle: (s) -> if count = s.shuffle() then "Shuffled #{count} tracks." else 'Add at least two upcoming tracks.'
@@ -168,11 +179,14 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         return reply i,"Joined #{channel}."
       return refuse(i,'Nothing playing.') unless s
     else
-      [,instance,action,param,target] = i.customId.split ':'
-      reject = (text) -> if action in ['view','list'] then whisper(i,text) else i.reply(text)
+      [,instance,action,param,target,token] = i.customId.split ':'
+      queueAdd = action is 'submit' and param is 'queue'
+      reject = (text) -> if queueAdd or action in ['view','list'] then whisper(i,text) else i.reply(text)
       return reject(expired) unless s and not s.closed and s.panel.instance is instance
+      return reject(expired) if queueAdd and not (i.isModalSubmit() and consumeQueueAdd(i,s,target,token))
       return reject(wrongChannel) unless channel?.id is s.channelId
       if i.isModalSubmit()
+        return play(i,false,false,s) if queueAdd
         return if action is 'submit' and param in ['next','add','album'] then play(i,param is 'next',param is 'album') else i.reply(expired)
     {panel,current,queue,player} = s
     if panelAction
@@ -236,10 +250,10 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     return if i.isAutocomplete() or i.replied
     # A deferred queue edit may already have a newer write waiting behind it.
     # Never edit that message outside browseQueue's ordering checks.
-    if i.customId?.split(':')[2] is 'list'
-      return if i.deferred
-      return whisper(i,'Command failed. Try again.').catch(->)
-    i[if i.deferred then 'editReply' else 'reply']('Command failed. Try again.').catch(->)
+    message = 'Command failed. Try again.'
+    return if i.deferred and i.customId?.split(':')[2] is 'list'
+    return whisper(i,message).catch(->) unless i.deferred
+    i.editReply(message).catch(->)
   client.on Events.VoiceStateUpdate,(before,after) ->
     return unless before.channelId isnt after.channelId and s = sessions.get after.guild.id
     if after.id is client.user.id

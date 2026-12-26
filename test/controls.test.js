@@ -795,6 +795,60 @@ test('only an accepted public /play moves an existing player to the request chan
   assert.equal(r.panel.channel.id,'other');
 });
 
+for(const destination of ['new channel','same channel','expired']){
+  test('a slow search respects a newer /nowplaying placement ('+destination+')',async t=>{
+    const r=room(),search=Promise.withResolvers(),entered=Promise.withResolvers();
+    const here=destination==='same channel'?'text':'here';
+    const events=[];
+    const output=id=>({id,send:async()=>{
+      events.push('send '+id);
+      const message={id,channelId:id,delete:async()=>events.push('delete '+id),edit:async()=>message};
+      return message;
+    }});
+    const panel=r.panel;
+    t.after(()=>[panel.bumpTimer,panel.tick].forEach(clearTimeout));
+    panel.channel=output('text');
+    panel.message.delete=async()=>events.push('delete old');
+    delete panel.bump;
+    t.mock.method(r.audio,'pick',()=>{entered.resolve();return search.promise;});
+    const pending=r.interact('one',{commandName:'play',channel:output('search'),channelId:'search',
+      options:{getString:name=>name==='query'?'Q':null}});
+    await entered.promise;
+    const place=r.interact('two',{commandName:'nowplaying',channel:output(here),channelId:here,
+      deleteReply:async()=>{},...(destination==='expired'?{deferReply:lost}:{})});
+    if(destination==='expired')await assert.rejects(place,{code:10062});
+    else{
+      await place;
+      await panel.render();
+      assert.equal(panel.message.channelId,here);
+    }
+    search.resolve({name:'Accepted'});
+    await pending;
+    clearTimeout(panel.bumpTimer);
+    await panel.render();
+    const expected=destination==='expired'?'search':here;
+    assert.equal(r.s.queue.at(-1).name,'Accepted');
+    assert.equal(panel.channel.id,expected);
+    assert.equal(panel.message.channelId,expected);
+    assert.deepEqual(events,['send '+expected,'delete old']);
+  });
+}
+
+for(const commandName of ['nowplaying','pause','shuffle']){
+  test('a delayed /'+commandName+' acknowledgement cannot undo a later placement',async()=>{
+    const r=room(),ack=Promise.withResolvers();
+    const at=(commandName,id,extra)=>r.interact('one',{commandName,channel:{id},channelId:id,deleteReply:async()=>{},...extra});
+    const first=at(commandName,'first',{deferReply:()=>ack.promise});
+    await at('nowplaying','latest');
+    ack.resolve();
+    await first;
+    assert.equal(r.panel.channel.id,'latest');
+    if(commandName==='pause')assert.equal(r.s.player.state.status,'paused');
+    await at('nowplaying','new');
+    assert.equal(r.panel.channel.id,'new');
+  });
+}
+
 test('an unacknowledged private Add cannot enqueue or fall back to a public response',async t=>{
   const r=room(),form=await privateAdd(r,'text');
   const pick=t.mock.method(r.audio,'pick',async()=>({name:'Unacknowledged'}));

@@ -20,6 +20,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   catalog = buildCatalog catalogFile
   audio = new PublicAudio()
   sessions = new Map()
+  sequence = 0
   # A guild can get a replacement session before Discord acknowledges /stop.
   departures = new Map()
   voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
@@ -106,7 +107,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     result
   # Every modal belongs to its originating session. Only slash commands can
   # create a new player or move one after a successful request.
-  play = (i,modal,sourceSession) ->
+  play = (i,{modal,sourceSession,order}) ->
     {guild,user,commandName:cmd,options} = i
     privateAdd = modal is 'queue'
     ack = i.deferReply(if privateAdd then {flags:MessageFlags.Ephemeral} else undefined).then (-> true),(-> false)
@@ -146,7 +147,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         t.requestedBy = user.id for t in tracks
         # The live player shows holds and automatic retries. Keep the text channel quiet.
         throw Error(queueFull) unless s.enqueueMany tracks,undefined,next,collection
-        s.panel.follow i.channel unless sourceSession
+        s.panel.follow i.channel,order unless sourceSession
         [first] = tracks
         if collection
           count = if tracks.length < collection.total then "#{tracks.length} of #{collection.total}" else tracks.length
@@ -189,7 +190,8 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       return unless i.isChatInputCommand()
       refuse = (text) -> if cmd in ['queue','history','clear','status'] then whisper(i,text) else i.reply(text)
       return refuse('Server unavailable.') unless guild?.available
-      return play(i) if command.options.length
+      order = ++sequence
+      return play(i,{order}) if command.options.length
       return refuse(joinFirst) unless channel?.type is ChannelType.GuildVoice
       return refuse(wrongChannel) if s and s.channelId isnt channel.id
       return refuse('Nothing playing.') unless s or cmd is 'join'
@@ -201,10 +203,10 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       return reject(expired) if queueAdd and not (i.isModalSubmit() and consumeQueueAdd(i,s,target,token))
       return reject(wrongChannel) unless channel?.id is s.channelId
       if i.isModalSubmit()
-        return play(i,param,s) if queueAdd
+        return play(i,{modal:param,sourceSession:s}) if queueAdd
         return reject(expired) if i.message?.id and s.panel.message?.id and i.message.id isnt s.panel.message.id
         return reject(expired) if i.channelId and i.channelId isnt s.panel.channel.id
-        return if action is 'submit' and param in ['next','add','album'] then play(i,param,s) else i.reply(expired)
+        return if action is 'submit' and param in ['next','add','album'] then play(i,{modal:param,sourceSession:s}) else i.reply(expired)
     panel = s?.panel
     voiceId = channel.id
     refusal = ->
@@ -244,9 +246,9 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       when 'nowplaying'
         await i.deferReply flags:MessageFlags.Ephemeral
         return i.editReply reason if reason = refusal()
-        panel.follow i.channel
-        panel.show()
-        panel.bump true
+        if panel.follow i.channel,order
+          panel.show()
+          panel.bump true
         return i.deleteReply().catch(->)
       when 'status'
         permitted = -> voiceOf(i)?.channel?.permissionsFor?(i.user.id)?.has(PermissionFlagsBits.SetVoiceChannelStatus)
@@ -307,7 +309,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       unless notice
         return i.editReply(unavailable[action]) unless panelAction
         return
-    s.panel.follow i.channel unless panelAction
+    s.panel.follow i.channel,order unless panelAction
     if panelAction and action is 'skip' then s.panel.show notice,target else s.panel.show()
     announce i,s,notice unless panelAction
   client.on Events.InteractionCreate,(i) -> handleCommand(i).catch (err) ->

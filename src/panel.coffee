@@ -4,11 +4,16 @@ import {discFor} from './artwork.js'
 import {playerCard,addLinks,row} from './views.js'
 export class VoicePanel
   constructor: (@channel,@session) ->
-    Object.assign this,instance:crypto.randomUUID()[...12],retries:0
-  follow: (channel) ->
-    return if not channel or @channel.id is channel.id
-    @channel = channel
-    @bump true
+    Object.assign this,instance:crypto.randomUUID()[...12],retries:0,placement:0
+  # Rank accepted placements by command arrival. Confirming the same channel
+  # also supersedes an earlier search whose result is still outstanding.
+  follow: (channel,order = @placement + 1) ->
+    return false if not channel or order < @placement
+    @placement = order
+    if @channel.id isnt channel.id
+      @channel = channel
+      @bump true
+    true
   bump: (immediate=false) ->
     clearTimeout @bumpTimer
     return if @session.closed

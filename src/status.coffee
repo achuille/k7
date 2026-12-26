@@ -3,7 +3,7 @@ import {playbackState} from './views.js'
 permanent = (err) -> err.code in [50001,50013] or 400 <= err.status < 500 and err.status not in [408,429]
 retryDelays = [1000,2000,4000,8000]
 export class VoiceStatus
-  constructor: (@channel,@session) -> @watch()
+  constructor: (@channel,@session,@cleanups,@key) -> @watch()
   live: (connection) ->
     not @session.closed and not @session.resumeUntil and not @session.movingFrom and
       @session.connection is connection and (not connection?.state or connection.state.status is 'ready')
@@ -43,9 +43,18 @@ export class VoiceStatus
     @watch() if @checking and not @live @checking.connection
     # A channel move can finish without a new transport Ready event.
     queueMicrotask @ready if @watched and @live @watched
+    if @session.closed
+      @timer = clearTimeout @timer
+      return @cleanup if @cleanup or not @written and @inFlight is undefined
+      # Keep ownership through the final PUT, including an in-flight manual
+      # clear. A stopped session with only a pending GET cannot write again.
+      @cleanup = @sync().catch(->)
+      if @cleanups
+        @cleanups.set @key,this
+        @cleanup.finally => @cleanups.delete @key if @cleanups.get(@key) is this
+      return @cleanup
     # A failed manual clear still needs cleanup even with titles turned off.
     return @timer = clearTimeout(@timer) unless @enabled or @uncertain
-    return @sync().catch(->) if @session.closed
     @timer ?= setTimeout((=> @sync().catch(->)),200).unref()
   start: ({attempt=0,permitted} = {}) ->
     # A slow first read can outlive its transport. Only the live connection
@@ -56,6 +65,12 @@ export class VoiceStatus
     @unwatch()
     check = @checking = {connection}
     try
+      # GET and PUT use different routes. Read ownership only after the
+      # previous player has finished clearing this channel, then revalidate.
+      if previous = @cleanups?.get @key
+        await previous.cleanup
+        return false unless @checking is check and @live connection
+        return false if permitted and not permitted()
       {status} = await @channel.client.rest.get Routes.channel(@channel.id)
       return false unless @checking is check and @live connection
     catch err

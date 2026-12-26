@@ -54,23 +54,26 @@ async function room(t,initial='ready',getStatus=async()=>({}),joinOther){
   await command('join');
   const s=bot.sessions.get(guild.id);
   t.after(()=>s.close());
-  clearTimeout(s.panel.timer);
-  clearTimeout(s.panel.bumpTimer);
-  s.panel.message={id:'panel'};
-  s.panel.update=s.panel.bump=()=>{};
-  s.load=metadata=>({metadata,controller:new AbortController(),playbackDuration:0,playStream:{readableLength:0}});
-  const player=s.player;
-  Object.defineProperty(player,'state',{value:{status:'idle'},writable:true});
-  const change=state=>{
-    const old=player.state;
-    player.state=state;
-    player.emit('stateChange',old,state);
+  const prepare=s=>{
+    clearTimeout(s.panel.timer);
+    clearTimeout(s.panel.bumpTimer);
+    s.panel.message={id:'panel'};
+    s.panel.update=s.panel.bump=()=>{};
+    s.load=metadata=>({metadata,controller:new AbortController(),playbackDuration:0,playStream:{readableLength:0}});
+    const player=s.player;
+    Object.defineProperty(player,'state',{value:{status:'idle'},writable:true});
+    const change=state=>{
+      const old=player.state;
+      player.state=state;
+      player.emit('stateChange',old,state);
+    };
+    player.play=resource=>{
+      starts.push(resource.metadata.name);
+      change({status:'playing',resource});
+    };
+    player.stop=()=>change({status:'idle'});
   };
-  player.play=resource=>{
-    starts.push(resource.metadata.name);
-    change({status:'playing',resource});
-  };
-  player.stop=()=>change({status:'idle'});
+  prepare(s);
   const leave=(channelId=null)=>client.emit(Events.VoiceStateUpdate,
     {channelId:channel.id},{guild,id:client.user.id,channelId});
   const self=(sessionId,channelId=channel.id)=>{
@@ -85,7 +88,7 @@ async function room(t,initial='ready',getStatus=async()=>({}),joinOther){
     s.connection.change('connecting');
     t.mock.timers.tick(20000);
   };
-  return {s,voices,channel,cache,starts,writes,command,click,play,button,leave,self,interrupt,bot,client,guild,interact};
+  return {s,voices,channel,cache,starts,writes,command,click,play,button,leave,self,interrupt,bot,client,guild,interact,prepare};
 }
 
 test('a short voice loss keeps the original playback resource and never reopens it',async t=>{
@@ -1509,6 +1512,61 @@ test('closing a session clears the status once and cancels its pending refresh i
   assert.deepEqual(r.writes,['♫ Current',null]);
   assert.equal(r.s.voiceStatus.busy,undefined);
 });
+
+for(const delay of ['title','clear','manual clear','another Stop','manual takeover','different channel']){
+  test('a late status PUT stays with its original channel and session ('+delay+')',async t=>{
+    const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+    let value=null,reads=0;
+    const r=await room(t,'ready',async()=>{reads++;return {status:value};},()=>new Connection('connecting'));
+    const observe=status=>r.client.emit(Events.Raw,{t:'VOICE_CHANNEL_STATUS_UPDATE',
+      d:{guild_id:r.guild.id,id:r.channel.id,status}});
+    const A='♫ A',B='♫ B',delayed=delay.includes('clear')?null:A;
+    const writes=[];
+    r.channel.client.rest.put=async(route,{body:{status}})=>{
+      if(status===delayed){entered.resolve();await gate.promise;}
+      writes.push(status);
+      value=status;
+      observe(status);
+      if(delay==='manual takeover'&&status===A)observe(value='Meeting');
+    };
+    r.s.enqueue({name:'A'});
+    const writing=r.s.voiceStatus.sync();
+    if(delayed===null)await writing;
+    const manual=delay==='manual clear'&&r.s.voiceStatus.toggle();
+    await r.command('stop');
+    await entered.promise;
+    // The restarted player may use a different channel object with the same ID.
+    const other=delay==='different channel';
+    const channel={...r.channel,id:other?'other':r.channel.id};
+    if(other)channel.client={rest:{get:async()=>({}),put:async(route,{body})=>r.writes.push(body.status)}};
+    r.cache.set('one',{id:'one',channelId:channel.id,channel});
+    await r.command('join');
+    const next=r.bot.sessions.get(r.guild.id);
+    t.after(()=>next.close());
+    r.prepare(next);
+    next.connection.change('ready');
+    next.enqueue({name:'B'});
+    await settle();
+    t.mock.timers.tick(250);
+    await settle();
+    assert.equal(reads,1);
+    assert.deepEqual(r.writes,other?[B]:[]);
+    if(delay==='another Stop')await r.command('stop');
+    gate.resolve();
+    await Promise.all([writing,manual]);
+    await settle();
+    t.mock.timers.tick(60000);
+    await settle();
+    const stopped=delay==='another Stop',foreign=delay==='manual takeover';
+    assert.equal(reads,other||stopped?1:2);
+    assert.deepEqual(writes,foreign?[A]:other||stopped?[A,null]:[A,null,B]);
+    assert.equal(value,foreign?'Meeting':other||stopped?null:B);
+    assert.equal(r.s.voiceStatus.cleanups.size,0);
+    assert.equal(next.voiceStatus.timer,undefined);
+    assert.equal(next.voiceStatus.checking,undefined);
+    assert.equal(next.voiceStatus.busy,undefined);
+  });
+}
 
 test('searches finishing out of order across a disconnect stay queued until an explicit reconnect',async t=>{
   const r=await room(t);

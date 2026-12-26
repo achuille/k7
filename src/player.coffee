@@ -49,6 +49,8 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
     sessions.get(guild.id) is s and (s? or opening.get(guild.id)?.has order)
   # A guild can get a replacement session before Discord acknowledges /stop.
   departures = new Map()
+  statusCleanups = new Map()
+  statusKey = (guildId,channelId) -> "#{guildId}:#{channelId}"
   voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
   listening = (i,id) ->
     state = voiceOf(i)
@@ -133,7 +135,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
     previous?.close voice
     departures.delete guild.id
     s.panel = new VoicePanel output,s
-    s.voiceStatus = new VoiceStatus channel,s
+    s.voiceStatus = new VoiceStatus channel,s,statusCleanups,statusKey(guild.id,channel.id)
     s.hasAudience = -> guild.voiceStates.cache.some (state) -> state.channelId is channel.id and state.id isnt client.user.id and not state.member?.user.bot
     sessions.set guild.id,s
     s.advance()
@@ -421,7 +423,10 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
       s.advance() unless s.current
       s.panel.update() if s.queue.at(-1)?.batch?.held
   client.on Events.Raw,({t,d}) ->
-    s.voiceStatus.observe d.status if t is 'VOICE_CHANNEL_STATUS_UPDATE' and (s = sessions.get(d.guild_id))?.channelId is d.id
+    return unless t is 'VOICE_CHANNEL_STATUS_UPDATE'
+    if previous = statusCleanups.get statusKey(d.guild_id,d.id)
+      return previous.observe d.status
+    s.voiceStatus.observe d.status if (s = sessions.get(d.guild_id))?.channelId is d.id
   client.on Events.GuildDelete,(guild) ->
     sessions.get(guild.id)?.close()
     cancelStarts guild

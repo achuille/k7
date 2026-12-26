@@ -36,7 +36,8 @@ While you’re in K7’s voice channel, open **Queue** on the player or type `/q
 Choose **My requests** to see what you added, or **Find** to search the titles and artists already in the queue. You can combine them. Enter part of a name or several words in any order. For example, `ete ile` also finds *Île d’Été*. The search stays on your private page and doesn’t contact a music service or change the shared order.
 
 - Switch between **Queue** and **On hold** to keep your filters. **History** opens without them. The count shows how many entries match in the current tab. Numbers such as **#187** always refer to the full queue, including tracks on hold.
-- Use **Go to page** to jump within the results. Select a match and choose **Show in queue** to see it among its neighbors. **Back to results** returns to the filtered list. **Refresh** follows your selection if it’s still there. **Deselect** keeps the page and hides the track actions.
+- Use **Go to page** to jump within the results. Select a match and choose **Show in queue** to see it among its neighbors. You can browse other pages or edit a track, then choose **Back to results** to return to the original match. If it’s gone, the results open without a selection.
+- **Refresh** follows your selection if it’s still there. **Deselect** keeps the page and hides the track actions.
 - Choose **My requests** again to show everyone’s requests. Submit **Find** with a blank field to clear the text, or choose **Reset filters** to return to the unfiltered list. Dismissing a form leaves the page as it was.
 
 ### Edit the queue

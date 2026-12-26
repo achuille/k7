@@ -163,6 +163,10 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
     payload = {content:'Open Queue again from K7’s voice channel.',components:[],embeds:[]}
     return if deferred then i.editReply(payload) else i.update(payload)
 
+  # A neighbor can be on the next page. Keep the route back to the original
+  # result while browsing the full queue or acting on an individual track.
+  if action in [undefined,'goto','refresh','select','deselect','remove','promote','retry']
+    returnTo = display.returnTo
   if action in ['clear','shuffle'] and state.revision isnt s.queueRevision
     notice = changed
   else switch action
@@ -188,7 +192,7 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
     when 'results'
       {view,page,filters,selected:selection} = display.returnTo
     when 'refresh'
-      {selected:selection,returnTo} = display unless view is 'history'
+      selection = display.selected unless view is 'history'
     when 'confirm' then selection = 'confirm'
     when 'clear'
       notice = if s.clearQueue() then 'Queue cleared.' else 'Queue empty.'

@@ -610,6 +610,41 @@ test('Back to results reports a removed match and never selects a replacement',a
   assert.deepEqual(ids(back),[r.s.queue[0].id]);
 });
 
+test('Back to results survives a page boundary and follows the original match after selecting a neighbor',async()=>{
+  const r=room(many(31)),target=r.s.queue[9],neighbor=r.s.queue[10];
+  const results=await r.press(await r.find(await r.open(),'entry'),'My requests');
+  const full=await r.press(await r.choose(results,target.id),'Show in queue');
+  assert.equal(ids(full).at(-1),target.id);
+  const adjacent=await r.press(full,'Next');
+  assert.equal(ids(adjacent)[0],neighbor.id);
+  const nearby=await r.choose(adjacent,neighbor.id);
+  const page=await r.press(nearby,'Deselect');
+  assert.equal(selected(page),undefined);
+  assert.ok(page.components.every(row=>row.components.length<=5));
+  const later=await r.jump(page,4);
+  r.s.remove(target.id,true);
+  const back=await r.press(later,'Back to results');
+  assert.equal(label(back),label(results));
+  assert.equal(selected(back),target.id);
+  assert.equal(ids(back)[0],target.id);
+  assert.ok(!controls(back).some(c=>c.label==='Back to results'));
+});
+
+test('removing a revealed match keeps a route back without selecting its replacement',async()=>{
+  const r=room([entry('Double','one'),entry('Double','one')]),[a,b]=r.s.queue;
+  const page=await r.find(await r.open(),'double');
+  const full=await r.press(await r.choose(page,a.id),'Show in queue');
+  const removed=await r.press(full,'Remove');
+  const back=await r.press(removed,'Back to results');
+  assert.deepEqual(ids(back),[b.id]);
+  assert.equal(label(back),label(page));
+  assert.equal(selected(back),undefined);
+  assert.match(back.content,/no longer here/);
+  assert.ok(!controls(back).some(c=>c.label==='Remove'));
+  privateError(await r.press(full,'Remove'));
+  assert.deepEqual(r.s.queue,[b]);
+});
+
 test('a late selection queued behind a successful Find never restores the old menu or its actions',async()=>{
   const r=room([entry('First','one'),entry('Other','two')]),page=await r.open();
   const gate=Promise.withResolvers(),entered=Promise.withResolvers(),writes=[];

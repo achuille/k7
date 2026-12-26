@@ -201,6 +201,8 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
         notice = gone()
       else if action isnt 'remove' and Boolean(entry.batch?.held) isnt (action is 'retry')
         notice = changed
+      else if action is 'promote' and entry is s.queue[0]
+        notice = 'That track is already first in the queue.'
       else
         verb = switch
           when action is 'remove' then 'Removed'

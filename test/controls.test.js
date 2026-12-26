@@ -467,6 +467,21 @@ test('a late second Play next cannot undo a different listener’s newer promoti
   assert.deepEqual(r.s.queue,[c,b,a]);
 });
 
+test('a concurrent Play next for the same entry leaves newer controls valid',async()=>{
+  const r=room(),one=personal(r,'one'),two=personal(r,'two'),ack=Promise.withResolvers();
+  const target=r.s.queue[1];
+  const first=await one.select(await r.command('one','queue'),target.id);
+  const second=await two.select(await r.command('two','queue'),target.id);
+  const late=personal(r,'one',{deferUpdate:()=>ack.promise}).press(first,'Play next');
+  await two.press(second,'Play next');
+  const revision=r.s.queueRevision,order=r.s.queue.slice();
+  ack.resolve();
+  assert.match((await late).content,/already first/);
+  assert.equal(r.s.queueRevision,revision);
+  assert.deepEqual(r.s.queue,order);
+  assert.equal(r.s.queue[0],target);
+});
+
 test('changing selection revokes the old actions on that message only',async()=>{
   const r=room(),one=personal(r,'one');
   const another=personal(r,'one',{message:{id:'another',flags:new Set([MessageFlags.Ephemeral])}});

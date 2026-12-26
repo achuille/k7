@@ -903,6 +903,50 @@ for(const deferred of [false,true]){
   });
 }
 
+for(const order of ['Done first','selection first']){
+  test('acknowledged Done cancels Add before a concurrent selection expires ('+order+')',async t=>{
+    const r=room(),form=await privateAdd(r),search=Promise.withResolvers(),entered=Promise.withResolvers();
+    const ack=Promise.withResolvers(),write=Promise.withResolvers(),events=[];
+    t.mock.method(r.audio,'pick',()=>{entered.resolve();return search.promise;});
+    const add=form.submit('Q');
+    await entered.promise;
+    const one=personal(r,'one',{deferUpdate:()=>ack.promise,update:()=>write.promise,
+      deleteReply:async()=>events.push('delete')});
+    const done=()=>one.press(form.page,'Done');
+    let closing;
+    if(order==='Done first')closing=done();
+    const selection=one.select(form.page,r.s.queue[0].id);
+    closing??=done();
+    ack.resolve();
+    await flush();
+    assert.equal(r.panel.pages.size,0);
+    assert.deepEqual(events,[]);
+    search.resolve({name:'Cancelled'});
+    assert.match((await add).content,/expired/i);
+    assert.equal(r.s.queue.length,3);
+    write.reject(Object.assign(Error('Unknown interaction'),{code:10062}));
+    await assert.rejects(selection,{code:10062});
+    await closing;
+    assert.deepEqual(events,['delete']);
+    assert.equal(r.s.requestTail,undefined);
+    form.verify();
+  });
+}
+
+for(const change of ['Refresh','Add']){
+  test('a delayed Done cannot close a newer confirmed '+change,async t=>{
+    const r=room(),form=await privateAdd(r),ack=Promise.withResolvers();
+    const closing=personal(r,'one',{deferUpdate:()=>ack.promise,deleteReply:()=>assert.fail()}).press(form.page,'Done');
+    const one=personal(r,'one',{showModal:async data=>data});
+    const result=await one.press(form.page,change);
+    ack.resolve();
+    await closing;
+    t.mock.method(r.audio,'pick',async()=>({name:'New'}));
+    assert.match((await form.submit('Q',{},change==='Add'?result:form.modal)).content,/Queued.*New/);
+    form.verify();
+  });
+}
+
 test('a failed replacement Add or Done and a submission from another message leave the real form valid',async t=>{
   const r=room(),form=await privateAdd(r);
   const expired=async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});};

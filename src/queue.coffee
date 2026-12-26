@@ -48,7 +48,8 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
   # Allow rapid navigation while an earlier selection is loading, but never
   # let an older menu replace a newer Add form or use its action buttons.
   browsing = action in [undefined,'tab','refresh','select','done']
-  return stale() unless current() or browsing and not state.modal?.token
+  closing = action is 'done' and issued is state.confirmed.toString(36)
+  return stale() unless current() or closing or browsing and not state.modal?.token
   if action is 'add'
     # Navigation and form submissions have separate lifetimes. Only a
     # successfully shown newer form or closing this page retires an open one.
@@ -60,9 +61,11 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
       state.modal = form
     return result
   if action is 'done'
-    {turn,modal} = state
+    # A pending write has not replaced the displayed page. Retire the form
+    # as soon as Done succeeds, then let that write settle before deleting.
+    {confirmed,modal} = state
     await i.deferUpdate()
-    return unless s.panel.pages.peek(id) is state and state.turn is turn and state.modal is modal
+    return unless s.panel.pages.peek(id) is state and state.confirmed is confirmed and state.modal is modal
     s.panel.pages.delete id
     await state.writing.catch(->) if state.writing
     return i.deleteReply().catch(->)

@@ -164,7 +164,10 @@ export class MusicSession
   enqueue: (track, notify, next = false) -> @enqueueMany [track], notify, next
   moveNext: (id) -> @remove id, true
   clearQueue: -> Boolean(@queue.splice(0).length) and @queueChanged()
+  # Invalidate actions on a whole queue when its contents or playback change.
+  touchQueue: -> @queueRevision = (@queueRevision ? 0) + 1
   queueChanged: ->
+    @touchQueue()
     @failure = undefined unless @queue.length
     @queue.sort activeFirst if @queue.some held
     @prime()
@@ -189,9 +192,11 @@ export class MusicSession
     @queue[if next then 'unshift' else 'push'] ...entries
     @queueChanged()
   shuffle: ->
-    return false if @queue.length < 2
-    @queue = shuffle @queue
+    ready = @queue.filter (entry) -> not held entry
+    return false if @closed or ready.length < 2
+    @queue = shuffle(ready).concat @queue.filter(held)
     @queueChanged()
+    ready.length
   remove: (id, requeue = false) ->
     return if @closed or (index = @queue.findIndex (entry) -> entry.id is id) < 0
     [entry] = @queue.splice index, 1
@@ -210,6 +215,7 @@ export class MusicSession
       @idleTimer = setTimeout((=> @close() unless @hasAudience()), 120000) unless @hasAudience()
       return
     track = @queue.shift()
+    @touchQueue()
     track.problem = track.problemCode = track.retryAt = track.issue = undefined
     Object.assign this, current: track, failure: undefined, firstAudioAt: undefined
     resource = @takeIntro(track) ? @load(track)
@@ -261,6 +267,7 @@ export class MusicSession
       @takeIntro() if @prepared and @prepared.metadata isnt @queue[0]
   finish: (track, outcome, seamless = false) ->
     return unless track and track is @current
+    @touchQueue()
     failed = outcome in ['recording','voice']
     if failed
       @stats.failed++

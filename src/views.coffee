@@ -21,6 +21,7 @@ buttons = (panel,specs...) ->
   row components...
 export playerCard = (panel) ->
   {player:{state:{status,rebuffering,resource}},current:t,queue,connection,failure,pendingMusic} = panel.session
+  stop = "stop:#{panel.session.queueRevision ? 0}"
   paused = status is 'paused'
   playing = status is 'playing'
   joining = connection and connection.state.status isnt 'ready'
@@ -61,15 +62,15 @@ export playerCard = (panel) ->
         fields.push {name:'Ends',value:time(Math.round(Date.now()/1000+t.duration-elapsed),'R'),inline:true}
     next = queue[0] unless held
     skip = if next then clip('Skip to '+(next.title or next.name),55) else 'Skip · End queue'
-    toggle = if paused then ["toggle:#{t.id}",'Resume',Success,false,'▶️'] else ["toggle:#{t.id}",'Pause',Primary,not playing,'⏸️']
-    controls.push buttons(panel,toggle,["skip:#{t.id}:#{next?.id or 'end'}",skip,Secondary,false,'⏭️'],['stop','Stop',Danger,false,'⏹️'])
+    toggle = if paused then ["resume:#{t.id}",'Resume',Success,false,'▶️'] else ["pause:#{t.id}",'Pause',Primary,not playing,'⏸️']
+    controls.push buttons(panel,toggle,["skip:#{t.id}:#{next?.id or 'end'}",skip,Secondary,false,'⏭️'],[stop,'Stop',Danger,false,'⏹️'])
   upcoming = queue.filter (song) -> if held then song.batch is first else not song.batch?.held
   waiting = ("#{i+1}. #{trackLabel(song)}" for song,i in upcoming[...3])
   waiting.pop() while waiting.join('\n').length>1024
   group = if retry then 'Skipped' else if held then 'On hold' else 'Up next'
   fields.push {name:"#{group} · #{upcoming.length}",value:waiting.join('\n')} if waiting.length
   add = if t then ['add','Add to queue',Success,false,'➕'] else ['add','Play',Success,false,'▶️']
-  more = if t then ['next','Play next',Secondary,false,'⤴️'] else ['stop','Leave',Danger]
+  more = if t then ['next','Play next',Secondary,false,'⤴️'] else [stop,'Leave',Danger]
   album = ['album',(if t then 'Add album' else 'Play album'),Secondary]
   controls.push buttons(panel,add,album,more,['view:queue:0',"Queue · #{queue.length}",Secondary,false,'🎵'])
   card {author:{name:state},color,title:(label(title) if title),url:link(t) or issue?.url,description:lines.join('\n\n') or undefined,fields},controls
@@ -99,8 +100,8 @@ export queueCard = (session,view='queue',index=0,selection) ->
       when selected and prior then [["replay#{key}",'Add to queue',Success]]
       when selected then [["promote#{key}",(if selected.batch?.held then 'Retry track' else 'Play next'),Primary,selected is tracks[0] and not selected.batch?.held],["remove#{key}",'Remove',Danger]]
       when prior then []
-      when selection is 'confirm' then [["view:queue:#{page}",'Cancel'],["clear:#{page}","Clear all #{tracks.length} tracks",Danger]]
-      else [tracks.length>1 and ['shuffle','Shuffle'],["view:queue:#{page}:confirm",'Clear queue']]
+      when selection is 'confirm' then [["view:queue:#{page}",'Cancel'],["clear:#{session.queueRevision ? 0}","Clear all #{tracks.length} tracks",Danger]]
+      else [tracks.filter((t) -> not t.batch?.held).length>1 and ["shuffle:#{session.queueRevision ? 0}",'Shuffle'],["view:queue:#{page}:confirm",'Clear queue']]
     controls.push buttons(panel,actions...) if actions.length
   state = {paused:'Paused',playing:'Playing'}[player.state.status] or 'Loading'
   now = "#{state} · #{trackLabel(current)}" if current

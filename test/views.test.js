@@ -105,9 +105,11 @@ test('burst of commands publishes one replacement and retires the previous playe
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,['send','delete']);
   assert.equal(p.message.id,'new');
+  const warn=t.mock.method(console,'warn',()=>{});
   p.channel.send=async()=>{throw Object.assign(Error('offline'),{code:50013})};
   p.bump(true);
   await p.render();
+  assert.deepEqual(warn.mock.calls.map(call=>call.arguments),[['K7 panel unavailable.',50013]]);
   assert.equal(p.message.id,'new');
 });
 

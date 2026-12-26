@@ -300,13 +300,16 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
           panel.bump true
         return i.deleteReply().catch(->)
       when 'status'
+        connection = s.connection
         permitted = -> voiceOf(i)?.channel?.permissionsFor?(i.user.id)?.has(PermissionFlagsBits.SetVoiceChannelStatus)
+        statusRefusal = ->
+          return reason if reason = refusal()
+          return disconnected if s.resumeUntil or s.connection isnt connection
+          return missingStatusPermission unless permitted()
         return whisper(i,missingStatusPermission) unless permitted()
         await i.deferReply flags:MessageFlags.Ephemeral
-        return i.editReply reason if reason = refusal()
-        return i.editReply disconnected if s.resumeUntil
-        return i.editReply missingStatusPermission unless permitted()
-        try result = await s.voiceStatus.toggle()
+        return i.editReply reason if reason = statusRefusal()
+        try result = await s.voiceStatus.toggle statusRefusal
         catch err
           result = if err.status is 403 or err.code in [50001,50013] then 'K7 needs permission to set the voice status.' else 'Couldn’t update the voice status. Try again.'
         return i.editReply result

@@ -952,6 +952,160 @@ test('only the live voice connection can write the track status after a failed f
   assert.deepEqual(writes,['♫ First','Reconnecting · First',null]);
 });
 
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+const httpError=status=>Object.assign(Error('unavailable'),{status});
+
+for(const result of ['empty','occupied']){
+  test('an initial 503 retries without a reconnect and respects the latest track or status ('+result+')',async t=>{
+    const reads=[];
+    const r=await room(t,'ready',async()=>{
+      reads.push(Date.now());
+      if(reads.length===1)throw httpError(503);
+      return {status:result==='occupied'?'Meeting':null};
+    });
+    await settle();
+    const status=r.s.voiceStatus;
+    r.s.enqueueMany([{name:'First'},{name:'Second'}]);
+    t.mock.timers.tick(500);
+    r.s.skip();
+    await settle();
+    t.mock.timers.tick(499);
+    await settle();
+    assert.deepEqual(reads,[1000000]);
+    assert.deepEqual(r.writes,[]);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.deepEqual(reads,[1000000,1001000]);
+    assert.deepEqual(r.writes,result==='occupied'?[]:['♫ Second']);
+    assert.equal(status.retryTimer,undefined);
+    assert.equal(status.checking,undefined);
+    assert.equal(status.busy,undefined);
+    t.mock.timers.tick(60000);
+    await settle();
+    assert.equal(reads.length,2);
+  });
+}
+
+for(const failure of [503,408,429,403,404,50013]){
+  test('status initialization bounds GET retries and stops on permanent failures ('+failure+')',async t=>{
+    const reads=[];
+    const r=await room(t,'ready',async()=>{
+      reads.push(Date.now()-1000000);
+      if(failure===50013)throw Object.assign(Error('Forbidden'),{code:failure});
+      throw httpError(failure);
+    });
+    const status=r.s.voiceStatus;
+    await settle();
+    r.s.enqueue({name:'Current'});
+    for(const delay of [1000,2000,4000,8000,16000,60000]){
+      for(let n=0;n<20;n++)status.update();
+      t.mock.timers.tick(delay);
+      await settle();
+    }
+    assert.deepEqual(reads,[408,429,503].includes(failure)?[0,1000,3000,7000,15000]:[0]);
+    assert.deepEqual(r.writes,[]);
+    assert.equal(status.retryTimer,undefined);
+    assert.equal(status.timer,undefined);
+    assert.equal(status.checking,undefined);
+    assert.equal(status.watched,undefined);
+  });
+}
+
+for(const event of ['stop','manual edit','toggle','short interruption','reconnect']){
+  test('a pending status retry releases its timer on '+event,async t=>{
+    let reads=0;
+    const r=await room(t,'ready',async()=>{
+      if(!reads++)throw httpError(503);
+      return {};
+    });
+    const status=r.s.voiceStatus;
+    await settle();
+    assert.ok(status.retryTimer);
+    r.s.enqueue({name:'Current'});
+    if(event==='stop')await r.command('stop');
+    if(event==='manual edit')status.observe('Meeting');
+    if(event==='toggle'){
+      assert.equal(await status.toggle(),'Track status on.');
+      assert.equal(await status.toggle(),'Track status off.');
+    }
+    if(event==='short interruption'||event==='reconnect'){
+      r.s.connection.change('connecting');
+      assert.equal(status.retryTimer,undefined);
+      t.mock.timers.tick(event==='reconnect'?20000:1999);
+      await settle();
+      assert.equal(reads,1);
+      if(event==='reconnect')await r.command('resume');
+      r.voices.at(-1).change('ready');
+    }
+    await settle();
+    t.mock.timers.tick(60000);
+    await settle();
+    const cancelled=['stop','manual edit'].includes(event);
+    assert.equal(reads,cancelled?1:2);
+    assert.deepEqual(r.writes,cancelled?[]:event==='toggle'?['♫ Current',null]:['♫ Current']);
+    assert.equal(status.retryTimer,undefined);
+    assert.equal(status.checking,undefined);
+    assert.equal(status.watched,undefined);
+    assert.equal(status.timer,undefined);
+  });
+}
+
+for(const event of ['stop','manual edit','reconnect']){
+  test('a late retry result from a superseded status read cannot write after '+event,async t=>{
+    let reads=0;
+    const gate=Promise.withResolvers();
+    const r=await room(t,'ready',async()=>{
+      if(++reads===1)throw httpError(503);
+      if(reads===2)return gate.promise;
+      return {status:'Meeting'};
+    });
+    await settle();
+    r.s.enqueue({name:'Current'});
+    t.mock.timers.tick(1000);
+    await settle();
+    assert.equal(reads,2);
+    if(event==='stop')await r.command('stop');
+    if(event==='manual edit')r.s.voiceStatus.observe('Meeting');
+    if(event==='reconnect'){
+      r.interrupt();
+      await r.command('resume');
+      r.voices.at(-1).change('ready');
+      await settle();
+    }
+    gate.resolve({status:null});
+    await settle();
+    t.mock.timers.tick(60000);
+    await settle();
+    assert.deepEqual(r.writes,[]);
+    assert.equal(reads,event==='reconnect'?3:2);
+    assert.equal(r.s.voiceStatus.retryTimer,undefined);
+    assert.equal(r.s.voiceStatus.checking,undefined);
+  });
+}
+
+for(const change of ['permission','left voice','stopped','interrupted']){
+  test('/status checks access again when a slow GET completes after '+change,async t=>{
+    const r=await room(t),status=r.s.voiceStatus;
+    assert.equal(await status.toggle(),'Track status off.');
+    r.s.enqueue({name:'Current'});
+    const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+    r.channel.client.rest.get=()=>{entered.resolve();return gate.promise;};
+    r.channel.permissionsFor=()=>({has:()=>true});
+    const request=r.command('status');
+    await entered.promise;
+    if(change==='permission')r.channel.permissionsFor=()=>({has:()=>false});
+    if(change==='left voice')r.cache.delete('one');
+    if(change==='stopped')await r.command('stop','two');
+    if(change==='interrupted')r.interrupt();
+    gate.resolve({status:null});
+    assert.match(await request,({permission:/permission/,'left voice':/voice channel/,
+      stopped:/expired/i,interrupted:/disconnected/})[change]);
+    assert.equal(status.enabled,false);
+    assert.deepEqual(r.writes,[]);
+    assert.equal(status.retryTimer,undefined);
+  });
+}
+
 for(const firstResult of ['empty','occupied','failed']){
   test('a first '+firstResult+' status read settling during retention is retried on reconnect',async t=>{
     const first=Promise.withResolvers();

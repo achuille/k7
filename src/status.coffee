@@ -1,18 +1,29 @@
 import {Routes} from 'discord.js'
 import {playbackState} from './views.js'
 permanent = (err) -> err.code in [50001,50013] or 400 <= err.status < 500 and err.status not in [408,429]
+retryDelays = [1000,2000,4000,8000]
 export class VoiceStatus
   constructor: (@channel,@session) -> @watch()
-  watch: ->
-    return if @session.closed or @started and not @uncertain
+  live: (connection) ->
+    not @session.closed and not @session.resumeUntil and not @session.movingFrom and
+      @session.connection is connection and (not connection?.state or connection.state.status is 'ready')
+  cancelCheck: ->
+    @retryTimer = clearTimeout @retryTimer
+    @checking = undefined
+  unwatch: ->
     @watched?.off? 'ready',@ready
+    @watched = undefined
+  watch: ->
+    @cancelCheck()
+    @unwatch()
+    return if @session.closed or @started and not @uncertain
     @watched = @session.connection
     return unless @watched?.once
     if @watched.state.status is 'ready' then queueMicrotask @ready
     else @watched.once 'ready',@ready
   ready: =>
-    return if not @watched or @session.closed or @session.resumeUntil or @session.connection isnt @watched
-    @watched = undefined
+    return unless @watched and @live @watched
+    @unwatch()
     return if @started and not @uncertain
     if @uncertain then @sync().catch(->) else @start().catch(->)
   observe: (status) ->
@@ -21,32 +32,56 @@ export class VoiceStatus
     return if (status or null) in [@written,@inFlight,@uncertain?.status]
     @disable status
   disable: (@foreign) ->
-    @checking = @uncertain = @written = @inFlight = undefined
+    @cancelCheck()
+    @unwatch()
+    @uncertain = @written = @inFlight = undefined
     @started = true
     @enabled = false
     @timer = clearTimeout @timer
   update: ->
-    if @watched and (@session.closed or @watched isnt @session.connection)
-      @watched.off? 'ready',@ready
-      @watched = undefined
+    @unwatch() if @watched and (@session.closed or @watched isnt @session.connection)
+    @watch() if @checking and not @live @checking.connection
+    # A channel move can finish without a new transport Ready event.
+    queueMicrotask @ready if @watched and @live @watched
     # A failed manual clear still needs cleanup even with titles turned off.
     return @timer = clearTimeout(@timer) unless @enabled or @uncertain
     return @sync().catch(->) if @session.closed
     @timer ?= setTimeout((=> @sync().catch(->)),200).unref()
-  start: ->
+  start: ({attempt=0,permitted} = {}) ->
     # A slow first read can outlive its transport. Only the live connection
     # can finish initialization or decide to preserve an existing status.
+    @cancelCheck()
     connection = @session.connection
-    check = @checking = Symbol()
-    {status} = await @channel.client.rest.get Routes.channel(@channel.id)
-    return false if check isnt @checking or @session.closed or @session.resumeUntil or @session.connection isnt connection
+    return false unless @live connection
+    @unwatch()
+    check = @checking = {connection}
+    try
+      {status} = await @channel.client.rest.get Routes.channel(@channel.id)
+      return false unless @checking is check and @live connection
+    catch err
+      if @checking is check and @live connection
+        if permanent(err) then @disable()
+        else if not @started and not permitted and delay = retryDelays[attempt]
+          # A new track must neither restart the backoff nor be captured by
+          # the timer. Read ownership again, then sync the current title.
+          @retryTimer = setTimeout((=>
+            return unless @checking is check
+            @cancelCheck()
+            @start({attempt:attempt+1}).catch(->) if @live connection
+          ),delay).unref()
+      throw err
+    finally
+      @checking = undefined if @checking is check and not @retryTimer
+    return false if permitted and not permitted()
     @started = true
     return false if @enabled or status or @foreign
     @enabled = true
     @sync()
-  toggle: ->
-    return (if await @start() then 'Track status on.' else 'Channel status already in use.') unless @enabled
-    @checking = undefined
+  toggle: (refusal = ->) ->
+    unless @enabled
+      return 'Track status on.' if await @start({permitted: -> not refusal()})
+      return refusal() or 'Channel status already in use.'
+    @cancelCheck()
     @enabled = false
     await @sync()
     'Track status off.'
@@ -57,13 +92,13 @@ export class VoiceStatus
       # A failed PUT may still have reached Discord. Reconcile before the
       # next write, and yield if somebody took over while K7 was away.
       connection = @session.connection
-      return false if @session.closed or @session.resumeUntil or connection?.state and connection.state.status isnt 'ready'
+      return false unless @live connection
       try {status:actual} = await (@busy = @channel.client.rest.get Routes.channel(@channel.id))
       catch err
-        @disable() if @uncertain and @session.connection is connection and permanent(err)
+        @disable() if @uncertain and @live(connection) and permanent(err)
         throw err
       finally @busy = undefined
-      return false if not @uncertain or @session.closed or @session.resumeUntil or @session.connection isnt connection
+      return false unless @uncertain and @live connection
       if actual and actual not in [@written,@uncertain.status]
         @observe actual
         return false

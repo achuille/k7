@@ -39,14 +39,14 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
   sessions = new Map()
   starts = new Map()
   sequence = 0
-  # A whole session can start and stop while a first /join or voice lookup
-  # is pending. An empty room alone cannot identify the original session.
-  lastStop = new WeakMap()
+  # A whole session can start and stop during the first acknowledgement or
+  # voice lookup. Track only outstanding commands, keyed by stable guild ID.
+  opening = new Map()
   cancelStarts = (guild) ->
     starts.delete guild.id
-    lastStop.set guild,sequence
+    opening.delete guild.id
   samePlayer = (guild,s,order) ->
-    sessions.get(guild.id) is s and (s? or order > (lastStop.get(guild) ? 0))
+    sessions.get(guild.id) is s and (s? or opening.get(guild.id)?.has order)
   # A guild can get a replacement session before Discord acknowledges /stop.
   departures = new Map()
   voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
@@ -253,6 +253,17 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
         msg = if s.queue[0]?.batch?.held then "Skipped #{trackLabel(s.current)} · #{s.queue.length} on hold" else skipMessage(s.current,s.queue[0])
       msg if msg and s.skip()
   handleCommand = (i) ->
+    order = ++sequence
+    id = i.guildId
+    return dispatch(i,order) if sessions.has(id) or not i.commandName
+    waiting = opening.get id
+    opening.set id,waiting = new Set() unless waiting
+    waiting.add order
+    try await dispatch i,order
+    finally
+      waiting.delete order
+      opening.delete id if not waiting.size and opening.get(id) is waiting
+  dispatch = (i,order) ->
     {guild,commandName:cmd} = i
     s = sessions.get i.guildId
     channel = voiceOf(i)?.channel
@@ -266,7 +277,6 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
       return unless i.isChatInputCommand()
       refuse = (text) -> if cmd in ['queue','history','clear','status'] then whisper(i,text) else i.reply(text)
       return refuse('Server unavailable.') unless guild?.available
-      order = ++sequence
       return play(i,{order}) if command.options.length
       return refuse(joinFirst) unless channel?.type is ChannelType.GuildVoice
       return refuse(wrongChannel) if s and s.channelId isnt channel.id

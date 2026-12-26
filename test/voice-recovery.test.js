@@ -272,7 +272,7 @@ test('a late /join cannot create a player after a failed acknowledgement or a vo
 });
 
 for(const wait of ['join acknowledgement','play voice lookup']){
-  for(const intervening of ['join and stop','guild removal']){
+  for(const intervening of ['join and stop','replacement guild object','guild removal']){
     test('a pending '+wait+' cannot reopen an empty room after '+intervening,async t=>{
       const attempts=[];
       const r=await room(t,'ready',undefined,id=>{attempts.push(id);throw Error('stale join');});
@@ -288,8 +288,9 @@ for(const wait of ['join acknowledgement','play voice lookup']){
       await entered.promise;
       if(intervening==='guild removal')r.client.emit(Events.GuildDelete,r.guild);
       else{
-        await r.command('join','two');
-        await r.command('stop','two');
+        const guild=intervening==='replacement guild object'?{...r.guild}:r.guild;
+        await r.interact('two',{commandName:'join',guild});
+        await r.interact('two',{commandName:'stop',guild});
       }
       r.cache.set('one',listener);
       gate.resolve(listener);
@@ -300,6 +301,24 @@ for(const wait of ['join acknowledgement','play voice lookup']){
     });
   }
 }
+
+test('an expired opening command cannot cancel a later pending join for the same guild',async t=>{
+  const r=await room(t);
+  await r.command('stop');
+  const first=Promise.withResolvers(),last=Promise.withResolvers();
+  const join=gate=>r.interact('one',{commandName:'join',deferReply:()=>gate.promise});
+  const stale=join(first);
+  await r.interact('two',{commandName:'join',guild:{...r.guild}});
+  await r.command('stop','two');
+  const fresh=join(last);
+  first.resolve();
+  assert.match(await stale,/expired/i);
+  assert.equal(r.bot.sessions.size,0);
+  last.resolve();
+  assert.match(await fresh,/Joined/);
+  assert.equal(r.voices.length,3);
+  await r.command('stop');
+});
 
 for(const commandName of ['pause','skip','status','resume','join']){
   test('refused /'+commandName+' in another text channel never publishes or retires the interrupted player',async t=>{

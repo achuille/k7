@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { attachPlayer } from '../dist/player.js';
 import { SlashCommandBuilder } from 'discord.js';
 import { commands, syncCommands } from '../dist/commands.js';
 
@@ -45,22 +47,10 @@ test('queue position choices sync once and changing their labels updates Discord
   assert.equal(await syncCommands(manager,[play]),1);
 });
 
-let offline;
-async function offlineBot(t) {
-  t.after(() => offline?.sessions.clear());
-  if (offline) return offline;
-  const {Client, Events} = await import('discord.js');
-  const login = t.mock.method(Client.prototype, 'login', async () => {});
-  process.env.DISCORD_TOKEN = 'offline-test';
-  const {client, sessions, handleCommand} = await import('../dist/bot.js');
-  test.after(() => client.destroy());
-  assert.equal(login.mock.callCount(),1);
-  assert.equal(process.env.DISCORD_TOKEN,undefined);
-  client.emit(Events.ClientReady,{
-    guilds:{cache:new Map()},generateInvite:()=> 'offline',
-    application:{id:'test',client:{rest:{get:async()=>[]}},commands:{create:async()=>{}}}
-  });
-  return offline = {sessions,handleCommand};
+function offlineBot(t) {
+  const player = attachPlayer(new EventEmitter());
+  t.after(() => player.sessions.clear());
+  return player;
 }
 
 test('play takes the title first and never queues a default or a recent track', async t => {
@@ -69,7 +59,7 @@ test('play takes the title first and never queues a default or a recent track', 
   assert.equal(query.required, true);
   assert.equal(query.autocomplete, true);
   assert.equal(position.required ?? false, false);
-  const {sessions,handleCommand} = await offlineBot(t);
+  const {sessions,handleCommand} = offlineBot(t);
   const {remember} = await import('../dist/suggestions.js');
   const {PublicAudio} = await import('../dist/external.js');
   const {ChannelType} = await import('discord.js');
@@ -108,7 +98,7 @@ test('play takes the title first and never queues a default or a recent track', 
 });
 
 test('expired or cross-channel modals cannot create a session or change the queue', async t => {
-  const {sessions,handleCommand} = await offlineBot(t);
+  const {sessions,handleCommand} = offlineBot(t);
   const state = {channel:{id:'other'}};
   const interaction = {
     guildId:'server',user:{id:'listener'},
@@ -131,7 +121,7 @@ test('expired or cross-channel modals cannot create a session or change the queu
 });
 
 test('album autocomplete, selection and typed submit all enqueue the same ordered release',async t=>{
-  const {sessions,handleCommand}=await offlineBot(t);
+  const {sessions,handleCommand}=offlineBot(t);
   const {ChannelType}=await import('discord.js');
   const channel={type:ChannelType.GuildVoice,id:'voice'};
   const guild={id:'g',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
@@ -166,7 +156,7 @@ test('album autocomplete, selection and typed submit all enqueue the same ordere
 });
 
 test('exact typed song and dropdown keep their catalog metadata through a provider outage',async t=>{
-  const {sessions,handleCommand}=await offlineBot(t);
+  const {sessions,handleCommand}=offlineBot(t);
   const {ChannelType}=await import('discord.js');
   const channel={type:ChannelType.GuildVoice,id:'voice'};
   const guild={id:'songs',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
@@ -223,7 +213,7 @@ test('upgrade retires only the old global slash command and confirms its removal
 });
 
 test('/play shows the matching album and accepts both the typed name and the chosen release',async t=>{
-  const {sessions,handleCommand}=await offlineBot(t);
+  const {sessions,handleCommand}=offlineBot(t);
   const {ChannelType}=await import('discord.js');
   const channel={type:ChannelType.GuildVoice,id:'voice'};
   const guild={id:'album-in-play',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};

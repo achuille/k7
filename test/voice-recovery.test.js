@@ -97,6 +97,17 @@ test('a short voice loss keeps the original playback resource and never reopens 
   assert.deepEqual(s.queue.map(t=>t.name),['Second']);
 });
 
+test('a skip notice follows its target and disappears if that track fails immediately',async t=>{
+  const {s,click,button}=await room(t);
+  s.enqueueMany(['First','Second','Third'].map(name=>({name})));
+  await click(button('Skip to Second'));
+  assert.equal(s.panel.payload().content,'Skipped First → Second');
+  s.finish(s.current,'recording');
+  await Promise.resolve();
+  assert.equal(s.current.name,'Third');
+  assert.equal(s.panel.payload().content,null);
+});
+
 test('a long outage releases both resources and two concurrent reconnect clicks restart only once',async t=>{
   const r=await room(t),{s,voices,starts}=r;
   s.enqueueMany(['First','Second','Third'].map(name=>({name,requestedBy:'one'})));
@@ -123,6 +134,7 @@ test('a long outage releases both resources and two concurrent reconnect clicks 
   assert.equal(voices.length,2);
   assert.deepEqual(starts,['First']);
   assert.equal(s.panel.payload().embeds[0].author.name,'Reconnecting');
+  assert.doesNotMatch(s.panel.payload().embeds[0].description,/Reconnect to/);
   r.leave(); // late acknowledgement for the first transport
   voices[0].emit('error',Error('late'));
   voices[0].emit('ready');

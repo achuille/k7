@@ -44,10 +44,10 @@ interruptedCard = (panel) ->
   {current,queue,queueRevision,resumeUntil,interruptedAt,reconnecting} = panel.session
   fields = []
   if current
-    lines = ["Reconnect to restart this track from the beginning."]
+    lines = [if reconnecting then 'This track will restart from the beginning.' else 'Reconnect to restart this track from the beginning.']
     lines.unshift "Interrupted at #{clock(interruptedAt/1000)}." if interruptedAt
     fields.push {name:'Requested by',value:userMention(current.requestedBy),inline:true} if current.requestedBy
-  else lines = ['Reconnect to resume the queue.']
+  else lines = [if reconnecting then 'Waiting for voice to resume the queue.' else 'Reconnect to resume the queue.']
   lines.push "Queue expires #{time(Math.ceil(resumeUntil/1000),'R')}."
   if queue.length
     first = ("#{i+1}. #{trackLabel(song)}"+(if song.batch?.held then ' · On hold' else '') for song,i in queue[...3])

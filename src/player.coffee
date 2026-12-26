@@ -225,7 +225,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         return i.editReply await s.voiceStatus.toggle()
       when 'pause','resume','skip','shuffle'
         notice = controls[action] s
-        panel.show(notice if panelAction and action is 'skip')
+        if panelAction and action is 'skip' then panel.show notice,target else panel.show()
         return reply(i,notice) unless panelAction
       else return i.reply expired
     i.deferUpdate()

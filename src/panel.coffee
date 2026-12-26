@@ -15,7 +15,7 @@ export class VoicePanel
     return @bumpTimer = setTimeout((=> @bump true),420).unref() unless immediate
     @revision = Symbol()
     @update()
-  show: (@notice) ->
+  show: (@notice,@noticeFor) ->
     clearTimeout @returnTimer
     @returnTimer = setTimeout((=> @show()),8000).unref() if @notice
     @update true
@@ -50,7 +50,8 @@ export class VoicePanel
       if issue
         @loadLinks issue
         addLinks card,issue
-    card.content = (if @session.resumeUntil then null else @notice or null)
+    # A skipped-to track can fail or finish before the notice times out.
+    card.content = (if not @session.resumeUntil and @noticeFor is (current?.id or 'end') then @notice) or null
     card.components = [] if @session.closed
     card.embeds[0].thumbnail = {url:"attachment://#{@cover.name}"} if @cover
     if @cover isnt @uploaded or @cover and (replace or not @message)

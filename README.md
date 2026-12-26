@@ -31,14 +31,14 @@ Once a recording has played in full, K7 remembers its page and skips the search 
 
 While you’re in K7’s voice channel, open **Queue** on the player or type `/queue` in chat. Only you see your page and selection. Changes to the order apply to everyone, and the public player stays on the current track. Each action updates your view. Choose **Refresh** to see other listeners’ changes or **Done** to dismiss the list.
 
-K7 waits for Discord to acknowledge an edit, then checks that you’re still in voice and the action is still valid. An expired click leaves the queue alone. Double-clicking a button applies the change once. If the result doesn’t appear, choose **Refresh** to check the queue before trying again.
+K7 waits for Discord to acknowledge a slash command, player button or private queue edit before changing playback or the queue. It then checks that you’re still in the right voice channel and that the action still applies. An expired interaction leaves the queue intact. Double-clicking a queue button applies the change once. If an edit goes through but its result doesn’t appear, choose **Refresh** to check the queue before trying again.
 
 - Select a track to see who requested it, then choose **Play next** or **Remove**. Choosing another track retires the previous buttons. Other listeners can still edit different tracks at the same time. **Shuffle** mixes only the upcoming tracks and leaves tracks on hold in order.
-- Choose **Add** on your page to search privately. A delayed selection from an older menu leaves your form open. Opening another **Add** form replaces the previous one. Only you see the search result or error. Once accepted, the track and requester appear in the shared queue.
+- Choose **Add** on your page to search privately. A delayed or failed selection leaves your form open, even on the same page. Opening another **Add** form replaces the previous one. **Done** closes the page and cancels any pending addition from that page. Only you see the search result or error. Once accepted, the track and requester appear in the shared queue.
 - Open **History** or type `/history` to add one of the last 20 tracks again.
 - **Clear queue** and `/clear` ask for confirmation before removing all upcoming and held tracks. The current track stays. **Cancel** invalidates that confirmation immediately. If the queue changes before you confirm, review it again. Use `/stop` to end the session.
 
-Private queue actions and refused commands leave the player in its original text channel. Use `/nowplaying` to bring it to another channel. A form from a stopped session can’t add tracks to a new one.
+Private queue actions and refused commands leave the player in its original text channel. Use `/nowplaying` to bring it to another channel. A slower search started earlier can still add tracks without moving the player back. A refused `/play` from another voice channel keeps the idle player and its history intact. A form from a stopped session can’t add tracks to a new one.
 
 ## Recover playback
 
@@ -54,7 +54,7 @@ K7 recognizes delayed disconnects from earlier voice connections, even across se
 
 If the voice channel status is empty, K7 can show the current track there. Use `/status` with the **Set Voice Channel Status** permission to switch titles on or off for this session. The reply is private and your choice survives a reconnect.
 
-K7 checks the status again if a disconnect interrupts the initial check or Discord reports a temporary error while clearing the title. It resumes updates if the status is empty or still shows K7’s last title. A manual status takes precedence.
+If the initial status check fails temporarily, K7 retries after delays of 1, 2, 4 and 8 seconds. Changing tracks doesn’t restart these delays. K7 checks again after a disconnect interrupts the initial check or Discord reports a temporary error while clearing the title. It resumes updates if the status is empty or still shows K7’s last title. A manual status takes precedence.
 
 ## Local recordings
 

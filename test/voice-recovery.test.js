@@ -363,18 +363,30 @@ test('searches finishing out of order across a disconnect stay queued until an e
   assert.deepEqual(r.s.queue.map(t=>t.name),['A','B']);
 });
 
+async function pendingSearch(t,r,query){
+  // exactChoice consults both catalogs before audio.pick. Give each test its
+  // own query so a cached promise cannot hide a missing mock or skip this step.
+  const catalogs=t.mock.method(globalThis,'fetch',async()=>Response.json({results:[],data:[]}));
+  const gate=Promise.withResolvers();
+  const pick=t.mock.method(r.bot.audio,'pick',()=>gate.promise);
+  const pending=r.play('one',query);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(new Set(catalogs.mock.calls.map(c=>new URL(c.arguments[0]).hostname)),
+    new Set(['itunes.apple.com','api.deezer.com']));
+  assert.deepEqual(pick.mock.calls.map(c=>c.arguments[0]),[query]);
+  return {...gate,pending};
+}
+
 test('a search still in flight after the last song ends can finish during a voice outage',async t=>{
   const r=await room(t);
   r.s.enqueue({name:'Last'});
-  const gate=Promise.withResolvers();
-  r.bot.audio.pick=async()=>gate.promise;
-  const pending=r.play('one','New');
+  const {pending,resolve}=await pendingSearch(t,r,'New');
   r.s.finish(r.s.current,'finished');
   await Promise.resolve();
   assert.equal(r.s.current,undefined);
   assert.ok(r.s.pendingMusic);
   r.interrupt();
-  gate.resolve({name:'New'});
+  resolve({name:'New'});
   const waiting=r.s.panel.payload();
   assert.match(await pending,/Queued for reconnect/);
   assert.match(waiting.embeds[0].description,/Searching/);
@@ -388,13 +400,11 @@ test('a search still in flight after the last song ends can finish during a voic
 test('a failed last search leaves an empty session with the original expiry',async t=>{
   const r=await room(t);
   r.s.enqueue({name:'Last'});
-  const gate=Promise.withResolvers();
-  r.bot.audio.pick=async()=>gate.promise;
-  const pending=r.play('one','New');
+  const {pending,reject}=await pendingSearch(t,r,'Unavailable');
   r.s.skip();
   await Promise.resolve();
   r.interrupt();
-  gate.reject(Error('offline'));
+  reject(Error('offline'));
   assert.match(await pending,/Search is unavailable/);
   assert.match(r.s.panel.payload().embeds[0].description,/Queue empty\. Session expires/);
   t.mock.timers.tick(300000);

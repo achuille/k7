@@ -30,10 +30,14 @@ test('Bandcamp rejects a preview-sized response before emitting audio', async t 
   const player = { artist:'Kraftwerk', current:{id:123}, trackinfo:[{ track_id:123, title:'Autobahn',
     title_link:'/track/autobahn', duration:283, file:{ 'mp3-128':'https://t4.bcbits.com/stream/music/mp3-128/123' } }] };
   const page = '<div data-tralbum="' + JSON.stringify(player).replaceAll('"','&quot;') + '">';
-  await writeFile(join(dir,'curl'), '#!' + process.execPath + '\nprocess.stdout.write(' + JSON.stringify(page) + ')', {mode:0o700});
-  const path = process.env.PATH;
-  t.after(async () => { process.env.PATH = path; await rm(dir, {recursive:true,force:true}); });
-  process.env.PATH = dir + ':' + path;
+  await writeFile(join(dir,'fixture'), '#!' + process.execPath + '\nprocess.stdout.write(' + JSON.stringify(page) + ')', {mode:0o700});
+  t.after(() => rm(dir, {recursive:true,force:true}));
+  const {ChildProcess} = await import('node:child_process');
+  const spawn = ChildProcess.prototype.spawn;
+  t.mock.method(ChildProcess.prototype, 'spawn', function (options) {
+    if (options.file === 'curl') options.file = join(dir,'fixture');
+    return spawn.call(this, options);
+  });
   t.mock.method(globalThis,'fetch',async () => new Response('preview', {
     headers:{ 'content-type':'audio/mpeg', 'content-length':String(30*16000) }
   }));

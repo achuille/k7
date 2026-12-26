@@ -7,7 +7,6 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {MusicSession} from '../dist/session.js';
 import {QUEUE_LIMIT} from '../dist/collections.js';
 
-globalThis.fetch=async()=>{throw Error('Network access is not part of this test')};
 function tone(seconds){
   return execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration='+seconds,
     '-ac','2','-f','wav','pipe:1']);

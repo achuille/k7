@@ -271,6 +271,36 @@ test('a late /join cannot create a player after a failed acknowledgement or a vo
   assert.equal(r.bot.sessions.size,0);
 });
 
+for(const wait of ['join acknowledgement','play voice lookup']){
+  for(const intervening of ['join and stop','guild removal']){
+    test('a pending '+wait+' cannot reopen an empty room after '+intervening,async t=>{
+      const attempts=[];
+      const r=await room(t,'ready',undefined,id=>{attempts.push(id);throw Error('stale join');});
+      await r.command('stop');
+      const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+      const delay=()=>{entered.resolve();return gate.promise;};
+      const channel={...r.channel,id:'elsewhere'},listener={id:'one',channelId:channel.id,channel};
+      r.guild.voiceStates.fetch=delay;
+      if(wait==='play voice lookup')r.cache.delete('one');
+      else r.cache.set('one',listener);
+      const pending=wait==='play voice lookup'?r.play('one','Q'):
+        r.interact('one',{commandName:'join',deferReply:delay});
+      await entered.promise;
+      if(intervening==='guild removal')r.client.emit(Events.GuildDelete,r.guild);
+      else{
+        await r.command('join','two');
+        await r.command('stop','two');
+      }
+      r.cache.set('one',listener);
+      gate.resolve(listener);
+      const result=await pending;
+      assert.deepEqual(attempts,[]);
+      assert.match(result,/expired|stopped/i);
+      assert.equal(r.bot.sessions.size,0);
+    });
+  }
+}
+
 for(const commandName of ['pause','skip','status','resume','join']){
   test('refused /'+commandName+' in another text channel never publishes or retires the interrupted player',async t=>{
     const r=await room(t),{s,channel}=r;

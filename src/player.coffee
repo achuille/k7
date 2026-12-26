@@ -22,6 +22,14 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   sessions = new Map()
   starts = new Map()
   sequence = 0
+  # A whole session can start and stop while a first /join or voice lookup
+  # is pending. An empty room alone cannot identify the original session.
+  lastStop = new WeakMap()
+  cancelStarts = (guild) ->
+    starts.delete guild.id
+    lastStop.set guild,sequence
+  samePlayer = (guild,s,order) ->
+    sessions.get(guild.id) is s and (s? or order > (lastStop.get(guild) ? 0))
   # A guild can get a replacement session before Discord acknowledges /stop.
   departures = new Map()
   voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
@@ -97,7 +105,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     remove = ->
       return unless sessions.get(guild.id) is s
       sessions.delete guild.id
-      starts.delete guild.id
+      cancelStarts guild
       departures.set guild.id,s.departures if s.departures.size
     update = -> [s.panel,s.voiceStatus].forEach (widget) -> widget.update()
     try s = new MusicSession voice,channel.id,remove,update,previous?.departures or departures.get(guild.id)
@@ -149,7 +157,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       next = if pos then pos is 'next' else req.next or modal is 'next'
       # A search in a different voice channel must not take over an idle
       # player, its history or its panel until a track can actually be added.
-      throw Error(requestExpired) unless sessions.get(guild.id) is previous
+      throw Error(requestExpired) unless samePlayer guild,previous,order
       s = previous if previous?.channelId is voiceId
       unless s
         throw Error(wrongChannel) if sourceSession
@@ -162,7 +170,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       validate = ->
         s ?= pending?.admitted
         expected = s or previous
-        throw Error(requestExpired) if not guild.available or expected?.closed or sessions.get(guild.id) isnt expected
+        throw Error(requestExpired) unless guild.available and not expected?.closed and samePlayer guild,expected,order
         throw Error(wrongChannel) unless listening i,voiceId
         throw Error(expired) if privateAdd and not claim.valid()
         throw Error(expired) if sourceSession and not privateAdd and retired(i,s.panel)
@@ -262,7 +270,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     voiceId = channel.id
     refusal = ->
       return 'Server unavailable.' unless guild?.available
-      return expired if s?.closed or sessions.get(i.guildId) isnt s
+      return expired if s?.closed or not samePlayer guild,s,order
       return wrongChannel unless listening(i,voiceId) and (not s or s.channelId is voiceId)
     if panelAction
       if action is 'list'
@@ -386,7 +394,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     s.voiceStatus.observe d.status if t is 'VOICE_CHANNEL_STATUS_UPDATE' and (s = sessions.get(d.guild_id))?.channelId is d.id
   client.on Events.GuildDelete,(guild) ->
     sessions.get(guild.id)?.close()
-    starts.delete guild.id
+    cancelStarts guild
     departures.delete guild.id
   client.on Events.Error,(err) -> console.error 'Discord error.',code(err)
   {sessions,handleCommand,audio}

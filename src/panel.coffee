@@ -33,13 +33,17 @@ export class VoicePanel
     @update() if issue.links.length and not @session.closed
   update: (immediate=false) ->
     {closed,current,player,resumeUntil} = @session
-    [@bumpTimer,@returnTimer].forEach(clearTimeout) if closed
+    if closed
+      @pages?.clear()
+      [@timer,@tick,@bumpTimer,@returnTimer].forEach clearTimeout
+      @timer = @tick = @bumpTimer = @returnTimer = undefined
     if closed or resumeUntil or @entry isnt current
       @coverRequest?.abort()
       @coverRequest = @cover = undefined
       @entry = current
     @loadCover current if not closed and not resumeUntil and current and not @coverRequest and player.state.status is 'playing'
     return @dirty = true if @running
+    return @render() if closed
     clearTimeout @timer if immediate
     @timer = setTimeout(@render,(if immediate or not @message then 0 else 150)) if immediate or not @timer
   payload: (replace=false) ->
@@ -61,11 +65,13 @@ export class VoicePanel
   render: =>
     return if @running
     [@timer,@tick].forEach clearTimeout
-    Object.assign this,timer:undefined,running:true,dirty:false
+    Object.assign this,timer:undefined,tick:undefined,running:true,dirty:false
     {channel,session,cover,message:previous,revision} = this
     replace = not previous or @published isnt revision
     try
-      return await previous?.delete() if session.closed
+      if session.closed
+        @message = undefined
+        return await previous?.delete()
       payload = @payload replace
       key = JSON.stringify [payload.content,payload.embeds,payload.components]
       return if not replace and key is @publishedCard and cover is @uploaded

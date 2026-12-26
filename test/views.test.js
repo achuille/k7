@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { MusicSession } from '../dist/session.js';
 import { VoicePanel } from '../dist/panel.js';
 import { queueCard } from '../dist/views.js';
+import { openQueue } from '../dist/queue.js';
 import { VoiceStatus } from '../dist/status.js';
 
 function example() {
@@ -111,6 +112,49 @@ test('burst of commands publishes one replacement and retires the previous playe
   await p.render();
   assert.deepEqual(warn.mock.calls.map(call=>call.arguments),[['K7 panel unavailable.',50013]]);
   assert.equal(p.message.id,'new');
+});
+
+test('closing the public player retires private pages and cancels all panel timers',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const s=example(),p=s.panel,events=[];
+  p.message.edit=async()=>{events.push('edit');return p.message;};
+  p.message.delete=async()=>events.push('delete');
+  await p.render();
+  s.player.state.status='paused';
+  await openQueue({user:{id:'listener'},reply:async card=>card},s);
+  assert.equal(p.pages.size,1);
+  p.show('Notice');
+  p.bump();
+  const timers=['timer','tick','returnTimer','bumpTimer'];
+  for(const name of timers)assert.ok(p[name],name);
+  s.closed=true;
+  await p.update();
+  assert.equal(p.pages.size,0);
+  for(const name of timers)assert.equal(p[name],undefined,name);
+  await p.update();
+  t.mock.timers.tick(60000);
+  assert.deepEqual(events,['edit','delete']);
+});
+
+test('an in-flight replacement that arrives after stop cannot resurrect a panel or its timers',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const s=example(),p=s.panel,events=[],response=Promise.withResolvers();
+  s.player.state.status='paused';
+  p.message.delete=async()=>events.push('old');
+  p.channel.send=async()=>response.promise;
+  p.bump(true);
+  const writing=p.render();
+  p.show('Notice');
+  s.closed=true;
+  p.update();
+  response.resolve({delete:async()=>events.push('new')});
+  await writing;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(events,['new','old']);
+  assert.equal(p.message,undefined);
+  assert.equal(p.timer,undefined);
+  assert.equal(p.tick,undefined);
+  assert.equal(p.running,false);
 });
 
 test('repeated playback notifications do not edit an unchanged card or suppress a new cover',async()=>{

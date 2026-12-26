@@ -4,6 +4,7 @@ import {EventEmitter} from 'node:events';
 import {ChannelType,Collection,Events,MessageFlags,PermissionFlagsBits} from 'discord.js';
 import {VoiceConnectionDisconnectReason as Reason} from '@discordjs/voice';
 import {attachPlayer} from '../dist/player.js';
+import {MusicSession} from '../dist/session.js';
 
 class Connection extends EventEmitter {
   constructor(status){super();this.state={status};}
@@ -20,7 +21,7 @@ class Connection extends EventEmitter {
 
 // Exercise the real session, controls and gateway callbacks with metadata only.
 // No decoder, audio frames, credentials or network connections are used.
-async function room(t,initial='ready',getStatus=async()=>({})){
+async function room(t,initial='ready',getStatus=async()=>({}),joinOther){
   t.mock.timers.enable({apis:['Date','setTimeout'],now:1000000});
   const voices=[],starts=[],writes=[];
   const client=Object.assign(new EventEmitter(),{user:{id:'bot'}});
@@ -30,6 +31,7 @@ async function room(t,initial='ready',getStatus=async()=>({})){
   const guild={id:'server',available:true,voiceStates:{cache}};
   const join=({guildId,channelId})=>{
     assert.equal(guildId,guild.id);
+    if(channelId!==channel.id&&joinOther)return joinOther(channelId,voices);
     assert.equal(channelId,channel.id);
     const voice=new Connection(voices.length?'connecting':initial);
     voices.push(voice);
@@ -328,6 +330,215 @@ test('a refused move to a different voice channel preserves the idle player',asy
   assert.equal(r.bot.sessions.get('server'),r.s);
   assert.equal(r.voices[0].state.status,'ready');
 });
+
+async function idlePlayer(t,joinOther){
+  const joins=[];
+  const r=await room(t,'ready',undefined,(id,voices)=>{
+    joins.push(id);
+    if(joinOther)return joinOther(voices);
+    const voice=new Connection('connecting');
+    voices.push(voice);
+    return voice;
+  });
+  t.after(()=>r.bot.sessions.get(r.guild.id)?.close());
+  t.mock.method(MusicSession.prototype,'load',r.s.load);
+  r.s.history.push({name:'Earlier',id:'H'});
+  const target={...r.channel,id:'new'};
+  const listener={id:'one',channel:target,channelId:target.id};
+  r.cache.clear();
+  r.cache.set(listener.id,listener);
+  const play=(query,extra)=>r.interact('one',{commandName:'play',channel:{id:'elsewhere'},channelId:'elsewhere',
+    options:{getString:name=>name==='query'?query:null},...extra});
+  return {...r,joins,target,play};
+}
+
+for(const reason of ['expired','failed search','lost permission','left voice','old audience returned',
+                     'old player busy','newer placement','stopped','join failed','subscription failed']){
+  test('a refused /play in another voice channel keeps the original player and history ('+reason+')',async t=>{
+    const r=await idlePlayer(t,()=>{
+      if(reason==='join failed')throw Error('offline');
+      const voice=new Connection('connecting');
+      if(reason==='subscription failed')voice.subscribe=()=>{throw Error('unavailable');};
+      return voice;
+    });
+    const original=r.s.panel.message;
+    const lookup=Promise.withResolvers(),entered=Promise.withResolvers();
+    const search=t.mock.method(r.bot.audio,'pick',()=>{entered.resolve();return lookup.promise;});
+    const play=r.play('Q',reason==='expired'?{
+      deferReply:async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});}
+    }:{});
+    if(reason!=='expired'){
+      await Promise.race([entered.promise,play]);
+      assert.equal(search.mock.callCount(),1);
+      assert.deepEqual(r.joins,[]);
+      assert.equal(r.bot.sessions.get(r.guild.id),r.s);
+      if(reason==='lost permission')r.cache.get('one').channel={...r.target,speakable:false};
+      if(reason==='left voice')r.cache.delete('one');
+      if(reason==='old audience returned')r.cache.set('two',{id:'two',channel:r.channel,channelId:r.channel.id});
+      if(reason==='old player busy')r.s.enqueue({name:'On the original player'});
+      if(reason==='newer placement'){
+        r.cache.set('two',{id:'two',channel:r.channel,channelId:r.channel.id});
+        await r.interact('two',{commandName:'nowplaying',deleteReply:async()=>{}});
+        r.cache.delete('two');
+      }
+      if(reason==='stopped')r.s.close();
+      if(reason==='failed search')lookup.reject(Error('offline'));
+      else lookup.resolve({name:'Q'});
+    }
+    const reply=await play;
+    if(reason==='expired'){
+      assert.equal(reply,undefined);
+      assert.equal(search.mock.callCount(),0);
+    }else assert.match(reply,/unavailable|permission|voice channel|stopped|join/i);
+    assert.deepEqual(r.joins,reason.endsWith('failed')?['new']:[]);
+    if(reason==='stopped'){
+      assert.equal(r.bot.sessions.size,0);
+      return;
+    }
+    assert.equal(r.bot.sessions.get(r.guild.id),r.s);
+    assert.ok(!r.s.closed);
+    assert.equal(r.s.panel.channel.id,'text');
+    assert.equal(r.s.panel.message,original);
+    assert.equal(r.voices[0].state.status,'ready');
+    assert.deepEqual(r.s.history,[{name:'Earlier',id:'H'}]);
+    assert.equal(r.s.current?.name,reason==='old player busy'?'On the original player':undefined);
+    assert.equal(r.s.requestTail,undefined);
+    assert.equal(r.s.pendingMusic,undefined);
+  });
+}
+
+test('concurrent requests can move an idle player once and preserve order across admission',async t=>{
+  const r=await idlePlayer(t),second=Promise.withResolvers(),started=Promise.withResolvers();
+  const firstAck=Promise.withResolvers();
+  r.bot.audio.pick=async query=>{
+    if(query==='B'){started.resolve();return second.promise;}
+    return {name:query};
+  };
+  const a=r.play('A',{deferReply:()=>firstAck.promise}),b=r.play('B');
+  await Promise.race([started.promise,b]);
+  assert.deepEqual(r.joins,[]);
+  firstAck.resolve();
+  assert.match(await a,/Play.*A/);
+  const next=r.bot.sessions.get(r.guild.id);
+  assert.notEqual(next,r.s);
+  assert.ok(r.s.closed);
+  assert.equal(next.channelId,'new');
+  assert.equal(next.current.name,'A');
+  assert.ok(next.requestTail);
+  const c=r.play('C');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(next.queue,[]);
+  second.resolve({name:'B'});
+  await Promise.all([b,c]);
+  assert.deepEqual(next.queue.map(t=>t.name),['B','C']);
+  assert.deepEqual(r.joins,['new']);
+  assert.equal(next.requestTail,undefined);
+  assert.equal(next.pendingMusic,undefined);
+});
+
+test('an expired first /play cannot open a voice connection',async t=>{
+  const r=await room(t);
+  await r.command('stop');
+  const result=await r.interact('one',{commandName:'play',options:{getString:()=>'Q'},
+    deferReply:async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});}});
+  assert.equal(result,undefined);
+  assert.equal(r.bot.sessions.size,0);
+  assert.equal(r.voices.length,1);
+});
+
+test('a late voice lookup cannot add a request after /stop and /join',async t=>{
+  const r=await room(t),gate=Promise.withResolvers(),entered=Promise.withResolvers();
+  const listener=r.cache.get('one');
+  r.cache.delete('one');
+  r.guild.voiceStates.fetch=()=>{entered.resolve();return gate.promise;};
+  const pick=t.mock.method(r.bot.audio,'pick',async()=>({name:'Late'}));
+  const pending=r.play('one','Q');
+  await entered.promise;
+  await r.command('stop','two');
+  await r.command('join','two');
+  const newer=r.bot.sessions.get(r.guild.id);
+  t.after(()=>newer.close());
+  r.cache.set('one',listener);
+  gate.resolve(listener);
+  assert.match(await pending,/Playback stopped/);
+  assert.equal(pick.mock.callCount(),0);
+  assert.equal(newer.current,undefined);
+  assert.deepEqual(newer.queue,[]);
+});
+
+test('moving an idle player with the installed voice adapter preserves its one live subscription',async t=>{
+  const {getVoiceConnection}=await import('@discordjs/voice');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000000});
+  const id='offline-move',sent=[],client=Object.assign(new EventEmitter(),{user:{id:'bot'}});
+  const cache=new Collection(),guild={id,available:true,voiceStates:{cache},voiceAdapterCreator:()=>({
+    sendPayload:({d})=>{sent.push(d.channel_id);return true;},destroy:()=>{}
+  })};
+  const bot=attachPlayer(client);
+  t.after(()=>bot.sessions.get(id)?.close());
+  const invoke=(commandName,channelId)=>{
+    const channel={id:channelId,joinable:true,speakable:true,type:ChannelType.GuildVoice};
+    cache.set('listener',{id:'listener',channelId,channel});
+    return bot.handleCommand({guild,guildId:id,user:{id:'listener'},channel:{id:'text'},channelId:'text',
+      commandName,isAutocomplete:()=>false,isChatInputCommand:()=>true,
+      options:{getString:name=>name==='query'?'Q':null},deferReply:async()=>{},editReply:async x=>x});
+  };
+  await invoke('join','before');
+  const old=bot.sessions.get(id),voice=getVoiceConnection(id);
+  t.mock.method(MusicSession.prototype,'load',metadata=>({metadata,controller:new AbortController()}));
+  bot.audio.pick=async()=>({name:'Q'});
+  await invoke('play','after');
+  const live=bot.sessions.get(id);
+  assert.notEqual(live,old);
+  assert.equal(voice,getVoiceConnection(id));
+  assert.equal(old.player.subscribers.length,0);
+  assert.equal(live.player.subscribers.length,1);
+  assert.deepEqual(sent,['before','after']);
+  assert.equal(live.panel.payload().embeds[0].author.name,'Connecting');
+  assert.equal(live.current,undefined);
+  assert.equal(live.queue[0].name,'Q');
+  client.emit(Events.VoiceStateUpdate,{channelId:'before'},{id:'bot',guild,channelId:'after',sessionId:'new'});
+  assert.equal(live.movingFrom,undefined);
+  live.close();
+  assert.equal(getVoiceConnection(id),undefined);
+  assert.deepEqual(sent,['before','after',null]);
+  assert.equal(live.player.subscribers.length,0);
+});
+
+for(const result of ['confirmed','timeout']){
+  test('a reused ready transport waits for the actual voice move ('+result+')',async t=>{
+    const r=await idlePlayer(t,voices=>voices[0]);
+    r.self('before');
+    r.bot.audio.pick=async()=>({name:'Q'});
+    await r.play('Q');
+    const s=r.bot.sessions.get(r.guild.id);
+    const play=t.mock.method(s.player,'play',()=>{});
+    assert.equal(s.current,undefined);
+    assert.equal(s.queue[0].name,'Q');
+    assert.equal(s.connection,r.voices[0]);
+    r.self('before',null);
+    assert.ok(!s.closed);
+    assert.equal(play.mock.callCount(),0);
+    if(result==='confirmed'){
+      r.self('after',r.target.id);
+      assert.equal(play.mock.callCount(),1);
+      assert.equal(s.voiceTimer,undefined);
+      assert.equal(s.current.name,'Q');
+      r.self('before',null);
+      assert.ok(!s.closed);
+      r.self('after',null);
+      assert.ok(s.closed);
+    }else{
+      s.panel.update=()=>{};
+      clearTimeout(s.panel.timer);
+      clearTimeout(s.panel.bumpTimer);
+      t.mock.timers.tick(20000);
+      assert.equal(play.mock.callCount(),0);
+      assert.ok(s.resumeUntil);
+      assert.equal(s.movingFrom,undefined);
+      assert.equal(s.queue[0].name,'Q');
+    }
+  });
+}
 
 for(const change of ['permission revoked','left voice','stopped','interrupted','allowed']){
   test('/status rechecks the listener and session after acknowledgement, '+change,async t=>{

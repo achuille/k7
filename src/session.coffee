@@ -69,9 +69,9 @@ export class MusicSession
   clearHandshake: ->
     clearTimeout @voiceTimer
     clearTimeout @rejoinTimer
-    @voiceTimer = @rejoinTimer = @voiceDeadline = undefined
+    @voiceTimer = @rejoinTimer = @voiceDeadline = @movingFrom = undefined
     @rejoins = 0
-  releaseVoice: ->
+  releaseVoice: (successor) ->
     @clearHandshake()
     @idleTimer = clearTimeout @idleTimer
     @retryTimer = clearTimeout @retryTimer
@@ -88,6 +88,9 @@ export class MusicSession
     @voiceSessionId = undefined
     @connection.off event,handler for [event,handler] in @voiceListeners
     @voiceListeners = undefined
+    # joinVoiceChannel may move the existing guild connection. Its new
+    # subscriber owns it now, so retiring this player must not disconnect it.
+    return if @connection is successor
     @connection.on 'error', -> # Ignore late errors from the retired connection.
     unless @connection.state.status is Voice.Destroyed
       try @connection.destroy()
@@ -95,6 +98,11 @@ export class MusicSession
         # The gateway may already be gone. Still retire local subscriptions.
         @connection.destroy(false) unless @connection.state.status is Voice.Destroyed
 
+  waitForMove: (@movingFrom) ->
+    # A reused connection can still be Ready in the previous channel. Wait
+    # for the gateway to confirm the new channel before playing anything.
+    @voiceSessionId = undefined
+    @watchVoice()
   # One deadline across all steps of a handshake, even if Discord keeps changing states.
   watchVoice: =>
     return if @closed or @voiceTimer
@@ -133,6 +141,7 @@ export class MusicSession
     @changed()
     true
   voiceReady: =>
+    return if @movingFrom
     @clearHandshake()
     @voiceBlocked = false
     @voiceSessionId = transportSession(@connection) or @voiceSessionId
@@ -155,9 +164,17 @@ export class MusicSession
     # A gateway session can change without a channel change. The leave packet
     # identifies its own session even if discord.js already cached a newer join.
     if after.channelId
+      return if after.channelId is @movingFrom
       return @close() if after.channelId isnt @channelId
       @voiceSessionId = after.sessionId if @connection and after.sessionId
+      if @movingFrom
+        @movingFrom = undefined
+        if @connection.state.status is Voice.Ready
+          @clearHandshake()
+          @advance()
+        @changed()
       return
+    return if @movingFrom and before.channelId is @movingFrom
     id = after.sessionId or before.sessionId
     return unless id or before.channelId
     retired = @retiredVoice
@@ -328,7 +345,7 @@ export class MusicSession
     entry
 
   advance: ->
-    return if @closed or @resumeUntil or @current
+    return if @closed or @resumeUntil or @current or @movingFrom
     @idleTimer = clearTimeout @idleTimer
     @retryTimer = clearTimeout @retryTimer
     return if @stats.disconnects and @connection.state.status isnt Voice.Ready
@@ -439,13 +456,13 @@ export class MusicSession
       queueMicrotask => @advance()
     true
   skip: -> @finish @current, 'skipped'
-  close: =>
+  close: (successor) =>
     return if @closed
     Object.assign this, closed: true, current: undefined
     @resumeTimer = clearTimeout @resumeTimer
     @retiredVoice = undefined
     @resumeUntil = @reconnecting = undefined
     @queue.length = 0
-    @releaseVoice()
+    @releaseVoice successor
     @changed()
     @onClose()

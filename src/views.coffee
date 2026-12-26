@@ -24,8 +24,9 @@ retryLabel = (session,track) ->
 
 # A player can still report Playing while its voice connection is down or
 # its buffer is empty. All three surfaces use the state listeners can hear.
-export playbackState = ({player,current,connection,stats,pendingMusic,resumeUntil,reconnecting}) ->
+export playbackState = ({player,current,connection,stats,pendingMusic,resumeUntil,reconnecting,movingFrom}) ->
   return (if reconnecting then 'Reconnecting' else 'Voice disconnected') if resumeUntil
+  return 'Connecting' if movingFrom
   {status,rebuffering} = player.state
   if status is 'autopaused' or connection?.state and connection.state.status isnt 'ready'
     return if stats?.disconnects or status in ['playing','paused','autopaused'] then 'Reconnecting' else 'Connecting'

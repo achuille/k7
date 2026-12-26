@@ -3,14 +3,14 @@ import { ChannelType, Events, MessageFlags, PermissionFlagsBits } from 'discord.
 import { joinVoiceChannel } from '@discordjs/voice'
 import { songMatches } from './catalog-search.js'
 import { PublicAudio } from './external.js'
-import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest, resolveCollection, catalogSong, pageTitle } from './collections.js'
+import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest, resolveCollection, catalogSong, pageTitle, QUEUE_LIMIT } from './collections.js'
 import { MusicSession } from './session.js'
 import { commands } from './commands.js'
 import { trackLabel, skipMessage } from './views.js'
 import { openQueue, browseQueue, consumeQueueAdd } from './queue.js'
 import { VoiceStatus } from './status.js'
 import { addModal, VoicePanel } from './panel.js'
-import { parsePlayRequest, inRequestOrder } from './requests.js'
+import { parsePlayRequest, inRequestOrder, admitRequests } from './requests.js'
 import { autocomplete, exactChoice, remember, lastSearch, selectedSong, suggestedAlbum, suggestedSong } from './suggestions.js'
 
 code = (err) -> err?.code ? err?.name
@@ -20,6 +20,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   catalog = buildCatalog catalogFile
   audio = new PublicAudio()
   sessions = new Map()
+  starts = new Map()
   sequence = 0
   # A guild can get a replacement session before Discord acknowledges /stop.
   departures = new Map()
@@ -78,22 +79,31 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       track = audio.fromCatalog song
     {tracks:[track]}
   canJoin = (channel) -> channel.joinable and channel.speakable
+  checkMove = (previous,channel) ->
+    if previous and (previous.current or previous.queue.length or previous.requestTail or previous.resumeUntil or previous.hasAudience())
+      throw Error wrongChannel
+    throw Error(missingVoicePermission) unless canJoin channel
   openVoice = (guild,channel) ->
     throw Error(missingVoicePermission) unless canJoin channel
     joinVoice guildId:guild.id,channelId:channel.id,adapterCreator:guild.voiceAdapterCreator,selfDeaf:true
   connect = ({guild,channel:output},channel) ->
-    if (s = sessions.get guild.id) and not s.closed
-      return s if s.channelId is channel.id
-      throw Error(wrongChannel) if s.current or s.queue.length or s.requestTail or s.hasAudience()
-      throw Error(missingVoicePermission) unless canJoin channel
-      s.close()
+    previous = sessions.get guild.id
+    return previous if previous?.channelId is channel.id
+    checkMove previous,channel
     voice = openVoice guild,channel
+    throw Error('Voice connection unavailable.') if voice.state.status is 'destroyed'
     remove = ->
       return unless sessions.get(guild.id) is s
       sessions.delete guild.id
+      starts.delete guild.id
       departures.set guild.id,s.departures if s.departures.size
     update = -> [s.panel,s.voiceStatus].forEach (widget) -> widget.update()
-    s = new MusicSession voice,channel.id,remove,update,departures.get(guild.id)
+    try s = new MusicSession voice,channel.id,remove,update,previous?.departures or departures.get(guild.id)
+    catch err
+      voice.destroy() unless voice is previous?.connection
+      throw err
+    s.waitForMove previous.channelId if previous?.connection is voice
+    previous?.close voice
     departures.delete guild.id
     s.panel = new VoicePanel output,s
     s.voiceStatus = new VoiceStatus channel,s
@@ -109,6 +119,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   # create a new player or move one after a successful request.
   play = (i,{modal,sourceSession,order}) ->
     {guild,user,commandName:cmd,options} = i
+    previous = sessions.get guild.id
     privateAdd = modal is 'queue'
     ack = i.deferReply(if privateAdd then {flags:MessageFlags.Ephemeral} else undefined).then (-> true),(-> false)
     respond = (content,accepted) ->
@@ -120,29 +131,56 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       return respond('Enter a song, album, artist or link.') unless text?.trim()
       req = parsePlayRequest text,not modal
       voice = voiceOf(i)
-      voice = await guild.voiceStates.fetch(user.id,force:true).catch(->) unless voice?.channel or sourceSession
+      unless voice?.channel or sourceSession
+        return unless await ack
+        voice = await guild.voiceStates.fetch(user.id,force:true).catch(->)
       return respond(joinFirst) unless voice?.channel?.type is ChannelType.GuildVoice
+      voiceId = voice.channel.id
       q = if modal or cmd is 'play' then req.query else "#{cmd} #{req.query}"
       q = "album #{q}" if modal is 'album' and not /^album\s/i.test(q)
       pos = options?.getString('position')
       next = if pos then pos is 'next' else req.next or modal is 'next'
-      s = sourceSession or connect i,voice.channel
+      # A search in a different voice channel must not take over an idle
+      # player, its history or its panel until a track can actually be added.
+      throw Error(requestExpired) unless sessions.get(guild.id) is previous
+      s = previous if previous?.channelId is voiceId
+      unless s
+        throw Error(wrongChannel) if sourceSession
+        checkMove previous,voice.channel
+        pending = starts.get guild.id
+        unless pending and pending.previous is previous
+          pending = {previous,voiceId,revision:previous?.queueRevision}
+          starts.set guild.id,pending
+        throw Error(wrongChannel) unless pending.voiceId is voiceId
       validate = ->
-        throw Error(requestExpired) if s.closed or sessions.get(i.guildId) isnt s
-        throw Error(wrongChannel) if voiceOf(i)?.channelId isnt s.channelId
-      validate() if sourceSession
-      unless privateAdd
-        prepareDecoder() unless s.current or s.resumeUntil
-        s.panel.show()
+        s ?= pending?.admitted
+        expected = s or previous
+        throw Error(requestExpired) if not guild.available or expected?.closed or sessions.get(guild.id) isnt expected
+        throw Error(wrongChannel) unless listening i,voiceId
+        unless s
+          throw Error(requestExpired) unless starts.get(guild.id) is pending
+          throw Error(wrongChannel) if previous?.queueRevision isnt pending.revision or previous?.panel.placement > order
+          checkMove previous,voiceOf(i).channel
+      join = ->
+        s = connect i,voiceOf(i).channel
+        admitRequests pending,s
+        starts.delete guild.id
       findTracks = ->
         throw Error(requestExpired) unless await ack
         validate()
+        join() unless s or previous
+        if s and not privateAdd
+          prepareDecoder() unless s.current or s.resumeUntil
+          s.panel.show()
         preferred = suggestedAlbum i,q
         return lookup(q,preferred) if /^album /i.test(q)
         selected = preferred or suggestedSong(i,q) or await exactChoice(q)
+        validate()
         lookup selected or q
       commit = ({collection,tracks}) ->
         validate()
+        throw Error(queueFull) unless 0 < tracks.length <= QUEUE_LIMIT
+        join() unless s
         prefix = s.playLabel(next)+' · '
         t.requestedBy = user.id for t in tracks
         # The live player shows holds and automatic retries. Keep the text channel quiet.
@@ -157,11 +195,13 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         if entry?.resolving and caption = await pageTitle(first.external).catch(->)
           entry.describe({...caption,resolving:false}) if entry.resolving and not s.closed
         prefix+trackLabel(entry or first)
-      message = await inRequestOrder s,findTracks,commit,privateAdd
+      message = await inRequestOrder s or pending,findTracks,commit,privateAdd
       message += '\nUse /resume to reconnect.' if s.resumeUntil and not s.reconnecting
       remember guild.id,q unless privateAdd or url q
       respond message,s
     catch err then respond friendlyError(err,cmd)
+    finally
+      starts.delete guild.id if pending and not pending.requestTail and starts.get(guild.id) is pending
   privateMessage = (content) -> {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
   whisper = (i,content) -> i.reply privateMessage(content)
   unavailable = {shuffle:'Add at least two upcoming tracks.',pause:'Nothing to pause.',resume:'Nothing paused.',skip:'Nothing to skip.'}
@@ -333,6 +373,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     s.voiceStatus.observe d.status if t is 'VOICE_CHANNEL_STATUS_UPDATE' and (s = sessions.get(d.guild_id))?.channelId is d.id
   client.on Events.GuildDelete,(guild) ->
     sessions.get(guild.id)?.close()
+    starts.delete guild.id
     departures.delete guild.id
   client.on Events.Error,(err) -> console.error 'Discord error.',code(err)
   {sessions,handleCommand,audio}

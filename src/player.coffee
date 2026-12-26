@@ -255,13 +255,9 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     return whisper(i,message).catch(->) unless i.deferred
     i.editReply(message).catch(->)
   client.on Events.VoiceStateUpdate,(before,after) ->
-    return unless before.channelId isnt after.channelId and s = sessions.get after.guild.id
-    if after.id is client.user.id
-      # Destroying a timed-out transport also sends a leave acknowledgement.
-      expected = s.leavingVoice and not after.channelId
-      s.leavingVoice = false
-      return if expected
-      return s.close() if after.channelId isnt s.channelId
+    return unless s = sessions.get after.guild.id
+    return s.voiceStateUpdate(before,after) if after.id is client.user.id
+    return if before.channelId is after.channelId
     if s.channelId in [before.channelId,after.channelId]
       s.advance() unless s.current
       s.panel.update() if s.queue.at(-1)?.batch?.held

@@ -70,13 +70,19 @@ async function room(t,initial='ready'){
   player.stop=()=>change({status:'idle'});
   const leave=(channelId=null)=>client.emit(Events.VoiceStateUpdate,
     {channelId:channel.id},{guild,id:client.user.id,channelId});
+  const self=(sessionId,channelId=channel.id)=>{
+    const before=cache.get(client.user.id)??{channelId:null};
+    const after={guild,id:client.user.id,channelId,sessionId};
+    cache.set(client.user.id,after);
+    client.emit(Events.VoiceStateUpdate,before,after);
+  };
   const buttons=()=>s.panel.payload().components.flatMap(row=>row.components);
   const button=label=>buttons().find(c=>c.label===label).custom_id;
   const interrupt=()=>{
     s.connection.change('connecting');
     t.mock.timers.tick(20000);
   };
-  return {s,voices,channel,cache,starts,writes,command,click,play,button,leave,interrupt,bot,client,guild,interact};
+  return {s,voices,channel,cache,starts,writes,command,click,play,button,leave,self,interrupt,bot,client,guild,interact};
 }
 
 test('a short voice loss keeps the original playback resource and never reopens it',async t=>{
@@ -186,6 +192,145 @@ test('manual recovery requires the original voice channel, permission and a list
   assert.equal(s.current,undefined);
   assert.equal(r.bot.sessions.size,0);
   assert.match(await r.click(id),/expired/i);
+});
+
+test('a late leave after ready belongs to the old voice session, even in the same channel',async t=>{
+  const r=await room(t),{s,self,voices}=r;
+  self('previous');
+  s.enqueueMany([{name:'Current'},{name:'Next'}]);
+  r.interrupt();
+  await r.command('resume');
+  self('live'); // A new session can replace the old one without changing channel.
+  voices[1].change('ready');
+  const playing=s.player.state.resource;
+  self('previous',null); // Discord.js has already replaced the cached "before" state.
+  assert.equal(s.connection,voices[1]);
+  assert.equal(s.player.state.resource,playing);
+  assert.equal(playing.controller.signal.aborted,false);
+  assert.deepEqual(s.queue.map(t=>t.name),['Next']);
+  assert.deepEqual(r.starts,['Current','Current']);
+  self('live',null); // The stale notification left the cache at null too.
+  assert.equal(s.closed,true);
+  assert.equal(r.bot.sessions.size,0);
+});
+
+for(const action of ['kick','move']){
+  test('a real '+action+' after ready wins even if the old leave was never received',async t=>{
+    const r=await room(t),{s,self,voices}=r;
+    self('old');
+    s.enqueue({name:'Current'});
+    r.interrupt();
+    await r.command('resume');
+    self('new');
+    voices[1].change('ready');
+    self('new',action==='move'?'other':null);
+    assert.equal(s.closed,true);
+    assert.equal(s.current,undefined);
+    assert.equal(r.bot.sessions.size,0);
+  });
+}
+
+test('late leaves from more than one failed handoff cannot stop the live transport',async t=>{
+  const r=await room(t),{s,self,voices}=r;
+  self('old');
+  s.enqueue({name:'Current'});
+  r.interrupt();
+  await r.command('resume');
+  self('failed');
+  t.mock.timers.tick(20000);
+  await r.command('resume');
+  self('live');
+  voices[2].change('ready');
+  self('old',null);
+  self('failed',null);
+  assert.equal(s.current.name,'Current');
+  assert.equal(voices[2].state.status,'ready');
+  assert.deepEqual(r.starts,['Current','Current']);
+  self('live',null);
+  assert.ok(s.closed);
+});
+
+test('an untagged acknowledgement after ready is consumed once and cannot mask a later kick',async t=>{
+  const r=await room(t),{s,voices}=r;
+  s.enqueue({name:'Current'});
+  r.interrupt();
+  await r.command('resume');
+  voices[1].change('ready');
+  r.leave();
+  assert.equal(s.current.name,'Current');
+  r.leave();
+  assert.ok(s.closed);
+});
+
+test('a missing acknowledgement does not leave a permanent exemption for an untagged kick',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'Current'});
+  r.interrupt();
+  await r.command('resume');
+  r.voices[1].change('ready');
+  t.mock.timers.tick(20001);
+  r.leave();
+  assert.ok(r.s.closed);
+});
+
+test('the ready transport identifies a stale leave when the gateway join was missed',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'Current'});
+  r.interrupt();
+  await r.command('resume');
+  r.voices[1].change('ready',{networking:{state:{connectionOptions:{sessionId:'live'}}}});
+  r.self('old',null);
+  assert.ok(!r.s.closed);
+  r.self('live',null);
+  assert.ok(r.s.closed);
+});
+
+for(const membership of ['still here','removed','moved','new connection']){
+  test('an ambiguous leave checks live membership and respects '+membership,async t=>{
+    const r=await room(t),gate=Promise.withResolvers();
+    r.s.enqueue({name:'Current'});
+    r.interrupt();
+    await r.command('resume');
+    r.voices[1].change('ready');
+    const checks=[];
+    r.guild.voiceStates.fetch=async(...args)=>{checks.push(args);return gate.promise;};
+    r.leave();
+    assert.deepEqual(checks,[['@me',{force:true}]]);
+    if(membership==='new connection'){
+      r.interrupt();
+      await r.command('resume');
+      r.voices[2].change('ready');
+    }
+    if(membership==='removed')gate.reject(Object.assign(Error('unknown voice state'),{status:404}));
+    else gate.resolve({channelId:membership==='still here'?'voice':'other'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(Boolean(r.s.closed),['removed','moved'].includes(membership));
+    if(!r.s.closed)assert.equal(r.s.current.name,'Current');
+  });
+}
+
+test('stop releases voice, queue and preload timers in every phase',async t=>{
+  for(const phase of ['playing','retained','rejoining','resumed']){
+    await t.test(phase,async t=>{
+      const r=await room(t),{s,voices}=r;
+      s.enqueueMany([{name:'Current'},{name:'Next'}]);
+      if(phase!=='playing')r.interrupt();
+      if(['rejoining','resumed'].includes(phase))await r.command('resume');
+      if(phase==='resumed')voices[1].change('ready');
+      await r.command('stop');
+      const played=r.starts.slice();
+      for(const field of ['resumeTimer','idleTimer','voiceTimer','rejoinTimer','primeTimer','retryTimer','retiredVoice']){
+        assert.equal(s[field],undefined,field);
+      }
+      for(const voice of voices){
+        assert.equal(voice.listenerCount('ready'),0);
+        assert.equal(voice.listenerCount('stateChange'),0);
+      }
+      t.mock.timers.tick(600000);
+      assert.deepEqual(r.starts,played);
+      assert.equal(r.bot.sessions.size,0);
+    });
+  }
 });
 
 test('a failed manual handoff cannot extend the five-minute deadline or rejoin in a loop',async t=>{

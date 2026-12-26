@@ -46,7 +46,7 @@ During buffering or a voice interruption, the player hides the estimated end tim
 
 If the connection times out, K7 keeps the interrupted track and queue in memory for **five minutes**. In the original voice channel, choose **Reconnect & restart** (or **Reconnect** if no track was playing), `/resume` or `/join`. The interrupted track starts from the beginning. Searches can finish while disconnected and new requests wait for reconnection. Another failed attempt does not extend the deadline.
 
-Stopping K7, moving or removing it from voice, restarting the bot or letting the deadline expire ends the session and discards the queue.
+K7 checks which voice session a delayed disconnect belongs to. An old disconnect can arrive after playback has restarted. Stopping K7, moving or removing the active bot from voice, restarting the bot or letting the deadline expire ends the session and discards the queue.
 
 ## Local recordings
 

@@ -23,6 +23,7 @@ failureText = new Map [
 RETRY_MS = 45000
 VOICE_TIMEOUT = 20000
 QUEUE_GRACE = 5 * 60 * 1000
+transportSession = (connection) -> connection.state.networking?.state?.connectionOptions?.sessionId
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
@@ -50,6 +51,7 @@ export class MusicSession
       @prime()
 
   bindVoice: ->
+    @voiceSessionId = transportSession @connection
     @voiceListeners = [
       [Voice.Destroyed,@close], [Voice.Signalling,@watchVoice], [Voice.Connecting,@watchVoice]
       [Voice.Disconnected,@recoverConnection], [Voice.Ready,@voiceReady]
@@ -70,8 +72,8 @@ export class MusicSession
     @rejoins = 0
   releaseVoice: ->
     @clearHandshake()
-    clearTimeout @idleTimer
-    clearTimeout @retryTimer
+    @idleTimer = clearTimeout @idleTimer
+    @retryTimer = clearTimeout @retryTimer
     @takeIntro()
     @controller?.abort()
     @controller = undefined
@@ -101,7 +103,8 @@ export class MusicSession
       @resumeUntil = Date.now()+QUEUE_GRACE
       @resumeTimer = setTimeout(@close,QUEUE_GRACE).unref()
     @reconnecting = false
-    @leavingVoice = true
+    @retiredVoice = {id:@voiceSessionId,until:@resumeUntil}
+    @voiceSessionId = undefined
     @touchQueue()
     @releaseVoice()
     @connection = undefined
@@ -126,12 +129,14 @@ export class MusicSession
     true
   voiceReady: =>
     @clearHandshake()
-    @voiceBlocked = @leavingVoice = false
+    @voiceBlocked = false
+    @voiceSessionId = transportSession(@connection) or @voiceSessionId
     unless @reconnecting
       @advance() unless @current
       return
     return @close() if Date.now() >= @resumeUntil
     return @interruptVoice() unless @hasAudience()
+    @retiredVoice.until = Date.now()+VOICE_TIMEOUT if @retiredVoice
     clearTimeout @resumeTimer
     @resumeUntil = @resumeTimer = @interruptedAt = @reconnecting = undefined
     if @current
@@ -141,6 +146,31 @@ export class MusicSession
       @current = undefined
     @advance()
     @changed()
+  voiceStateUpdate: (before,after) ->
+    # A gateway session can change without a channel change. The leave packet
+    # identifies its own session even if discord.js already cached a newer join.
+    if after.channelId
+      return @close() if after.channelId isnt @channelId
+      @voiceSessionId = after.sessionId if @connection and after.sessionId
+      return
+    id = after.sessionId or before.sessionId
+    return unless id or before.channelId
+    retired = @retiredVoice
+    @retiredVoice = undefined
+    if id and @voiceSessionId
+      return @close() if id is @voiceSessionId
+      return
+    if id and retired?.id
+      return if id is retired.id
+      return @close()
+    # An adapter may omit session IDs. Only one acknowledgement is expected.
+    # Check live membership when possible, without racing a subsequent restart.
+    if retired and Date.now() <= retired.until
+      return if @resumeUntil or not after.guild.voiceStates?.fetch
+      connection = @connection
+      state = await after.guild.voiceStates.fetch('@me',force:true).catch(-> null)
+      return if @closed or @connection isnt connection or state?.channelId is @channelId
+    @close()
   recoverConnection: =>
     return if @closed or @connection?.state.status isnt Voice.Disconnected
     {reason,closeCode} = @connection.state
@@ -173,7 +203,7 @@ export class MusicSession
       @connection.once Voice.Ready,ready
       signal.addEventListener 'abort',cancel,once:true
   takeIntro: (track) ->
-    clearTimeout @primeTimer
+    @primeTimer = clearTimeout @primeTimer
     [intro,@prepared] = [@prepared,undefined]
     return intro if track and intro?.metadata is track
     intro?.controller.abort()
@@ -287,8 +317,8 @@ export class MusicSession
 
   advance: ->
     return if @closed or @resumeUntil or @current
-    clearTimeout @idleTimer
-    clearTimeout @retryTimer
+    @idleTimer = clearTimeout @idleTimer
+    @retryTimer = clearTimeout @retryTimer
     return if @stats.disconnects and @connection.state.status isnt Voice.Ready
     if not @queue.length or held @queue[0]
       @scheduleRetry()
@@ -400,7 +430,8 @@ export class MusicSession
   close: =>
     return if @closed
     Object.assign this, closed: true, current: undefined
-    clearTimeout @resumeTimer
+    @resumeTimer = clearTimeout @resumeTimer
+    @retiredVoice = @voiceSessionId = undefined
     @resumeUntil = @reconnecting = undefined
     @queue.length = 0
     @releaseVoice()

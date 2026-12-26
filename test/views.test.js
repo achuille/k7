@@ -188,3 +188,63 @@ test('full queues, held issues and replay fit component and embed limits with un
   validate(queueCard(s,'queue',39,'confirm'));
   validate(s.panel.payload());
 });
+
+test('player, queue, and voice status agree during stalls and voice changes',async()=>{
+  const s=example(),writes=[];
+  s.connection={state:{status:'ready'}};
+  const rest={get:async()=>({}),put:async(route,{body})=>writes.push(body.status)};
+  const voice=new VoiceStatus({id:'voice',client:{rest}},s);
+  await voice.start();
+  for(const [status,voiceState,empty,expected,channel] of [
+    ['playing','ready',false,'Now playing','♫ Current'],
+    ['playing','ready',true,'Buffering','Buffering · Current'],
+    ['playing','connecting',true,'Reconnecting','Reconnecting · Current'],
+    ['autopaused','disconnected',false,'Reconnecting','Reconnecting · Current'],
+    ['paused','ready',false,'Paused','⏸ Current'],
+    ['playing','ready',false,'Now playing','♫ Current']
+  ]){
+    Object.assign(s.player.state,{status,rebuffering:empty});
+    s.connection.state.status=voiceState;
+    s.voiceDeadline=voiceState==='ready'?undefined:Date.now()+20000;
+    const card=s.panel.payload(),embed=card.embeds[0];
+    assert.equal(embed.author.name,expected);
+    assert.ok(queueCard(s).embeds[0].description.startsWith(expected+' · '));
+    assert.equal(embed.fields.some(f=>f.name==='Ends'),expected==='Now playing');
+    assert.match(embed.description,/0:45.*2:00/);
+    if(expected==='Reconnecting'){
+      assert.match(embed.description,/Waiting for voice until <t:\d+:T>/);
+      assert.equal(card.components[0].components[0].disabled,true);
+    }
+    await voice.sync();
+    assert.equal(writes.at(-1),channel);
+  }
+  assert.equal(writes.length,5);
+  s.current=undefined;
+  s.player.state={status:'idle'};
+  s.pendingMusic=Promise.resolve();
+  assert.equal(s.panel.payload().embeds[0].author.name,'Searching');
+  assert.match(queueCard(s).embeds[0].description,/^Searching/);
+});
+
+test('the earliest automatic retry is visible behind an active queue and a permanent hold',()=>{
+  const s=example();
+  s.hasAudience=()=>true;
+  const [next,absent,late,early]=s.queue;
+  s.queue=[next,absent,late,early];
+  for(const t of [absent,late,early])Object.assign(t,{
+    name:'Held',batch:{held:true,catalog:true},issue:{name:'Held',reason:'No matching recording'}
+  });
+  early.name='First retry';
+  early.retryAt=Date.now()+45000;
+  late.retryAt=Date.now()+90000;
+  const visible=()=>s.panel.payload().embeds[0].fields;
+  assert.ok(visible().some(f=>f.name==='Up next · 1'));
+  const note=()=>visible().find(f=>f.name==='On hold · 3').value;
+  assert.match(note(),/First retry · Next automatic retry when the queue is free/);
+  s.current=undefined;
+  s.player.state={status:'idle'};
+  s.queue.shift();
+  assert.match(note(),new RegExp('First retry · Next automatic retry <t:'+Math.ceil(early.retryAt/1000)+':R>'));
+  s.hasAudience=()=>false;
+  assert.doesNotMatch(note(),/automatic retry/);
+});

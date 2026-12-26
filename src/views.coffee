@@ -17,31 +17,47 @@ export skipMessage = (t,n) -> 'Skipped '+trackLabel(t)+(if n then ' → '+trackL
 retryLabel = (session,track) ->
   at = session.nextRetry?(track)
   return unless Number.isFinite at
-  if at <= Date.now() then 'Automatic retry when the queue is free' else "Next automatic retry #{time(Math.ceil(at/1000),'R')}"
+  return 'Automatic retry when the queue is free' if at <= Date.now()
+  if session.current or session.pendingMusic
+    return "Next automatic retry when the queue is free · no earlier than #{time(Math.ceil(at/1000),'T')}"
+  "Next automatic retry #{time(Math.ceil(at/1000),'R')}"
+
+# A player can still report Playing while its voice connection is down or
+# its buffer is empty. All three surfaces use the state listeners can hear.
+export playbackState = ({player,current,connection,stats,pendingMusic}) ->
+  {status,rebuffering} = player.state
+  if status is 'autopaused' or connection?.state and connection.state.status isnt 'ready'
+    return if stats?.disconnects or status in ['playing','paused','autopaused'] then 'Reconnecting' else 'Connecting'
+  if current
+    return 'Paused' if status is 'paused'
+    return 'Buffering' if status is 'playing' and rebuffering
+    return 'Now playing' if status is 'playing'
+    return if current.resolving then 'Searching' else 'Loading'
+  'Searching' if pendingMusic
 card = (embed,components) -> {allowedMentions:{parse:[]},components,embeds:[embed]}
 buttons = (panel,specs...) ->
   components = for [id,text,style=Secondary,disabled=false,emoji] in specs.filter(Boolean)
     {type:ComponentType.Button,style,label:text,custom_id:"k7:#{panel.instance}:#{id}",disabled,emoji:({name:emoji} if emoji)}
   row components...
 export playerCard = (panel) ->
-  {player:{state:{status,rebuffering,resource}},current:t,queue,connection,failure,pendingMusic} = panel.session
+  {player:{state:{status,resource}},current:t,queue,failure,pendingMusic,voiceDeadline} = panel.session
+  playback = playbackState panel.session
   stop = "stop:#{panel.session.queueRevision ? 0}"
   paused = status is 'paused'
   playing = status is 'playing'
-  joining = connection and connection.state.status isnt 'ready'
+  joining = playback in ['Connecting','Reconnecting']
   first = queue[0]?.batch
   held = first?.held
   retry = held and first.catalog
   issue = (if held then queue[0].issue or first.problem else failure) unless t or pendingMusic
-  retryText = retryLabel(panel.session,queue[0]) if held and not t and not pendingMusic
+  due = panel.session.nextRetryEntry?() if queue.at(-1)?.batch?.held
+  retryText = retryLabel(panel.session,queue[0]) if held and not t and not pendingMusic and (not due or due is queue[0])
   [state,color] = switch
-    when joining then ['Connecting',0x5865f2]
-    when paused then ['Paused',0xf3b754]
-    when playing then [(if rebuffering then 'Buffering' else 'Now playing'),0xff501e]
-    when t or pendingMusic then [(if t and not t.resolving then 'Loading' else 'Searching'),0x5865f2]
+    when playback is 'Now playing' then [playback,0xff501e]
+    when playback in ['Paused','Buffering','Reconnecting'] then [playback,0xf3b754]
+    when playback then [playback,0x5865f2]
     when retryText then ['Trying again soon',0x5865f2]
     when retry and queue.length is 1 and issue then [issue.reason,0xe44c59]
-    when retry then ['Skipped tracks',0xf3b754]
     when held then ['Queue on hold',0xf3b754]
     when failure then [failure.reason,0xe44c59]
     else ['Ready',0x5865f2]
@@ -49,6 +65,7 @@ export playerCard = (panel) ->
   lines = []
   controls = []
   title = t?.title or t?.name or issue?.name
+  lines.push "Waiting for voice until #{time(Math.ceil(voiceDeadline/1000),'T')}." if joining and voiceDeadline
   if held and not t and not pendingMusic
     count = queue.filter((song) -> song.batch is first).length
     lines.push issue?.reason or 'Couldn’t play' unless retryText or state is issue?.reason
@@ -58,25 +75,33 @@ export playerCard = (panel) ->
   if t
     lines.push label(t.artist) if t.artist and not hasArtistPrefix(title,t.artist)
     fields.push {name:'Requested by',value:userMention(t.requestedBy),inline:true} if t.requestedBy
-    if t.duration and (playing or paused)
+    if t.duration and (playing or paused or status is 'autopaused')
       elapsed = Math.min(t.duration,Math.max(0,(resource?.playbackDuration or 0)/1000))
       pos = Math.floor 14*elapsed/t.duration
       lines.push "#{clock(elapsed)}  #{'━'.repeat(pos)}●#{'─'.repeat(14-pos)}  #{clock(t.duration)}"
-      if playing and not joining and not rebuffering and t.duration>elapsed
+      if playback is 'Now playing' and t.duration>elapsed
         fields.push {name:'Ends',value:time(Math.round(Date.now()/1000+t.duration-elapsed),'R'),inline:true}
     next = queue[0] unless held
-    skip = if next then clip('Skip to '+(next.title or next.name),55) else 'Skip · End queue'
-    toggle = if paused then ["resume:#{t.id}",'Resume',Success,false,'▶️'] else ["pause:#{t.id}",'Pause',Primary,not playing,'⏸️']
+    skip = if next then clip('Skip to '+(next.title or next.name),55) else if held then 'Skip track' else 'Skip · End queue'
+    toggle = if paused then ["resume:#{t.id}",'Resume',Success,joining,'▶️'] else ["pause:#{t.id}",'Pause',Primary,joining or not playing,'⏸️']
     controls.push buttons(panel,toggle,["skip:#{t.id}:#{next?.id or 'end'}",skip,Secondary,false,'⏭️'],[stop,'Stop',Danger,false,'⏹️'])
-  upcoming = queue.filter (song) -> if held then song.batch is first else not song.batch?.held
-  waiting = ("#{i+1}. #{trackLabel(song)}" for song,i in upcoming[...3])
-  waiting.pop() while waiting.join('\n').length>1024
-  group = if retry then 'Skipped' else if held then 'On hold' else 'Up next'
-  fields.push {name:"#{group} · #{upcoming.length}",value:waiting.join('\n')} if waiting.length
+  upcoming = queue.filter (song) -> not song.batch?.held
+  holds = queue.length - upcoming.length
+  if upcoming.length
+    waiting = ("#{i+1}. #{trackLabel(song)}" for song,i in upcoming[...3])
+    fields.push {name:"Up next · #{upcoming.length}",value:waiting.join('\n')}
+  if holds
+    schedule = retryLabel(panel.session,due) if due and (not retryText or due isnt queue[0])
+    if schedule
+      note = "#{trackLabel(due)} · #{schedule}"
+    else if t or pendingMusic or holds>1
+      note = (trackLabel(song) for song in queue[upcoming.length...upcoming.length+2]).join('\n')
+    fields.push {name:"On hold · #{holds}",value:note} if note
+    review = ['view:held:0',"On hold · #{holds}"]
   add = if t then ['add','Add to queue',Success,false,'➕'] else ['add','Play',Success,false,'▶️']
   more = if t then ['next','Play next',Secondary,false,'⤴️'] else [stop,'Leave',Danger]
   album = ['album',(if t then 'Add album' else 'Play album'),Secondary]
-  controls.push buttons(panel,add,album,more,['view:queue:0',"Queue · #{queue.length}",Secondary,false,'🎵'])
+  controls.push buttons(panel,add,album,more,review,['view:queue:0',"Queue · #{queue.length}",Secondary,false,'🎵'])
   card {author:{name:state},color,title:(label(title) if title),url:link(t) or issue?.url,description:lines.join('\n\n') or undefined,fields},controls
 
 export addLinks = (card,issue) ->
@@ -87,7 +112,7 @@ export addLinks = (card,issue) ->
 
 # Private messages carry their own page and action targets. The queue stays shared.
 export queueCard = (session,view='queue',index=0,selection,notice) ->
-  {current,player,panel,queue,history} = session
+  {current,panel,queue,history} = session
   prior = view is 'history'
   held = queue.filter (t) -> t.batch?.held
   tracks = if prior then history else if view is 'held' then held else queue
@@ -123,8 +148,8 @@ export queueCard = (session,view='queue',index=0,selection,notice) ->
       when selection is 'confirm' then [["#{key}:cancel",'Cancel'],["#{key}:clear:#{revision}","Clear all #{tracks.length} #{if tracks.length is 1 then 'track' else 'tracks'}",Danger]]
       else [["#{key}:add",'Add',Success,false,'➕'],queue.length-held.length>1 and ["#{key}:shuffle:#{revision}",'Shuffle'],["#{key}:confirm",'Clear queue']]
     controls.push buttons(panel,actions...) if actions.length
-  state = {paused:'Paused',playing:'Playing'}[player.state.status] or 'Loading'
-  now = "#{state} · #{trackLabel(current)}" if current
+  state = playbackState session
+  now = if current then "#{state} · #{trackLabel(current)}" else state
   details = []
   details.push "Requested by #{userMention(selected.requestedBy)}" if selected?.requestedBy
   if selected?.batch?.held

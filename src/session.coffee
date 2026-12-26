@@ -59,11 +59,12 @@ export class MusicSession
   # One deadline across all steps of a handshake, even if Discord keeps changing states.
   watchVoice: =>
     return if @closed or @voiceTimer
+    @voiceDeadline = Date.now()+20000
     @voiceTimer = setTimeout(@close,20000).unref()
   voiceReady: =>
     clearTimeout @voiceTimer
     clearTimeout @rejoinTimer
-    @voiceTimer = @rejoinTimer = undefined
+    @voiceTimer = @rejoinTimer = @voiceDeadline = undefined
     @rejoins = 0
   recoverConnection: =>
     return if @closed or @connection.state.status isnt Voice.Disconnected
@@ -231,10 +232,17 @@ export class MusicSession
       return if signal.aborted or @current isnt track
       track.problem = if @connection.state.status is Voice.Ready then 'Playback timed out' else 'Voice connection failed'
       @finish track, if @connection.state.status is Voice.Ready then 'recording' else 'voice'
+  nextRetryEntry: ->
+    best = Infinity
+    for entry in @queue
+      at = retryAt entry
+      if at < best
+        best = at
+        first = entry
+    first
   nextRetry: (track) ->
     return Infinity unless @hasAudience()
-    return retryAt(track) if track
-    Math.min ...@queue.map(retryAt)
+    retryAt(track or @nextRetryEntry())
   scheduleRetry: ->
     earliest = @nextRetry()
     return unless Number.isFinite earliest

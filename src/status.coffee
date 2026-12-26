@@ -1,4 +1,5 @@
 import {Routes} from 'discord.js'
+import {playbackState} from './views.js'
 export class VoiceStatus
   constructor: (@channel,@session) ->
     @session.connection?.once? 'ready', => @start().catch(->)
@@ -22,8 +23,8 @@ export class VoiceStatus
   sync: ->
     @timer = clearTimeout @timer
     await @busy.catch(->) while @busy
-    {player,current,closed} = @session
-    icon = {playing:'♫ ',paused:'⏸ '}[player.state.status]
+    {current,closed} = @session
+    icon = {'Now playing':'♫ ',Paused:'⏸ ',Buffering:'Buffering · ',Reconnecting:'Reconnecting · '}[playbackState(@session)]
     status = if @enabled and not closed and current and icon then (icon+current.name.replace(/[\r\n]/g,' '))[...200].toWellFormed() else null
     return @enabled if status is (@written ? null)
     @inFlight = status

@@ -224,3 +224,14 @@ test('retrying one held track keeps its group on hold and an old button cannot r
   assert.match((await one.press(selection,'Retry track')).content,/no longer on hold/);
   assert.equal(r.s.queueRevision,revision);
 });
+
+test('the public hold shortcut opens just the failures, without moving or pausing the player',async()=>{
+  const r=room(),last=r.s.queue.at(-1);
+  last.batch={held:true,catalog:true};
+  const card=r.panel.payload();
+  const hold=await r.click('one',button(card,'On hold · 1'));
+  assert.equal(hold.flags,MessageFlags.Ephemeral);
+  assert.deepEqual(components(hold).find(c=>c.options).options.map(o=>o.value),[last.id]);
+  assert.equal(r.s.player.state.status,'playing');
+  assert.equal(r.s.queue.at(-1),last);
+});

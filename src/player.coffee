@@ -139,7 +139,8 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       return "Resuming · #{trackLabel(next)}" if s.resumeBatch(next?.id)
       if s.player.unpause() then 'Resumed' else 'Nothing paused.'
     skip: (s) ->
-      msg = s.current and skipMessage(s.current,(s.queue[0] unless s.queue[0]?.batch?.held))
+      if s.current
+        msg = if s.queue[0]?.batch?.held then "Skipped #{trackLabel(s.current)} · #{s.queue.length} on hold" else skipMessage(s.current,s.queue[0])
       if msg and s.skip() then msg else 'Nothing to skip.'
   handleCommand = (i) ->
     {guild,commandName:cmd} = i
@@ -176,6 +177,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       return i.deferUpdate() if i.message?.id and panel.message?.id and i.message.id isnt panel.message.id
       return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId),action is 'album')) if action in ['add','next','album']
       return i.deferUpdate() if action in ['skip','pause','resume'] and param isnt current?.id
+      return i.deferUpdate() if action in ['pause','resume'] and s.connection?.state and s.connection.state.status isnt 'ready'
       return i.deferUpdate() if action is 'pause' and player.state.status isnt 'playing'
       return i.deferUpdate() if action is 'resume' and player.state.status isnt 'paused'
       if action is 'stop' and param isnt String(s.queueRevision ? 0)
@@ -219,7 +221,9 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   client.on Events.VoiceStateUpdate,(before,after) ->
     return unless before.channelId isnt after.channelId and s = sessions.get after.guild.id
     return s.close() if after.id is client.user.id and after.channelId isnt s.channelId
-    s.advance() if not s.current and s.channelId in [before.channelId,after.channelId]
+    if s.channelId in [before.channelId,after.channelId]
+      s.advance() unless s.current
+      s.panel.update() if s.queue.at(-1)?.batch?.held
   client.on Events.Raw,({t,d}) ->
     s.voiceStatus.observe d.status if t is 'VOICE_CHANNEL_STATUS_UPDATE' and (s = sessions.get(d.guild_id))?.channelId is d.id
   client.on Events.GuildDelete,(guild) -> sessions.get(guild.id)?.close()

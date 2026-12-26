@@ -55,7 +55,11 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
       else if action isnt 'remove' and Boolean(entry.batch?.held) isnt (action is 'retry')
         notice = changed
       else
-        verb = if action is 'remove' then 'Removed' else if s.current then 'Up next' else 'Loading'
+        verb = switch
+          when action is 'remove' then 'Removed'
+          when s.resumeUntil then 'Queued for reconnect'
+          when s.current then 'Up next'
+          else 'Loading'
         s.remove key,action isnt 'remove'
         notice = "#{verb} · #{trackLabel(entry)}"
     when 'replay'

@@ -1,0 +1,369 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {ChannelType,Collection,Events,MessageFlags} from 'discord.js';
+import {VoiceConnectionDisconnectReason as Reason} from '@discordjs/voice';
+import {attachPlayer} from '../dist/player.js';
+
+class Connection extends EventEmitter {
+  constructor(status){super();this.state={status};}
+  subscribe(player){this.player=player;}
+  change(status,details={}){
+    const was=this.state;
+    this.state={status,...details};
+    this.emit('stateChange',was,this.state);
+    if(was.status!==status)this.emit(status,was,this.state);
+  }
+  rejoin(){this.change('signalling');return true;}
+  destroy(){this.change('destroyed');}
+}
+
+// Exercise the real session, controls and gateway callbacks with metadata only.
+// No decoder, audio frames, credentials or network connections are used.
+async function room(t,initial='ready'){
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000000});
+  const voices=[],starts=[],writes=[];
+  const client=Object.assign(new EventEmitter(),{user:{id:'bot'}});
+  const channel={id:'voice',joinable:true,speakable:true,type:ChannelType.GuildVoice,
+    client:{rest:{get:async()=>({}),put:async(route,{body})=>writes.push(body.status)}}};
+  const cache=new Collection(['one','two'].map(id=>[id,{id,channel,channelId:channel.id}]));
+  const guild={id:'server',available:true,voiceStates:{cache}};
+  const join=({guildId,channelId})=>{
+    assert.equal(guildId,guild.id);
+    assert.equal(channelId,channel.id);
+    const voice=new Connection(voices.length?'connecting':initial);
+    voices.push(voice);
+    return voice;
+  };
+  const bot=attachPlayer(client,undefined,join);
+  const interact=(user,options)=>bot.handleCommand({
+    guild,guildId:guild.id,user:{id:user},channel:{id:'text'},channelId:'text',
+    isAutocomplete:()=>false,isChatInputCommand:()=>true,isModalSubmit:()=>false,
+    isMessageComponent:()=>true,message:{id:'panel'},
+    reply:async payload=>payload,deferUpdate:async()=>{},...options
+  });
+  const command=(commandName,user='one')=>interact(user,{commandName});
+  const click=(customId,user='one')=>interact(user,{customId});
+  const play=(user,query)=>interact(user,{
+    commandName:'play',options:{getString:name=>name==='query'?query:null},
+    deferReply:async()=>{},editReply:async text=>text
+  });
+  await command('join');
+  const s=bot.sessions.get(guild.id);
+  t.after(()=>s.close());
+  clearTimeout(s.panel.timer);
+  clearTimeout(s.panel.bumpTimer);
+  s.panel.message={id:'panel'};
+  s.panel.update=s.panel.bump=()=>{};
+  s.load=metadata=>({metadata,controller:new AbortController(),playbackDuration:0,playStream:{readableLength:0}});
+  const player=s.player;
+  Object.defineProperty(player,'state',{value:{status:'idle'},writable:true});
+  const change=state=>{
+    const old=player.state;
+    player.state=state;
+    player.emit('stateChange',old,state);
+  };
+  player.play=resource=>{
+    starts.push(resource.metadata.name);
+    change({status:'playing',resource});
+  };
+  player.stop=()=>change({status:'idle'});
+  const leave=(channelId=null)=>client.emit(Events.VoiceStateUpdate,
+    {channelId:channel.id},{guild,id:client.user.id,channelId});
+  const buttons=()=>s.panel.payload().components.flatMap(row=>row.components);
+  const button=label=>buttons().find(c=>c.label===label).custom_id;
+  const interrupt=()=>{
+    s.connection.change('connecting');
+    t.mock.timers.tick(20000);
+  };
+  return {s,voices,channel,cache,starts,writes,command,click,play,button,leave,interrupt,bot,client,guild};
+}
+
+test('a short voice loss keeps the original playback resource and never reopens it',async t=>{
+  const {s,voices,starts}=await room(t);
+  s.enqueueMany([{name:'First'},{name:'Second'}]);
+  const resource=s.player.state.resource;
+  resource.playbackDuration=42000;
+  voices[0].change('disconnected',{reason:Reason.EndpointRemoved});
+  t.mock.timers.tick(19999);
+  assert.equal(s.panel.payload().embeds[0].author.name,'Reconnecting');
+  voices[0].change('ready');
+  t.mock.timers.tick(20001);
+  assert.equal(s.voiceDeadline,undefined);
+  assert.equal(s.resumeUntil,undefined);
+  assert.equal(s.player.state.resource,resource);
+  assert.equal(resource.playbackDuration,42000);
+  assert.deepEqual(starts,['First']);
+  assert.deepEqual(s.queue.map(t=>t.name),['Second']);
+});
+
+test('a long outage releases both resources and two concurrent reconnect clicks restart only once',async t=>{
+  const r=await room(t),{s,voices,starts}=r;
+  s.enqueueMany(['First','Second','Third'].map(name=>({name,requestedBy:'one'})));
+  s.history.push({name:'Earlier'});
+  const old=s.player.state.resource,intro=s.prepared,entry=s.current,oldId=entry.id;
+  const skip=r.button('Skip to Second');
+  old.playbackDuration=87000;
+  r.interrupt();
+  assert.ok(old.controller.signal.aborted && intro.controller.signal.aborted);
+  assert.equal(voices[0].state.status,'destroyed');
+  assert.equal(voices[0].listenerCount('stateChange'),0);
+  assert.equal(s.resumeUntil,Date.now()+300000);
+  assert.equal(s.current,entry);
+  assert.equal(s.stats.failed,0);
+  assert.equal(s.stats.skipped,0);
+  const [embed]=s.panel.payload().embeds;
+  assert.equal(embed.author.name,'Voice disconnected');
+  assert.match(embed.description,/1:27.*from the beginning.*expires <t:\d+:R>/);
+  assert.equal(s.skip(),undefined);
+  s.enqueue({name:'Fourth'});
+  assert.deepEqual(starts,['First']);
+  const id=r.button('Reconnect & restart');
+  await Promise.all([r.click(id),r.click(id,'two')]);
+  assert.equal(voices.length,2);
+  assert.deepEqual(starts,['First']);
+  assert.equal(s.panel.payload().embeds[0].author.name,'Reconnecting');
+  r.leave(); // late acknowledgement for the first transport
+  voices[0].emit('error',Error('late'));
+  voices[0].emit('ready');
+  assert.equal(s.connection,voices[1]);
+  voices[1].change('ready');
+  assert.deepEqual(starts,['First','First']);
+  assert.equal(s.current,entry);
+  assert.notEqual(s.current.id,oldId);
+  assert.equal(s.current.requestedBy,'one');
+  assert.equal(s.player.state.resource.playbackDuration,0);
+  assert.equal(s.resumeUntil,undefined);
+  assert.deepEqual(s.history.map(t=>t.name),['Earlier']);
+  await Promise.all([r.click(id),r.click(skip)]);
+  s.player.emit('stateChange',{status:'playing',resource:old},{status:'idle'});
+  t.mock.timers.tick(310000);
+  assert.equal(voices.length,2);
+  assert.equal(s.current.name,'First');
+  assert.deepEqual(s.queue.map(t=>t.name),['Second','Third','Fourth']);
+  assert.ok(!s.closed);
+  s.finish(s.current,'finished');
+  await Promise.resolve();
+  assert.deepEqual(starts,['First','First','Second']);
+  assert.deepEqual(s.history.map(t=>t.name),['First','Earlier']);
+});
+
+test('manual recovery requires the original voice channel, permission and a listener at readiness',async t=>{
+  const r=await room(t),{s,voices,cache,channel,starts}=r;
+  s.enqueue({name:'First'});
+  r.interrupt();
+  r.leave();
+  const id=r.button('Reconnect & restart'),until=s.resumeUntil;
+  cache.set('two',{id:'two',channel:{...channel,id:'other'},channelId:'other'});
+  assert.match(await r.click(id,'two'),/voice channel/);
+  channel.speakable=false;
+  const denied=await r.click(id);
+  assert.equal(denied.flags,MessageFlags.Ephemeral);
+  assert.match(denied.content,/permission/);
+  assert.equal(voices.length,1);
+  channel.speakable=true;
+  assert.match(await r.command('resume'),/Reconnecting/);
+  cache.delete('one');
+  voices[1].change('ready');
+  assert.equal(s.resumeUntil,until);
+  assert.equal(voices[1].state.status,'destroyed');
+  assert.deepEqual(starts,['First']);
+  t.mock.timers.tick(300000);
+  assert.ok(s.closed);
+  assert.equal(s.queue.length,0);
+  assert.equal(s.current,undefined);
+  assert.equal(r.bot.sessions.size,0);
+  assert.match(await r.click(id),/expired/i);
+});
+
+test('a failed manual handoff cannot extend the five-minute deadline or rejoin in a loop',async t=>{
+  const r=await room(t,'connecting'),{s,voices,starts}=r;
+  s.enqueueMany([{name:'Waiting'},{name:'Next'}]);
+  const controller=s.controller;
+  t.mock.timers.tick(20000);
+  assert.equal(controller.signal.aborted,true);
+  const expiry=s.resumeUntil;
+  await r.command('resume');
+  assert.equal(voices.length,2);
+  assert.equal(voices[0].listenerCount('ready'),0);
+  t.mock.timers.tick(20000);
+  assert.equal(s.resumeUntil,expiry);
+  assert.equal(voices[1].state.status,'destroyed');
+  t.mock.timers.tick(279000);
+  await r.command('join');
+  assert.equal(voices.length,3);
+  assert.equal(s.voiceDeadline,expiry);
+  t.mock.timers.tick(1000);
+  assert.ok(s.closed);
+  voices[2].emit('ready');
+  assert.deepEqual(starts,[]);
+  assert.equal(s.reconnect(()=>assert.fail()),false);
+});
+
+test('held tracks cannot auto-retry while disconnected and remain available on return',async t=>{
+  const r=await room(t),{s,voices,starts}=r;
+  s.deferRecording({name:'Temporary',problemCode:'K7_SOURCE'},{},{reason:'Temporary'});
+  await s.advance();
+  r.interrupt();
+  t.mock.timers.tick(90000);
+  assert.equal(s.nextRetry(),Infinity);
+  assert.equal(s.queue[0].batch.held,true);
+  assert.deepEqual(starts,[]);
+  await r.click(r.button('Reconnect'));
+  voices[1].change('ready');
+  t.mock.timers.tick(1);
+  assert.deepEqual(starts,['Temporary']);
+  assert.equal(s.current.batch.automatic,true);
+});
+
+test('removal, server loss and a deliberate stop always discard the queue',async t=>{
+  for(const action of ['manual','removed','kick','move','stop','deleted']){
+    await t.test(action,async t=>{
+      const r=await room(t),{s,voices}=r;
+      s.enqueueMany([{name:'One'},{name:'Two'}]);
+      switch(action){
+        case 'manual':voices[0].change('disconnected',{reason:Reason.Manual});break;
+        case 'removed':
+          voices[0].change('disconnected',{reason:Reason.WebSocketClose,closeCode:4014});
+          t.mock.timers.tick(20000);
+          break;
+        case 'kick':r.leave();break;
+        case 'move':r.interrupt();r.leave('another');break;
+        case 'stop':r.interrupt();await r.command('stop');break;
+        case 'deleted':r.interrupt();r.client.emit(Events.GuildDelete,r.guild);break;
+      }
+      assert.equal(s.closed,true);
+      assert.equal(s.resumeUntil,undefined);
+      assert.equal(s.queue.length,0);
+      assert.equal(s.current,undefined);
+      assert.equal(r.bot.sessions.size,0);
+      t.mock.timers.tick(360000);
+      assert.equal(voices.length,1);
+    });
+  }
+});
+
+test('the installed voice library drops old subscriptions even when its offline adapter fails',async t=>{
+  const {joinVoiceChannel,getVoiceConnection}=await import('@discordjs/voice');
+  const {MusicSession}=await import('../dist/session.js');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+  const guildId='offline-adapter',sent=[];
+  let retired=0;
+  const join=()=>joinVoiceChannel({
+    guildId,channelId:'room',
+    adapterCreator:()=>({
+      sendPayload({d}){
+        sent.push(d.channel_id);
+        if(d.channel_id===null)throw Error('adapter unavailable');
+        return true;
+      },
+      destroy(){retired++;}
+    })
+  });
+  const s=new MusicSession(join(),'room',()=>{});
+  t.after(()=>s.close());
+  s.load=metadata=>({metadata,controller:new AbortController()});
+  s.enqueue({name:'Waiting'});
+  assert.equal(s.player.subscribers.length,1);
+  t.mock.timers.tick(20000);
+  assert.equal(getVoiceConnection(guildId),undefined);
+  assert.equal(s.connection,undefined);
+  assert.equal(s.player.subscribers.length,0);
+  assert.equal(retired,1);
+  assert.equal(s.reconnect(join),true);
+  assert.equal(s.player.subscribers.length,1);
+  assert.equal(getVoiceConnection(guildId),s.connection);
+  s.close();
+  assert.equal(getVoiceConnection(guildId),undefined);
+  assert.equal(s.player.subscribers.length,0);
+  assert.equal(retired,2);
+  assert.deepEqual(sent,['room',null,'room',null]);
+});
+
+test('a late ready event cannot revive a queue once the deadline has passed',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'First'});
+  r.interrupt();
+  await r.command('resume');
+  t.mock.timers.setTime(r.s.resumeUntil+1);
+  r.voices[1].change('ready');
+  assert.equal(r.s.closed,true);
+  assert.deepEqual(r.starts,['First']);
+});
+
+test('interruption preserves a full active queue plus 200 held requests without readmission',async t=>{
+  const r=await room(t),{s}=r;
+  s.enqueue({name:'Interrupted'});
+  for(let i=0;i<200;i++)s.deferRecording({name:'Held '+i,problemCode:'K7_MATCH'},{},{});
+  assert.equal(s.enqueueMany(Array.from({length:200},(_,i)=>({name:'Track '+i}))),true);
+  const ids=s.queue.map(t=>t.id);
+  r.interrupt();
+  assert.equal(s.enqueue({name:'Over capacity'}),false);
+  await r.command('resume');
+  r.voices[1].change('ready');
+  assert.equal(s.current.name,'Interrupted');
+  assert.equal(s.queue.length,400);
+  assert.deepEqual(s.queue.map(t=>t.id),ids);
+  assert.equal(s.queue.filter(t=>t.batch?.held).length,200);
+});
+
+test('only the live voice connection can write the track status after a failed first handshake',async t=>{
+  const r=await room(t,'connecting'),{s,voices,writes}=r;
+  s.enqueue({name:'First'});
+  t.mock.timers.tick(20000);
+  assert.equal(voices[0].listenerCount('ready'),0);
+  await r.command('resume');
+  voices[0].emit('ready');
+  assert.deepEqual(writes,[]);
+  voices[1].change('ready');
+  await Promise.resolve();
+  await s.voiceStatus.sync();
+  assert.deepEqual(writes,['♫ First']);
+  r.interrupt();
+  await s.voiceStatus.sync();
+  assert.deepEqual(writes,['♫ First','Reconnecting · First',null]);
+  s.voiceStatus.observe('Manually set');
+  await r.command('resume');
+  voices[2].change('ready');
+  await s.voiceStatus.sync();
+  assert.deepEqual(writes,['♫ First','Reconnecting · First',null]);
+});
+
+test('searches finishing out of order across a disconnect stay queued until an explicit reconnect',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'Current'});
+  const slow=Promise.withResolvers();
+  r.bot.audio.pick=async query=>query==='A'?slow.promise:{name:query};
+  const first=r.play('one','A'),second=r.play('two','B');
+  await Promise.resolve();
+  r.interrupt();
+  slow.resolve({name:'A'});
+  for(const reply of await Promise.all([first,second])){
+    assert.match(reply,/Queued for reconnect/);
+    assert.match(reply,/Use \/resume/);
+  }
+  assert.deepEqual(r.starts,['Current']);
+  assert.deepEqual(r.s.queue.map(t=>[t.name,t.requestedBy]),[['A','one'],['B','two']]);
+  assert.equal(r.voices.length,1);
+  await r.command('resume');
+  r.voices[1].change('ready');
+  assert.deepEqual(r.starts,['Current','Current']);
+  assert.deepEqual(r.s.queue.map(t=>t.name),['A','B']);
+});
+
+test('stop while reconnecting cancels late ready and search events together',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'Current'});
+  r.interrupt();
+  const gate=Promise.withResolvers();
+  r.bot.audio.pick=async()=>gate.promise;
+  const late=r.play('one','X');
+  await r.command('resume');
+  await r.command('stop');
+  gate.resolve({name:'X'});
+  r.voices[1].emit('ready');
+  assert.match(await late,/Playback stopped/);
+  assert.deepEqual(r.starts,['Current']);
+  assert.equal(r.s.queue.length,0);
+  assert.equal(r.bot.sessions.size,0);
+});

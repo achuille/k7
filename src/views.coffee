@@ -24,7 +24,8 @@ retryLabel = (session,track) ->
 
 # A player can still report Playing while its voice connection is down or
 # its buffer is empty. All three surfaces use the state listeners can hear.
-export playbackState = ({player,current,connection,stats,pendingMusic}) ->
+export playbackState = ({player,current,connection,stats,pendingMusic,resumeUntil,reconnecting}) ->
+  return (if reconnecting then 'Reconnecting' else 'Voice disconnected') if resumeUntil
   {status,rebuffering} = player.state
   if status is 'autopaused' or connection?.state and connection.state.status isnt 'ready'
     return if stats?.disconnects or status in ['playing','paused','autopaused'] then 'Reconnecting' else 'Connecting'
@@ -39,7 +40,24 @@ buttons = (panel,specs...) ->
   components = for [id,text,style=Secondary,disabled=false,emoji] in specs.filter(Boolean)
     {type:ComponentType.Button,style,label:text,custom_id:"k7:#{panel.instance}:#{id}",disabled,emoji:({name:emoji} if emoji)}
   row components...
+interruptedCard = (panel) ->
+  {current,queue,queueRevision,resumeUntil,interruptedAt,reconnecting} = panel.session
+  fields = []
+  if current
+    lines = ["Reconnect to restart this track from the beginning."]
+    lines.unshift "Interrupted at #{clock(interruptedAt/1000)}." if interruptedAt
+    fields.push {name:'Requested by',value:userMention(current.requestedBy),inline:true} if current.requestedBy
+  else lines = ['Reconnect to resume the queue.']
+  lines.push "Queue expires #{time(Math.ceil(resumeUntil/1000),'R')}."
+  if queue.length
+    first = ("#{i+1}. #{trackLabel(song)}"+(if song.batch?.held then ' · On hold' else '') for song,i in queue[...3])
+    fields.push {name:"Queue · #{queue.length}",value:first.join('\n')}
+  action = if reconnecting then 'Reconnecting…' else if current then 'Reconnect & restart' else 'Reconnect'
+  controls = buttons panel,["reconnect:#{queueRevision}",action,Primary,reconnecting],['view:queue:0','Queue'],["stop:#{queueRevision}",'Stop',Danger]
+  card {author:{name:playbackState(panel.session)},color:0xf3b754,title:(label(current.name) if current),url:link(current),description:lines.join(' '),fields},[controls]
+
 export playerCard = (panel) ->
+  return interruptedCard panel if panel.session.resumeUntil
   {player:{state:{status,resource}},current:t,queue,failure,pendingMusic,voiceDeadline} = panel.session
   playback = playbackState panel.session
   stop = "stop:#{panel.session.queueRevision ? 0}"
@@ -167,7 +185,7 @@ export queueCard = (session,view='queue',index=0,selection,notice) ->
   if selection is 'confirm' and tracks.length
     notice = 'Clear the shared queue?'
     notice += ' This includes tracks on hold.' if held.length
-    notice += ' The current track will keep playing.' if current
+    notice += ' The current track will keep playing.' if current and not session.resumeUntil
   result.content = notice or null
   addLinks result,issue
   result

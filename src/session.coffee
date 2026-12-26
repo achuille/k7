@@ -21,20 +21,22 @@ failureText = new Map [
   ['K7_DECODE','Invalid audio file']
 ]
 RETRY_MS = 45000
+VOICE_TIMEOUT = 20000
+QUEUE_GRACE = 5 * 60 * 1000
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
     @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0}
     @bindVoice()
     @player.on 'buffer', (empty) =>
-      return if @closed
+      return if @closed or @resumeUntil
       @stats.stalls++ if empty
       @changed()
     @player.on 'stateChange', ({resource, status: previous}, {status}) =>
-      return if @closed
+      return if @closed or @resumeUntil
       @changed()
       if status is 'idle'
-        return unless @current and resource?.metadata is @current
+        return unless @current and resource?.metadata is @current and resource.controller is @controller
         # FFmpeg can finish several seconds ahead of the actual Opus output.
         drained = resource.complete and resource.playbackDuration and not resource.playStream.readableLength
         @current.retried = resource.retried
@@ -87,22 +89,72 @@ export class MusicSession
   # One deadline across all steps of a handshake, even if Discord keeps changing states.
   watchVoice: =>
     return if @closed or @voiceTimer
-    @voiceDeadline = Date.now()+20000
-    @voiceTimer = setTimeout(@close,20000).unref()
-  voiceReady: => @clearHandshake()
+    @voiceDeadline = Math.min Date.now()+VOICE_TIMEOUT,@resumeUntil or Infinity
+    @voiceTimer = setTimeout(@interruptVoice,@voiceDeadline-Date.now()).unref()
+  interruptVoice: =>
+    return if @closed
+    return @close() if @voiceBlocked or not (@current or @queue.length)
+    # Keep accepted requests but release the decoder, preload and transport.
+    # A failed manual join never extends the original grace period.
+    unless @resumeUntil
+      @interruptedAt = @player.state.resource?.playbackDuration
+      @resumeUntil = Date.now()+QUEUE_GRACE
+      @resumeTimer = setTimeout(@close,QUEUE_GRACE).unref()
+    @reconnecting = false
+    @leavingVoice = true
+    @touchQueue()
+    @releaseVoice()
+    @connection = undefined
+    @changed()
+  reconnect: (join) ->
+    return false if @closed or not @resumeUntil or @reconnecting
+    if Date.now() >= @resumeUntil
+      @close()
+      return false
+    connection = join()
+    return false if connection.state.status is Voice.Destroyed
+    try connection.subscribe @player
+    catch err
+      connection.destroy()
+      throw err
+    @connection = connection
+    @reconnecting = true
+    @touchQueue()
+    @bindVoice()
+    @voiceReady() if connection.state.status is Voice.Ready
+    @changed()
+    true
+  voiceReady: =>
+    @clearHandshake()
+    @voiceBlocked = @leavingVoice = false
+    unless @reconnecting
+      @advance() unless @current
+      return
+    return @close() if Date.now() >= @resumeUntil
+    return @interruptVoice() unless @hasAudience()
+    clearTimeout @resumeTimer
+    @resumeUntil = @resumeTimer = @interruptedAt = @reconnecting = undefined
+    if @current
+      # Reopen the interrupted entry once, ahead of any later requests.
+      Object.assign @current, id:crypto.randomUUID(), warmed:false
+      @queue.unshift @current
+      @current = undefined
+    @advance()
+    @changed()
   recoverConnection: =>
-    return if @closed or @connection.state.status isnt Voice.Disconnected
+    return if @closed or @connection?.state.status isnt Voice.Disconnected
     {reason,closeCode} = @connection.state
     return @close() if reason is Disconnect.Manual
     @watchVoice()
-    return if closeCode in [4014,4021,4022] or @rejoinTimer
+    @voiceBlocked = true if closeCode in [4014,4021,4022]
+    return if @voiceBlocked or @rejoinTimer
     # A rejected gateway payload can leave the connection in Disconnected
     # without another event. Never send a second join during a handshake.
     @rejoins ?= 0
     return if @rejoins >= 4
     @rejoins++
     try accepted = @connection.rejoin()
-    catch then @close()
+    catch then return @interruptVoice()
     if accepted is false and not @closed and @connection.state.status is Voice.Disconnected and @rejoins < 4
       @rejoinTimer = setTimeout((=>
         @rejoinTimer = undefined
@@ -147,6 +199,7 @@ export class MusicSession
     resource
   active: (resource) -> resource is @player.state.resource and not resource.controller.signal.aborted
   prime: ->
+    return if @resumeUntil
     next = @queue[0]
     return if next and @prepared?.metadata is next
     @takeIntro() if @prepared
@@ -179,11 +232,12 @@ export class MusicSession
     @history.unshift Object.fromEntries HISTORY_KEYS.map (key) => [key, @current[key]]
     @history.splice 20
   playLabel: (next) ->
+    return 'Queued for reconnect' if @resumeUntil
     return 'Play' if not @current and (not @queue.length or held @queue[0])
     if next then 'Playing next' else 'Queued'
   resumeBatch: (id) ->
     next = @queue[0]
-    return false if @closed or @current or not held(next) or next.id isnt id
+    return false if @closed or @resumeUntil or @current or not held(next) or next.id isnt id
     Object.assign next.batch, held:false, failures:0
     @queueChanged()
   enqueue: (track, notify, next = false) -> @enqueueMany [track], notify, next
@@ -232,9 +286,10 @@ export class MusicSession
     entry
 
   advance: ->
-    return if @closed or @current
+    return if @closed or @resumeUntil or @current
     clearTimeout @idleTimer
     clearTimeout @retryTimer
+    return if @stats.disconnects and @connection.state.status isnt Voice.Ready
     if not @queue.length or held @queue[0]
       @scheduleRetry()
       @idleTimer = setTimeout((=> @close() unless @hasAudience()), 120000) unless @hasAudience()
@@ -265,13 +320,14 @@ export class MusicSession
         first = entry
     first
   nextRetry: (track) ->
-    return Infinity unless @hasAudience()
+    return Infinity if @resumeUntil or not @hasAudience()
     retryAt(track or @nextRetryEntry())
   scheduleRetry: ->
     earliest = @nextRetry()
     return unless Number.isFinite earliest
     @retryTimer = setTimeout((=>
-      return if @closed or @current or not @hasAudience()
+      return if @closed or @resumeUntil or @current or not @hasAudience()
+      return if @connection and @connection.state.status isnt Voice.Ready
       # Let a new request finish before retrying an older failure.
       return @pendingMusic.then(=> @advance()) if @pendingMusic
       # Split out only the due tracks. Keep other failures available for manual retry.
@@ -300,7 +356,7 @@ export class MusicSession
       @queue.sort (a,b) -> activeFirst(a,b) or (a.batch is batch) - (b.batch is batch)
       @takeIntro() if @prepared and @prepared.metadata isnt @queue[0]
   finish: (track, outcome, seamless = false) ->
-    return unless track and track is @current
+    return if @resumeUntil or not track or track isnt @current
     @touchQueue()
     failed = outcome in ['recording','voice']
     if failed
@@ -344,6 +400,8 @@ export class MusicSession
   close: =>
     return if @closed
     Object.assign this, closed: true, current: undefined
+    clearTimeout @resumeTimer
+    @resumeUntil = @reconnecting = undefined
     @queue.length = 0
     @releaseVoice()
     @changed()

@@ -32,25 +32,25 @@ export class VoicePanel
     delete issue.loadingLinks
     @update() if issue.links.length and not @session.closed
   update: (immediate=false) ->
-    {closed,current,player} = @session
+    {closed,current,player,resumeUntil} = @session
     [@bumpTimer,@returnTimer].forEach(clearTimeout) if closed
-    if closed or @entry isnt current
+    if closed or resumeUntil or @entry isnt current
       @coverRequest?.abort()
       @coverRequest = @cover = undefined
       @entry = current
-    @loadCover current if not closed and current and not @coverRequest and player.state.status is 'playing'
+    @loadCover current if not closed and not resumeUntil and current and not @coverRequest and player.state.status is 'playing'
     return @dirty = true if @running
     clearTimeout @timer if immediate
     @timer = setTimeout(@render,(if immediate or not @message then 0 else 150)) if immediate or not @timer
   payload: (replace=false) ->
     card = playerCard(this)
     {current,queue,pendingMusic,failure,closed} = @session
-    unless closed or current or pendingMusic
+    unless closed or @session.resumeUntil or current or pendingMusic
       issue = if queue[0]?.batch?.held then queue[0].issue or queue[0].batch.problem else failure
       if issue
         @loadLinks issue
         addLinks card,issue
-    card.content = @notice or null
+    card.content = (if @session.resumeUntil then null else @notice or null)
     card.components = [] if @session.closed
     card.embeds[0].thumbnail = {url:"attachment://#{@cover.name}"} if @cover
     if @cover isnt @uploaded or @cover and (replace or not @message)

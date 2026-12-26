@@ -305,6 +305,43 @@ for(const wait of ['join acknowledgement','play voice lookup']){
   }
 }
 
+for(const wait of ['acknowledgement','voice lookup']){
+  test('a concurrent /join in the same room retains the first /play during '+wait,async t=>{
+    const r=await room(t);
+    await r.command('stop');
+    const gate=Promise.withResolvers(),entered=Promise.withResolvers(),listener=r.cache.get('one');
+    const delay=()=>{entered.resolve();return gate.promise;};
+    r.bot.audio.pick=async name=>({name});
+    if(wait==='voice lookup'){
+      r.cache.delete('one');
+      r.guild.voiceStates.fetch=delay;
+    }
+    const first=r.interact('one',{commandName:'play',channel:{id:'early'},channelId:'early',
+      options:{getString:name=>name==='query'?'X':null},...(wait==='acknowledgement'?{deferReply:delay}:{})});
+    await entered.promise;
+    await r.command('join','two');
+    const live=r.bot.sessions.get(r.guild.id);
+    t.after(()=>live.close());
+    r.prepare(live);
+    live.connection.change('ready');
+    const second=wait==='acknowledgement'?r.play('two','Y'):undefined;
+    await new Promise(resolve=>setImmediate(resolve));
+    const before=live.current;
+    r.cache.set('one',listener);
+    gate.resolve(listener);
+    const [reply]=await Promise.all([first,second]);
+    assert.equal(before,undefined);
+    assert.match(reply,/Play.*X/);
+    assert.equal(live.current.name,'X');
+    assert.equal(live.current.requestedBy,'one');
+    assert.deepEqual(live.queue.map(t=>t.name),second?['Y']:[]);
+    assert.equal(live.panel.channel.id,'text');
+    assert.equal(live.requestTail,undefined);
+    assert.equal(live.pendingMusic,undefined);
+    assert.equal(r.voices.length,2);
+  });
+}
+
 test('opening, controlling and closing a player use the guild that owns the voice cache',async t=>{
   const r=await room(t);
   await r.command('stop');

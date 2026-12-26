@@ -125,6 +125,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
     previous = sessions.get guild.id
     return previous if previous?.channelId is channel.id
     checkMove previous,channel
+    pending = starts.get guild.id
     voice = openVoice guild,channel,previous?.connection
     throw Error(voiceUnavailable) if voice.state.status is 'destroyed'
     remove = ->
@@ -144,6 +145,11 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
     s.voiceStatus = new VoiceStatus channel,s,statusCleanups,statusKey(guild.id,channel.id)
     s.hasAudience = -> guild.voiceStates.cache.some (state) -> state.channelId is channel.id and state.id isnt client.user.id and not state.member?.user.bot
     sessions.set guild.id,s
+    # A concurrent /join can open this channel before the first /play is
+    # acknowledged. Carry its place in line over to the new player as well.
+    if pending and pending.previous is previous and pending.voiceId is channel.id
+      admitRequests pending,s
+      starts.delete guild.id
     s.advance()
     s
   announce = (i,s,text) ->
@@ -180,10 +186,15 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
       q = "album #{q}" if modal is 'album' and not /^album\s/i.test(q)
       pos = options?.getString('position')
       next = if pos then pos is 'next' else req.next or modal is 'next'
-      # A search in a different voice channel must not take over an idle
-      # player, its history or its panel until a track can actually be added.
+      # An uncached voice lookup may have outlasted a join to the same room.
+      # Stop and guild removal cancel the opening before it can be adopted.
+      if not previous and opening.get(guild.id)?.has(order)
+        joined = sessions.get guild.id
+        previous = joined if joined?.channelId is voiceId
       throw Error(requestExpired) unless samePlayer guild,previous,order
       s = previous if previous?.channelId is voiceId
+      # A search in a different voice channel must not take over an idle
+      # player, its history or its panel until a track can actually be added.
       unless s
         throw Error(wrongChannel) if sourceSession
         checkMove previous,voice.channel
@@ -203,10 +214,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
           throw Error(requestExpired) unless starts.get(guild.id) is pending
           throw Error(wrongChannel) if previous?.queueRevision isnt pending.revision or previous?.panel.placement > order
           checkMove previous,voiceOf(i).channel
-      join = ->
-        s = connect i,voiceOf(i).channel
-        admitRequests pending,s
-        starts.delete guild.id
+      join = -> s = connect i,voiceOf(i).channel
       findTracks = (showSearch) ->
         throw Error(requestExpired) unless await ack
         validate()

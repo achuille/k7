@@ -17,7 +17,7 @@ Try `/play Jane Remover Revengeseekerz` and choose **Album**. If the song and al
 | `/artist` | Kraftwerk |
 | `/playlist` | A public Spotify, Apple Music, YouTube or SoundCloud link |
 
-To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
+To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**.
 
 Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. K7 keeps the displayed song metadata for one minute. If a selected album stops responding, K7 checks the other catalog for the same edition.
 
@@ -27,9 +27,25 @@ K7 resolves each recording separately. It matches whole albums on YouTube Music 
 
 Once a recording has played in full, K7 remembers its page and skips the search next time. If YouTube refuses searches, K7 pauses them and asks the other sources first.
 
-If a track fails, K7 keeps it at the end of the queue and continues with the next track. Up to 200 held tracks can wait without using any of the 200 slots for new requests. The player shows the next automatic retry and any available listening links. These links open the service outside Discord.
+## Share the queue
 
-When the active queue finishes and someone is listening, K7 retries temporary failures once after at least 45 seconds. Choose **Retry** to try a group again, or open **Queue**, select a track and choose **Retry track**. K7 pauses during a voice interruption and gives Discord up to 20 seconds to reconnect.
+While you’re in K7’s voice channel, open **Queue** on the player or type `/queue` in chat. Only you see your page and selection. Changes to the order apply to everyone, and the public player stays on the current track. Each action updates your view. Choose **Refresh** to see other listeners’ changes or **Done** to dismiss the list.
+
+- Select a track to see who requested it, then choose **Play next** or **Remove**. **Shuffle** mixes only the upcoming tracks and leaves tracks on hold in order.
+- Open **History** or type `/history` to add one of the last 20 tracks again.
+- **Clear queue** and `/clear` ask for confirmation before removing all upcoming and held tracks. The current track stays. If the queue changes before you confirm, review it again. Use `/stop` to end the session.
+
+## Recover playback
+
+If a recording fails, K7 moves it to **On hold** and continues with the next track. Up to 200 held tracks can wait without using any of the 200 slots for new requests. Open **On hold** to see what went wrong, follow any available listening links or choose **Retry track** for one song. When the player offers **Retry**, it retries the displayed group.
+
+K7 retries temporary failures automatically once, after at least 45 seconds. It waits for the active queue and any pending searches to finish, and for someone to be listening. The player shows the next retry even while other tracks are playing.
+
+During buffering or a voice interruption, the player hides the estimated end time and keeps the track clock visible when the duration is known. K7 gives Discord up to 20 seconds to restore the connection and continue from the same position.
+
+If the connection times out, K7 keeps the interrupted track and queue in memory for **five minutes**. In the original voice channel, choose **Reconnect & restart** (or **Reconnect** if no track was playing), `/resume` or `/join`. The interrupted track starts from the beginning. New requests wait for reconnection. Another failed attempt does not extend the deadline.
+
+Stopping K7, moving or removing it from voice, restarting the bot or letting the deadline expire ends the session and discards the queue.
 
 ## Local recordings
 
@@ -48,7 +64,9 @@ cp .env.example .env
 
 Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file path to keep remembered recordings after a restart. On first launch, K7 prints an invite link that requests Administrator access. Review the permissions before inviting it.
 
-Run `npm test` to check playback and commands offline. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
+After `npm ci`, run `npm run test:queue` to check commands, simultaneous edits, queue limits and voice recovery offline. The tests use simulated Discord interactions, track metadata and controlled timers. They require no bot credentials, audio or FFmpeg.
+
+Run `npm test` for the full offline suite, including audio playback. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
 
 ## Home Assistant OS
 

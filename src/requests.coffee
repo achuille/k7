@@ -11,17 +11,24 @@ export admitRequests = (pending,session) ->
   session.requestTail = pending.requestTail
   session.pendingMusic = pending.pendingMusic
 
-export inRequestOrder = (session,lookup,commit,quiet=false) ->
-  # Private requests still reserve their place and survive voice interruptions.
-  # Only public searches appear on the player while waiting for a result.
-  refresh = -> session.panel?.update() unless quiet or session.current or session.closed
-  turn = session.requestTail = Promise.allSettled [session.requestTail,Promise.resolve().then(lookup)]
-  session.pendingMusic = turn unless quiet
-  refresh()
+export inRequestOrder = (session,lookup,commit,startQuietly=false) ->
+  # Reserve the turn immediately. Public searches can be acknowledged in
+  # either order, so each announces and clears only its own pending work.
+  refresh = (s) -> s.panel?.update() unless s.current or s.closed
+  announced = false
+  showSearch = ->
+    return if announced
+    announced = true
+    active = session.admitted or session
+    active.pendingMusic = (active.pendingMusic ? 0) + 1
+    refresh active if active.pendingMusic is 1
+  turn = session.requestTail = Promise.allSettled [session.requestTail,Promise.resolve().then(-> lookup showSearch)]
+  showSearch() unless startQuietly
   [,result] = await turn
   session = session.admitted or session
   session.requestTail = undefined if session.requestTail is turn
-  session.pendingMusic = undefined if session.pendingMusic is turn
-  refresh()
+  if announced and --session.pendingMusic is 0
+    session.pendingMusic = undefined
+    refresh session
   throw result.reason if result.status is 'rejected'
   commit result.value

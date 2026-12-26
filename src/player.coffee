@@ -174,10 +174,11 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         s = connect i,voiceOf(i).channel
         admitRequests pending,s
         starts.delete guild.id
-      findTracks = ->
+      findTracks = (showSearch) ->
         throw Error(requestExpired) unless await ack
         validate()
         join() unless s or previous
+        showSearch() unless privateAdd
         if s and not privateAdd
           prepareDecoder() unless s.current or s.resumeUntil
           s.panel.show()
@@ -204,7 +205,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         if entry?.resolving and caption = await pageTitle(first.external).catch(->)
           entry.describe({...caption,resolving:false}) if entry.resolving and not s.closed
         prefix+trackLabel(entry or first)
-      message = await inRequestOrder s or pending,findTracks,commit,privateAdd
+      message = await inRequestOrder s or pending,findTracks,commit,true
       message += '\nUse /resume to reconnect.' if s.resumeUntil and not s.reconnecting
       remember guild.id,q unless privateAdd or url q
       respond message,s

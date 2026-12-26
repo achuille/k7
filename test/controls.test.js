@@ -954,6 +954,47 @@ for(const reason of ['other text channel','retired player','expired acknowledgem
   });
 }
 
+for(const commandName of ['play','album','artist','playlist']){
+  test('an expired /'+commandName+' leaves the idle player unchanged even during acknowledgement',async t=>{
+    const r=room(),ack=Promise.withResolvers(),{s,panel}=r;
+    s.current=undefined;
+    s.player.state.status='idle';
+    s.clearQueue();
+    const update=t.mock.method(panel,'update');
+    const pending=r.interact('one',{commandName,options:{getString:name=>name==='position'?null:'Q'},
+      deferReply:()=>ack.promise});
+    await flush();
+    const during=panel.payload().embeds[0].author.name;
+    ack.reject(Object.assign(Error('Unknown interaction'),{code:10062}));
+    assert.equal(await pending,undefined);
+    assert.equal(during,'Ready');
+    assert.equal(update.mock.callCount(),0);
+    assert.equal(s.pendingMusic,undefined);
+    assert.equal(s.requestTail,undefined);
+  });
+}
+
+test('reversed acknowledgements keep the later search visible when the first request finishes',async t=>{
+  const r=room(),ack=Promise.withResolvers(),lookup=Promise.withResolvers(),entered=Promise.withResolvers();
+  t.mock.method(r.audio,'pick',async q=>{
+    if(q==='B'){entered.resolve();return lookup.promise;}
+    return {name:q};
+  });
+  const play=(query,extra)=>r.interact('one',{commandName:'play',
+    options:{getString:name=>name==='query'?query:null},...extra});
+  const first=play('A',{deferReply:()=>ack.promise}),second=play('B');
+  await entered.promise;
+  assert.ok(r.s.pendingMusic);
+  ack.resolve();
+  await first;
+  assert.ok(r.s.pendingMusic);
+  lookup.resolve({name:'B'});
+  await second;
+  assert.deepEqual(r.s.queue.slice(-2).map(t=>t.name),['A','B']);
+  assert.equal(r.s.pendingMusic,undefined);
+  assert.equal(r.s.requestTail,undefined);
+});
+
 test('only an accepted public /play moves an existing player to the request channel',async t=>{
   const r=room();
   const pick=t.mock.method(r.audio,'pick',async()=>{throw Error('offline');});

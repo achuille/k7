@@ -7,9 +7,9 @@ defs = [
   ['playlist', 'Play a public playlist', 'Spotify, Apple Music, YouTube or SoundCloud playlist link'],
   ['skip', 'Skip the current song'], ['stop', 'Stop playback and clear the queue'],
   ['join', 'Bring the player to your voice channel'], ['pause', 'Pause playback'],
-  ['resume', 'Resume playback'], ['queue', 'Show the queue'],
-  ['shuffle', 'Shuffle the upcoming songs'], ['clear', 'Remove all upcoming songs'],
-  ['nowplaying', 'Show the current track and player'], ['history', 'Browse the last 20 tracks and add one again'],
+  ['resume', 'Resume playback'], ['queue', 'Browse the shared queue privately'],
+  ['shuffle', 'Shuffle upcoming songs without moving tracks on hold'], ['clear', 'Review and clear all upcoming and held tracks'],
+  ['nowplaying', 'Show the current track and player'], ['history', 'Privately browse the last 20 tracks and add one again'],
   ['status', 'Toggle the track title in the voice channel status'],
 ]
 export commands = new Map

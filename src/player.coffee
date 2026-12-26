@@ -6,7 +6,8 @@ import { PublicAudio } from './external.js'
 import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest, resolveCollection, catalogSong, pageTitle } from './collections.js'
 import { MusicSession } from './session.js'
 import { commands } from './commands.js'
-import { trackLabel, skipMessage, link } from './views.js'
+import { trackLabel, skipMessage } from './views.js'
+import { openQueue, browseQueue } from './queue.js'
 import { VoiceStatus } from './status.js'
 import { addModal, VoicePanel } from './panel.js'
 import { parsePlayRequest, inRequestOrder } from './requests.js'
@@ -132,7 +133,6 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   whisper = (i,content) -> i.reply {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
   controls =
     shuffle: (s) -> if count = s.shuffle() then "Shuffled #{count} tracks." else 'Add at least two upcoming tracks.'
-    clear: (s) -> if s.clearQueue() then 'Queue cleared.' else 'Queue empty.'
     pause: (s) -> if s.player.pause() then 'Paused' else 'Nothing to pause.'
     resume: (s) ->
       next = s.queue[0]
@@ -163,36 +163,41 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         return reply i,"Joined #{channel}."
       return reply(i,'Nothing playing.') unless s
     else
-      [,instance,action,param,target,extra] = i.customId.split ':'
-      return i.reply(expired) unless s and s.panel.instance is instance
-      return i.reply(wrongChannel) unless channel?.id is s.channelId
+      [,instance,action,param,target] = i.customId.split ':'
+      reject = (text) -> if action is 'list' then whisper(i,text) else i.reply(text)
+      return reject(expired) unless s and not s.closed and s.panel.instance is instance
+      return reject(wrongChannel) unless channel?.id is s.channelId
       if i.isModalSubmit()
         return if action is 'submit' and param in ['next','add','album'] then play(i,param is 'next',param is 'album') else i.reply(expired)
     {panel,current,queue,player} = s
     if panelAction
+      if action is 'list'
+        return browseQueue i,s,makeTrack, -> not s.closed and sessions.get(i.guildId) is s and voiceOf(i)?.channelId is s.channelId
       return i.deferUpdate() if i.message?.id and panel.message?.id and i.message.id isnt panel.message.id
       return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId),action is 'album')) if action in ['add','next','album']
       return i.deferUpdate() if action in ['skip','pause','resume'] and param isnt current?.id
       return i.deferUpdate() if action is 'pause' and player.state.status isnt 'playing'
       return i.deferUpdate() if action is 'resume' and player.state.status isnt 'paused'
-      if action in ['clear','shuffle','stop'] and param isnt String(s.queueRevision ? 0)
+      if action is 'stop' and param isnt String(s.queueRevision ? 0)
         panel.update true
         return whisper i,'Queue changed. Check the player and try again.'
       next = queue[0] unless queue[0]?.batch?.held
       if action is 'skip' and target isnt (next?.id or 'end')
         panel.update true
         return whisper i,if next then "Queue changed · Next up · #{trackLabel(next)}" else 'Queue changed · No next track.'
-      return i.deferUpdate() if action in ['promote','remove','replay'] and (not target or target isnt panel.selection)
-    else panel.follow i.channel
+      return openQueue(i,s,param) if action is 'view' and param in ['queue','held','history']
+    else
+      return openQueue(i,s,cmd) if cmd in ['queue','history']
+      return openQueue(i,s,'queue','confirm') if cmd is 'clear'
+      panel.follow i.channel
     switch action
       when 'stop'
         s.close()
         return reply(i,'Stopped playback.') unless panelAction
       when 'continue'
         panel.show() if s.resumeBatch param
-      when 'view' then panel.show param,Number(target) or 0,(if extra is 'select' then i.values[0] else extra)
-      when 'queue','history','nowplaying'
-        panel.show if cmd is 'nowplaying' then 'player' else cmd
+      when 'nowplaying'
+        panel.show()
         panel.bump true
         await i.deferReply()
         return i.deleteReply().catch(->)
@@ -200,20 +205,9 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         return reply(i,'You need permission to set the voice status.') unless channel.permissionsFor(i.user.id)?.has(PermissionFlagsBits.SetVoiceChannelStatus)
         await i.deferReply()
         return i.editReply await s.voiceStatus.toggle()
-      when 'promote','remove'
-        entry = s.remove target,action is 'promote'
-        verb = if action is 'remove' then 'Removed' else 'Up next'
-        panel.show 'queue',Number(param),null,(if entry then "#{verb} · #{trackLabel(entry)}" else 'That track has left the queue.')
-      when 'replay'
-        entry = s.history.find (t) -> t.id is target
-        return i.reply('Track expired.') unless entry
-        label = s.playLabel()
-        ok = s.enqueue {...makeTrack(link(entry) or entry.name),name:entry.name,requestedBy:i.user.id}
-        panel.show 'player',0,null,(if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.')
-      when 'pause','resume','skip','clear','shuffle'
-        return i.deferUpdate() if panelAction and action is 'clear' and panel.selection isnt 'confirm'
+      when 'pause','resume','skip','shuffle'
         notice = controls[action] s
-        panel.show (if panelAction and action in ['shuffle','clear'] then 'queue' else 'player'),0,null,(notice if panelAction and action not in ['pause','resume'])
+        panel.show(notice if panelAction and action is 'skip')
         return reply(i,notice) unless panelAction
       else return i.reply expired
     i.deferUpdate()

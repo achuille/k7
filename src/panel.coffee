@@ -1,7 +1,7 @@
 import {listeningLinks} from './catalog-search.js'
-import {ComponentType,TextInputStyle,ButtonStyle} from 'discord.js'
+import {ComponentType,TextInputStyle} from 'discord.js'
 import {discFor} from './artwork.js'
-import {playerCard,queueCard,row} from './views.js'
+import {playerCard,addLinks,row} from './views.js'
 export class VoicePanel
   constructor: (@channel,@session) ->
     Object.assign this,instance:crypto.randomUUID()[...12],retries:0
@@ -15,9 +15,9 @@ export class VoicePanel
     return @bumpTimer = setTimeout((=> @bump true),420).unref() unless immediate
     @revision = Symbol()
     @update()
-  show: (@view='player',@page=0,@selection,@notice) ->
+  show: (@notice) ->
     clearTimeout @returnTimer
-    @returnTimer = setTimeout((=> @show()),(if @notice then 8000 else 45000)).unref() if @notice or @view isnt 'player'
+    @returnTimer = setTimeout((=> @show()),8000).unref() if @notice
     @update true
   loadCover: (track) ->
     request = @coverRequest = new AbortController()
@@ -27,8 +27,9 @@ export class VoicePanel
     @update()
   loadLinks: (issue) ->
     return unless issue?.artist and issue.title and issue.duration and not issue.links
-    issue.links = []
-    issue.links = await listeningLinks(issue,AbortSignal.timeout(1600)).catch(-> [])
+    issue.loadingLinks ?= listeningLinks(issue,AbortSignal.timeout(1600)).catch(-> [])
+    issue.links = await issue.loadingLinks
+    delete issue.loadingLinks
     @update() if issue.links.length and not @session.closed
   update: (immediate=false) ->
     {closed,current,player} = @session
@@ -42,18 +43,13 @@ export class VoicePanel
     clearTimeout @timer if immediate
     @timer = setTimeout(@render,(if immediate or not @message then 0 else 150)) if immediate or not @timer
   payload: (replace=false) ->
-    card = if @view in ['queue','history'] then queueCard(@session,@view,@page,@selection) else playerCard(this)
+    card = playerCard(this)
     {current,queue,pendingMusic,failure,closed} = @session
-    if not closed and @view is 'queue'
-      issue = queue.find((t) => t.id is @selection and t.batch?.held)?.issue
-    else if not closed and @view isnt 'history' and not current and not pendingMusic
+    unless closed or current or pendingMusic
       issue = if queue[0]?.batch?.held then queue[0].issue or queue[0].batch.problem else failure
-    if issue
-      @loadLinks issue
-      if issue.links?.length
-        links = for {label,url} in issue.links
-          {type:ComponentType.Button,style:ButtonStyle.Link,label:"Open in #{label}",url}
-        card.components.push row links...
+      if issue
+        @loadLinks issue
+        addLinks card,issue
     card.content = @notice or null
     card.components = [] if @session.closed
     card.embeds[0].thumbnail = {url:"attachment://#{@cover.name}"} if @cover

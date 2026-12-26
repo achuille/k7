@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { openAudio, crossfade } from '../dist/audio.js';
 import { VoicePanel, addModal } from '../dist/panel.js';
+import { queueCard } from '../dist/views.js';
 import { remember, suggestions } from '../dist/suggestions.js';
 
 test('crossfade overlaps two three-second tracks for two seconds', { timeout: 10000 }, async (t) => {
@@ -77,8 +78,8 @@ test('the public player has queue controls, no footer, and disappears when stopp
   assert.equal(card.embeds[0].footer, undefined);
   assert.equal(card.components.length,2);
   assert.equal(card.components.at(-1).components.at(-1).label,'Queue · 2');
-  panel.view='queue';
-  assert.deepEqual(panel.payload().components[1].components[0].options.map(x=>x.value),['a','b']);
+  assert.deepEqual(queueCard(session).components[1].components[0].options.map(x=>x.value),['a','b']);
+  assert.deepEqual(panel.payload().components,card.components);
   assert.ok(card.embeds[0].fields.some(f=>f.name==='Requested by'));
   let deletes = 0;
   panel.message = {delete:async()=>{deletes++}};

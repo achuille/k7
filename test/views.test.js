@@ -72,22 +72,23 @@ test('channel status preserves existing values and yields to a manual change',as
   assert.equal(writes.length,2);
 });
 
-test('one live panel uses one selector and only shows actions for the chosen track',()=>{
+test('the private queue shows actions for just the selected track and leaves the player intact',()=>{
   const s=example(), panel=s.panel;
-  panel.view='queue';
-  const base=panel.payload();
+  const before=panel.payload(),base=queueCard(s);
   assert.equal(base.embeds.length,1);
   assert.equal(base.components.flatMap(r=>r.components).filter(c=>c.options).length,1);
-  assert.ok(base.components[0].components.some(c=>c.label==='Back to player'));
+  assert.ok(base.components[0].components.some(c=>c.label==='Refresh'));
   const entry=s.queue[4];
-  panel.selection=entry.id;
-  const actions=panel.payload().components.at(-1).components;
+  const selected=queueCard(s,'queue',0,entry.id);
+  const actions=selected.components.at(-1).components;
   assert.deepEqual(actions.map(b=>b.label),['Play next','Remove']);
   assert.ok(actions.every(b=>b.custom_id.endsWith(entry.id)));
+  assert.match(selected.embeds[0].description,/Requested by <@123>/);
+  assert.deepEqual(selected.allowedMentions.parse,[]);
+  assert.deepEqual(panel.payload().components,before.components);
   s.remove(entry.id);
-  assert.ok(!panel.payload().components.at(-1).components.some(b=>b.label==='Remove'));
-  panel.selection='confirm';
-  assert.equal(panel.payload().components.at(-1).components[0].label,'Cancel');
+  assert.ok(!queueCard(s,'queue',0,entry.id).components.at(-1).components.some(b=>b.label==='Remove'));
+  assert.equal(queueCard(s,'queue',0,'confirm').components.at(-1).components[0].label,'Cancel');
 });
 
 test('burst of commands publishes one replacement and retires the previous player only after success',async t=>{
@@ -146,4 +147,44 @@ test('the live player offers albums directly and a temporary wait does not look 
   s.queue.push({name:'Other',id:'other',batch:{held:true,catalog:true},retryAt:Date.now()+45000});
   assert.notEqual(p.payload().embeds[0].author.name,'Trying again soon');
   assert.match(queueCard(s,'queue',0,'other').embeds[0].description,/automatic retry/);
+});
+
+test('full queues, held issues and replay fit component and embed limits with unique IDs',()=>{
+  const s=example();
+  s.hasAudience=()=>true;
+  s.queueRevision=Number.MAX_SAFE_INTEGER;
+  s.history=s.queue.slice(0,20);
+  s.queue.push(...s.queue.map((track,i)=>({
+    ...track,id:crypto.randomUUID(),batch:{held:true},
+    catalogUrl:'https://example.com/'+'a'.repeat(500)+'/'+i,
+    issue:{reason:'Incomplete audio',links:[{label:'Example',url:'https://example.com/'}]}
+  })));
+  const validate=payload=>{
+    const all=payload.components.flatMap(r=>r.components);
+    const ids=all.map(c=>c.custom_id).filter(Boolean);
+    assert.equal(new Set(ids).size,ids.length);
+    assert.ok(ids.every(id=>id.length<=100));
+    assert.ok(payload.components.length<=5);
+    assert.ok(payload.components.every(r=>r.components.length<=5));
+    assert.ok(all.every(c=>!c.label||c.label.length<=80));
+    assert.ok(payload.embeds[0].description.length<=4096);
+    assert.ok(payload.embeds[0].description.isWellFormed());
+    assert.deepEqual(payload.allowedMentions.parse,[]);
+  };
+  for(const [view,tracks] of [['queue',s.queue],['held',s.queue.slice(200)],['history',s.history]]){
+    const ids=[];
+    for(let page=0;page<tracks.length/10;page++){
+      const base=queueCard(s,view,page);
+      validate(base);
+      const options=base.components[1].components[0].options;
+      ids.push(...options.map(o=>o.value));
+      const selected=queueCard(s,view,page,options.at(-1).value);
+      validate(selected);
+      assert.match(selected.embeds[0].description,new RegExp('▸ '+(page+1)*10+'\\.'));
+      if(view==='held')assert.equal(selected.components.at(-1).components[0].label,'Open in Example');
+    }
+    assert.deepEqual(ids,tracks.map(t=>t.id));
+  }
+  validate(queueCard(s,'queue',39,'confirm'));
+  validate(s.panel.payload());
 });

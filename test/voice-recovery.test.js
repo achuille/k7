@@ -606,10 +606,10 @@ async function pendingSearch(t,r,query){
   // exactChoice consults both catalogs before audio.pick. Give each test its
   // own query so a cached promise cannot hide a missing mock or skip this step.
   const catalogs=t.mock.method(globalThis,'fetch',async()=>Response.json({results:[],data:[]}));
-  const gate=Promise.withResolvers();
-  const pick=t.mock.method(r.bot.audio,'pick',()=>gate.promise);
+  const gate=Promise.withResolvers(),started=Promise.withResolvers();
+  const pick=t.mock.method(r.bot.audio,'pick',()=>{started.resolve();return gate.promise;});
   const pending=r.play('one',query);
-  await new Promise(resolve=>setImmediate(resolve));
+  await Promise.race([started.promise,pending]);
   assert.deepEqual(new Set(catalogs.mock.calls.map(c=>new URL(c.arguments[0]).hostname)),
     new Set(['itunes.apple.com','api.deezer.com']));
   assert.deepEqual(pick.mock.calls.map(c=>c.arguments[0]),[query]);

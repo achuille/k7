@@ -71,7 +71,9 @@ After `npm ci`, run `npm run test:queue` to check commands, simultaneous edits, 
 
 All three npm test commands preload a network guard before importing K7. An unmocked fetch, socket connection, DNS query or provider download fails the test run even if a fallback handles the error. To run one test file after building, use `node --import ./test/offline.js --test test/controls.test.js`.
 
-Run `npm test` for the full offline suite, including audio playback. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
+Run `npm test` for the full offline suite, including audio playback. It runs up to three test files at once to limit CPU contention during the timing checks.
+
+The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
 
 ## Home Assistant OS
 

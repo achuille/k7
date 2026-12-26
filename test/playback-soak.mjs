@@ -1,4 +1,5 @@
 // Offline integration run. Exercise four full queues with synthetic test tones.
+import './offline.js';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {EventEmitter} from 'node:events';

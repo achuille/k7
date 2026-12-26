@@ -31,9 +31,9 @@ Once a recording has played in full, K7 remembers its page and skips the search 
 
 While you’re in K7’s voice channel, open **Queue** on the player or type `/queue` in chat. Only you see your page and selection. Changes to the order apply to everyone, and the public player stays on the current track. Each action updates your view. Choose **Refresh** to see other listeners’ changes or **Done** to dismiss the list.
 
-- Select a track to see who requested it, then choose **Play next** or **Remove**. **Shuffle** mixes only the upcoming tracks and leaves tracks on hold in order.
+- Select a track to see who requested it, then choose **Play next** or **Remove**. Choosing another track retires the previous buttons. Other listeners can still edit different tracks at the same time. **Shuffle** mixes only the upcoming tracks and leaves tracks on hold in order.
 - Open **History** or type `/history` to add one of the last 20 tracks again.
-- **Clear queue** and `/clear` ask for confirmation before removing all upcoming and held tracks. The current track stays. If the queue changes before you confirm, review it again. Use `/stop` to end the session.
+- **Clear queue** and `/clear` ask for confirmation before removing all upcoming and held tracks. The current track stays. **Cancel** invalidates that confirmation immediately. If the queue changes before you confirm, review it again. Use `/stop` to end the session.
 
 ## Recover playback
 

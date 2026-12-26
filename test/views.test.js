@@ -155,6 +155,7 @@ test('full queues, held issues and replay fit component and embed limits with un
   const s=example();
   s.hasAudience=()=>true;
   s.queueRevision=Number.MAX_SAFE_INTEGER;
+  const scope='123456789abc:'+Number.MAX_SAFE_INTEGER.toString(36);
   s.history=s.queue.slice(0,20);
   s.queue.push(...s.queue.map((track,i)=>({
     ...track,id:crypto.randomUUID(),batch:{held:true},
@@ -176,18 +177,18 @@ test('full queues, held issues and replay fit component and embed limits with un
   for(const [view,tracks] of [['queue',s.queue],['held',s.queue.slice(200)],['history',s.history]]){
     const ids=[];
     for(let page=0;page<tracks.length/10;page++){
-      const base=queueCard(s,view,page);
+      const base=queueCard(s,view,page,undefined,undefined,scope);
       validate(base);
       const options=base.components[1].components[0].options;
       ids.push(...options.map(o=>o.value));
-      const selected=queueCard(s,view,page,options.at(-1).value);
+      const selected=queueCard(s,view,page,options.at(-1).value,undefined,scope);
       validate(selected);
       assert.match(selected.embeds[0].description,new RegExp('▸ '+(page+1)*10+'\\.'));
       if(view==='held')assert.equal(selected.components.at(-1).components[0].label,'Open in Example');
     }
     assert.deepEqual(ids,tracks.map(t=>t.id));
   }
-  validate(queueCard(s,'queue',39,'confirm'));
+  validate(queueCard(s,'queue',39,'confirm',undefined,scope));
   validate(s.panel.payload());
 });
 

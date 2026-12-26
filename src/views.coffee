@@ -132,7 +132,7 @@ export addLinks = (card,issue) ->
   card.components.push row links...
 
 # Private messages carry their own page and action targets. The queue stays shared.
-export queueCard = (session,view='queue',index=0,selection,notice) ->
+export queueCard = (session,view='queue',index=0,selection,notice,scope='0:0') ->
   {current,panel,queue,history} = session
   prior = view is 'history'
   held = queue.filter (t) -> t.batch?.held
@@ -143,9 +143,9 @@ export queueCard = (session,view='queue',index=0,selection,notice) ->
   start = page*10
   items = tracks.slice start,start+10
   selected = tracks[position]
-  key = "list:#{view}:#{page}"
-  revision = session.queueRevision ? 0
-  tab = (tabView,title) -> ["list:#{tabView}:0:tab",title,(if tabView is view then Primary else Secondary),tabView is view]
+  prefix = "list:#{scope}"
+  key = "#{prefix}:#{view}:#{page}"
+  tab = (tabView,title) -> ["#{prefix}:#{tabView}:0:tab",title,(if tabView is view then Primary else Secondary),tabView is view]
   nav = [tab('queue','Queue')]
   nav.push tab('held',"On hold · #{held.length}") if held.length or view is 'held'
   nav.push tab('history','History'),["#{key}:refresh",'Refresh'],["#{key}:done",'Done']
@@ -159,15 +159,15 @@ export queueCard = (session,view='queue',index=0,selection,notice) ->
       {label:clip("#{start+i+1}. #{t.name}",100),value:t.id,default:t is selected,description:detail.filter(Boolean).join(' · ') or undefined}
     controls.push row({type:ComponentType.StringSelect,custom_id:"k7:#{panel.instance}:#{key}:select",placeholder,options})
     if pages>1
-      controls.push buttons(panel,["list:#{view}:#{page-1}",'Previous',Secondary,not page],["list:#{view}:#{page+1}",'Next',Secondary,page is pages-1])
+      controls.push buttons(panel,["#{prefix}:#{view}:#{page-1}",'Previous',Secondary,not page],["#{prefix}:#{view}:#{page+1}",'Next',Secondary,page is pages-1])
     actions = switch
-      when selected and prior then [["#{key}:replay:#{revision}:#{selected.id}",'Add to queue',Success]]
+      when selected and prior then [["#{key}:replay:#{selected.id}",'Add to queue',Success]]
       when selected
         move = if selected.batch?.held then ["#{key}:retry:#{selected.id}",'Retry track',Primary] else ["#{key}:promote:#{selected.id}",'Play next',Primary,selected is queue[0]]
         [move,["#{key}:remove:#{selected.id}",'Remove',Danger]]
       when view isnt 'queue' then []
-      when selection is 'confirm' then [["#{key}:cancel",'Cancel'],["#{key}:clear:#{revision}","Clear all #{tracks.length} #{if tracks.length is 1 then 'track' else 'tracks'}",Danger]]
-      else [["#{key}:add",'Add',Success,false,'➕'],queue.length-held.length>1 and ["#{key}:shuffle:#{revision}",'Shuffle'],["#{key}:confirm",'Clear queue']]
+      when selection is 'confirm' then [["#{key}:cancel",'Cancel'],["#{key}:clear","Clear all #{tracks.length} #{if tracks.length is 1 then 'track' else 'tracks'}",Danger]]
+      else [["#{key}:add",'Add',Success,false,'➕'],queue.length-held.length>1 and ["#{key}:shuffle",'Shuffle'],["#{key}:confirm",'Clear queue']]
     controls.push buttons(panel,actions...) if actions.length
   state = playbackState session
   now = if current then "#{state} · #{trackLabel(current)}" else state

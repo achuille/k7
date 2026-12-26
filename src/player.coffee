@@ -234,6 +234,11 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     return i.respond([]).catch(->) if i.isAutocomplete() and not i.responded and err.code isnt 10062
     console.error 'Command failed.',code(err)
     return if i.isAutocomplete() or i.replied
+    # A deferred queue edit may already have a newer write waiting behind it.
+    # Never edit that message outside browseQueue's ordering checks.
+    if i.customId?.split(':')[2] is 'list'
+      return if i.deferred
+      return whisper(i,'Command failed. Try again.').catch(->)
     i[if i.deferred then 'editReply' else 'reply']('Command failed. Try again.').catch(->)
   client.on Events.VoiceStateUpdate,(before,after) ->
     return unless before.channelId isnt after.channelId and s = sessions.get after.guild.id

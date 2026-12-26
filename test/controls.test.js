@@ -1,11 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {ChannelType, MessageFlags} from 'discord.js';
+import {ChannelType, Events, MessageFlags} from 'discord.js';
 import {attachPlayer} from '../dist/player.js';
 import {MusicSession} from '../dist/session.js';
 import {VoicePanel} from '../dist/panel.js';
-import {queueCard} from '../dist/views.js';
 import {QUEUE_LIMIT} from '../dist/collections.js';
 
 const components = card => card.components.flatMap(row=>row.components);
@@ -17,7 +16,8 @@ const button = (card,label) => {
 
 // Use actual command dispatch, session mutations and component IDs. No transport or decoder.
 function room(){
-  const {sessions,handleCommand}=attachPlayer(new EventEmitter());
+  const client=new EventEmitter();
+  const {sessions,handleCommand}=attachPlayer(client);
   const channel={id:'voice',type:ChannelType.GuildVoice};
   const cache=new Map(['one','two'].map(id=>[id,{channelId:channel.id,channel}]));
   const guild={id:'server',available:true,voiceStates:{cache}};
@@ -37,14 +37,16 @@ function room(){
   panel.update=panel.bump=()=>{};
   sessions.set(guild.id,s);
   s.enqueueMany([{name:'First'},{name:'Second'},{name:'Third'}]);
-  const interact = (user,options) => handleCommand({
+  const interaction = (user,options) => ({
     user:{id:user},guildId:guild.id,guild,channel:panel.channel,channelId:'text',
     isAutocomplete:()=>false,isChatInputCommand:()=>true,isModalSubmit:()=>false,
     isMessageComponent:()=>true,message:panel.message,
     reply:async payload=>payload,update:async payload=>payload,deferUpdate:async()=>{},
     ...options
   });
+  const interact = (user,options) => handleCommand(interaction(user,options));
   return {s,panel,cache,sessions,interact,
+    dispatch:(user,options)=>client.emit(Events.InteractionCreate,interaction(user,options)),
     click:(user,customId)=>interact(user,{customId}),
     command:(user,commandName)=>interact(user,{commandName})};
 }
@@ -145,7 +147,8 @@ test('200 listeners double-clicking Remove leave the 200 held requests intact',a
     const user='listener-'+i;
     cache.set(user,cache.get('one'));
     const person=personal(r,user);
-    const page=queueCard(s,'queue',Math.floor(i/10));
+    let page=await r.command(user,'queue');
+    for(let n=0;n<Math.floor(i/10);n++)page=await person.press(page,'Next');
     const selection=await person.select(page,entry.id);
     return ()=>person.press(selection,'Remove');
   }));
@@ -192,13 +195,14 @@ test('opening a queue from outside voice or an expired player fails privately',a
 test('clear and shuffle cannot act on an older snapshot, even at the same queue size',async()=>{
   const r=room(),one=personal(r,'one');
   const card=await r.command('one','queue');
+  const other=await r.command('two','queue');
   const confirm=await one.press(card,'Clear queue');
   assert.match(confirm.content,/shared queue/);
   r.s.remove(r.s.queue[0].id);
   r.s.enqueue({name:'Late request'});
   const expected=r.s.queue.slice();
   assert.match((await one.press(confirm,'Clear all 3 tracks')).content,/Queue changed/);
-  assert.match((await one.press(card,'Shuffle')).content,/Queue changed/);
+  assert.match((await personal(r,'two').press(other,'Shuffle')).content,/Queue changed/);
   assert.deepEqual(r.s.queue,expected);
   const slash=await r.command('one','clear');
   assert.equal(slash.flags,MessageFlags.Ephemeral);
@@ -209,6 +213,69 @@ test('clear and shuffle cannot act on an older snapshot, even at the same queue 
   assert.match(empty.content,/Queue cleared/);
   assert.equal(r.s.queue.length,0);
   assert.equal(r.s.current.name,'Current');
+});
+
+test('Cancel consumes a clear confirmation even if the same listener confirms again',async()=>{
+  const r=room(),one=personal(r,'one');
+  const first=await r.command('one','clear');
+  const base=await one.press(first,'Cancel');
+  const revision=r.s.queueRevision;
+  const confirm='Clear all 3 tracks';
+  const retired=await one.press(first,confirm);
+  assert.equal(retired.flags,MessageFlags.Ephemeral);
+  assert.equal(r.s.queueRevision,revision);
+  const second=await one.press(base,'Clear queue');
+  assert.notEqual(button(first,confirm),button(second,confirm));
+  await one.press(first,confirm);
+  assert.equal(r.s.queue.length,3);
+  assert.match((await one.press(second,confirm)).content,/Queue cleared/);
+});
+
+test('a late second Play next cannot undo a different listener’s newer promotion',async()=>{
+  const r=room(),one=personal(r,'one'),two=personal(r,'two');
+  const [a,b,c]=r.s.queue;
+  const left=await one.select(await r.command('one','queue'),b.id);
+  const right=await two.select(await r.command('two','queue'),c.id);
+  await one.press(left,'Play next');
+  assert.deepEqual(r.s.queue,[b,a,c]);
+  await two.press(right,'Play next');
+  assert.deepEqual(r.s.queue,[c,b,a]);
+  const revision=r.s.queueRevision;
+  await one.press(left,'Play next');
+  assert.equal(r.s.queueRevision,revision);
+  assert.deepEqual(r.s.queue,[c,b,a]);
+});
+
+test('changing selection revokes the old actions on that message only',async()=>{
+  const r=room(),one=personal(r,'one');
+  const another=personal(r,'one',{message:{id:'another',flags:new Set([MessageFlags.Ephemeral])}});
+  const [a,b,c]=r.s.queue;
+  const first=await one.select(await r.command('one','queue'),a.id);
+  const separate=await another.select(await r.command('one','queue'),c.id);
+  const second=await one.select(first,b.id);
+  const sibling={id:'private-one',flags:new Set([MessageFlags.Ephemeral])};
+  const wrongOwner=await personal(r,'two',{message:sibling}).press(second,'Remove');
+  const wrongMessage=await another.press(second,'Remove');
+  assert.equal(wrongOwner.flags,MessageFlags.Ephemeral);
+  assert.equal(wrongMessage.flags,MessageFlags.Ephemeral);
+  await one.press(first,'Remove');
+  assert.deepEqual(r.s.queue,[a,b,c]);
+  await Promise.all([one.press(second,'Remove'),another.press(separate,'Remove')]);
+  assert.deepEqual(r.s.queue,[a]);
+});
+
+test('a reply bound by Discord cannot be claimed by the first click on another message',async()=>{
+  const r=room();
+  const page=await r.interact('one',{commandName:'clear',reply:async card=>{
+    assert.equal(card.withResponse,true);
+    return {...card,resource:{message:{id:'actual'}}};
+  }});
+  const wrong=await personal(r,'one').press(page,'Clear all 3 tracks');
+  assert.equal(wrong.flags,MessageFlags.Ephemeral);
+  assert.equal(r.s.queue.length,3);
+  const actual=personal(r,'one',{message:{id:'actual',flags:new Set([MessageFlags.Ephemeral])}});
+  await actual.press(page,'Clear all 3 tracks');
+  assert.equal(r.s.queue.length,0);
 });
 
 test('a selection follows its track across pages and history replay cannot enqueue twice',async()=>{
@@ -246,6 +313,110 @@ test('a late listening-link result cannot overwrite a newer choice, or survive t
   const expired=await leaving;
   assert.deepEqual(expired.components,[]);
   assert.deepEqual(expired.embeds,[]);
+});
+
+for(const method of ['update','editReply']){
+  test('a delayed '+method+' finishes before the latest selection is written',async()=>{
+    const r=room(),[first,second,held]=r.s.queue;
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    const writes=[],acks=[];
+    const write=async card=>{writes.push(button(card,'Remove'));return card;};
+    const initial=method==='update'?first:held;
+    if(method==='editReply'){
+      Object.assign(held,{batch:{held:true},issue:{artist:'Artist'}});
+      r.panel.loadLinks=async issue=>{issue.links=[];};
+    }
+    const slow=personal(r,'one',{[method]:async card=>{
+      entered.resolve();
+      await release.promise;
+      return write(card);
+    }});
+    const next=personal(r,'one',{
+      deferUpdate:async()=>acks.push('ack'),update:write,editReply:write
+    });
+    const page=await r.command('one','queue');
+    const old=slow.select(page,initial.id);
+    await entered.promise;
+    const skipped=next.select(page,held.id);
+    const latest=next.select(page,second.id);
+    await new Promise(resolve=>setImmediate(resolve));
+    try {
+      assert.deepEqual(acks,['ack','ack']);
+      assert.deepEqual(writes,[]);
+    } finally {release.resolve();}
+    const [,superseded,card]=await Promise.all([old,skipped,latest]);
+    assert.equal(superseded,undefined);
+    assert.equal(writes.length,2);
+    assert.ok(writes[0].endsWith(initial.id));
+    assert.ok(writes[1].endsWith(second.id));
+    assert.equal(writes[1],button(card,'Remove'));
+    assert.equal(r.s.queue.length,3);
+  });
+}
+
+test('a new link lookup revokes old actions immediately and lets another listener edit',async()=>{
+  const r=room(),one=personal(r,'one'),two=personal(r,'two');
+  const [a,b,c]=r.s.queue;
+  Object.assign(c,{batch:{held:true},issue:{artist:'Artist'}});
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  r.panel.loadLinks=async()=>{entered.resolve();await release.promise;};
+  const first=await one.select(await r.command('one','queue'),a.id);
+  const lookup=one.select(first,c.id);
+  await entered.promise;
+  try {
+    await one.press(first,'Remove');
+    const other=await two.select(await r.command('two','queue'),b.id);
+    await two.press(other,'Remove');
+    assert.deepEqual(r.s.queue,[a,c]);
+  } finally {release.resolve();}
+  assert.ok(button(await lookup,'Retry track').endsWith(c.id));
+});
+
+test('Done waits for an in-flight write and retires the whole page',async()=>{
+  const r=room(),events=[];
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const one=personal(r,'one',{
+    update:async card=>{entered.resolve();await release.promise;events.push('edit');return card;},
+    deleteReply:async()=>events.push('delete')
+  });
+  const page=await r.command('one','queue');
+  const editing=one.select(page,r.s.queue[0].id);
+  await entered.promise;
+  const done=one.press(page,'Done');
+  await new Promise(resolve=>setImmediate(resolve));
+  release.resolve();
+  const [edited]=await Promise.all([editing,done]);
+  assert.deepEqual(events,['edit','delete']);
+  const late=await one.press(edited,'Remove');
+  assert.equal(late.flags,MessageFlags.Ephemeral);
+  assert.equal(r.s.queue.length,3);
+});
+
+test('failed deferred writes release the page without an out-of-order error edit',async t=>{
+  const r=room(),[a,,c]=r.s.queue;
+  Object.assign(c,{batch:{held:true},issue:{artist:'Artist'}});
+  r.panel.loadLinks=async issue=>{issue.links=[];};
+  const page=await r.command('one','queue');
+  const entered=Promise.withResolvers(),release=Promise.withResolvers(),sent=[];
+  t.mock.method(console,'error',()=>{});
+  r.dispatch('one',{
+    message:{id:'private-one',flags:new Set([MessageFlags.Ephemeral])},
+    customId:components(page).find(c=>c.options).custom_id,values:[c.id],
+    deferUpdate:async function(){this.deferred=true;},
+    editReply:async card=>{
+      sent.push(card);
+      entered.resolve();
+      await release.promise;
+      throw Error('unavailable');
+    }
+  });
+  await entered.promise;
+  const latest=personal(r,'one').select(page,a.id);
+  release.resolve();
+  assert.ok(button(await latest,'Remove').endsWith(a.id));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(sent.length,1);
+  assert.equal(r.panel.pages.values().next().value.writing,undefined);
 });
 
 test('retrying one held track keeps its group on hold and an old button cannot retry it again',async()=>{

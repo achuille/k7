@@ -377,7 +377,14 @@ export class MusicSession
     return if @stats.disconnects and @connection.state.status isnt Voice.Ready
     if not @queue.length or held @queue[0]
       @scheduleRetry()
-      @idleTimer = setTimeout((=> @close() unless @hasAudience()), 120000) unless @hasAudience()
+      unless @hasAudience()
+        # A request to move this idle player can still be resolving. Wait for
+        # its decision, but never let an old timer close a newly occupied room.
+        check = =>
+          return if @idleTimer isnt timer or @hasAudience()
+          return transfer.then(check) if transfer = @pendingMove?()
+          @close()
+        timer = @idleTimer = setTimeout check,120000
       return
     track = @queue.shift()
     @touchQueue()

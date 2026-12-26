@@ -538,6 +538,38 @@ test('concurrent requests can move an idle player once and preserve order across
   assert.equal(next.pendingMusic,undefined);
 });
 
+for(const outcome of ['accepted','failed','new audience','stopped']){
+  test('an idle timeout waits for an in-flight voice move ('+outcome+')',async t=>{
+    const r=await idlePlayer(t),gate=Promise.withResolvers(),entered=Promise.withResolvers();
+    r.s.advance();
+    t.mock.timers.tick(119999);
+    r.bot.audio.pick=()=>{entered.resolve();return gate.promise;};
+    const request=r.play('Q');
+    await entered.promise;
+    t.mock.timers.tick(2);
+    assert.ok(!r.s.closed);
+    if(outcome==='new audience'){
+      r.cache.set('two',{id:'two',channel:r.channel,channelId:r.channel.id});
+      r.s.advance();
+    }
+    if(outcome==='stopped')r.s.close();
+    if(outcome==='failed')gate.reject(Error('offline'));
+    else gate.resolve({name:'Q'});
+    const reply=await request;
+    const live=r.bot.sessions.get(r.guild.id);
+    if(outcome==='accepted'){
+      assert.match(reply,/Play.*Q/);
+      assert.deepEqual(r.joins,['new']);
+      assert.equal(live.channelId,'new');
+      assert.equal(live.current.name,'Q');
+    }else{
+      assert.match(reply,/unavailable|voice channel|stopped/);
+      assert.deepEqual(r.joins,[]);
+      assert.equal(live,outcome==='new audience'?r.s:undefined);
+    }
+  });
+}
+
 test('an expired first /play cannot open a voice connection',async t=>{
   const r=await room(t);
   await r.command('stop');

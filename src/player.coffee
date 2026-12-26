@@ -144,6 +144,9 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
     s.panel = new VoicePanel output,s
     s.voiceStatus = new VoiceStatus channel,s,statusCleanups,statusKey(guild.id,channel.id)
     s.hasAudience = -> guild.voiceStates.cache.some (state) -> state.channelId is channel.id and state.id isnt client.user.id and not state.member?.user.bot
+    s.pendingMove = ->
+      transfer = starts.get guild.id
+      transfer.requestTail if transfer?.previous is s
     sessions.set guild.id,s
     # A concurrent /join can open this channel before the first /play is
     # acknowledged. Carry its place in line over to the new player as well.

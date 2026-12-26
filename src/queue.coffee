@@ -9,14 +9,13 @@ refuse = (i,content) ->
   payload = {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
   if i.deferred then i.followUp(payload) else i.reply(payload)
 render = (s,state,view,page,selection,notice) ->
-  state.revision = s.queueRevision
   queueCard s,view,page,selection,notice,"#{state.id}:#{state.turn.toString(36)}"
 
 export openQueue = (i,s,view='queue',selection) ->
   # Ephemeral messages can disappear without a delete event. Bound the number
   # of live pages and keep only their identities, revisions and active writes.
   pages = s.panel.pages ?= new LRUCache max:1024
-  state = {id:crypto.randomUUID()[...12],user:i.user.id,turn:0,forms:0}
+  state = {id:crypto.randomUUID()[...12],user:i.user.id,turn:0,issued:0,confirmed:0,forms:0,revision:s.queueRevision}
   result = await i.reply {...render(s,state,view,0,selection),flags:MessageFlags.Ephemeral,withResponse:true}
   state.message = result?.resource?.message?.id
   pages.set state.id,state unless s.closed
@@ -80,17 +79,26 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
     return unless s.panel.pages.peek(id) is state
     return stale() unless current() and state.modal is form
 
-  turn = ++state.turn
+  # Reserve a distinct turn for each write. Failed navigation can fall back
+  # to the last displayed controls, but Cancel and committed edits retire
+  # their old buttons even if the resulting message never arrives.
+  turn = state.turn = ++state.issued
+  state.confirmed = turn if mutating or action is 'cancel'
+  failed = (err) ->
+    state.turn = state.confirmed if state.turn is turn
+    throw err
   if action is 'select'
     selection = i.values[0]
     entry = find selection
     links = entry.issue if entry?.batch?.held and entry.issue?.artist and not entry.issue.links
   deferred = mutating or previous or links
   if deferred and not mutating
-    await i.deferUpdate()
-    return unless state.turn is turn and s.panel.pages.peek(id) is state
-    await s.panel.loadLinks links if links and stillListening()
-    await previous.catch(->) if previous
+    try
+      await i.deferUpdate()
+      return unless state.turn is turn and s.panel.pages.peek(id) is state
+      await s.panel.loadLinks links if links and stillListening()
+      await previous.catch(->) if previous
+    catch err then failed err
     return unless state.turn is turn and s.panel.pages.peek(id) is state
   if not stillListening()
     s.panel.pages.delete id
@@ -130,7 +138,15 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
         notice = if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.'
       else notice = 'That track has left the history.'
 
-  payload = render s,state,view,page,selection,notice
-  write = state.writing = Promise.resolve(if deferred then i.editReply(payload) else i.update(payload))
-  try await write
+  revision = s.queueRevision
+  try
+    payload = render s,state,view,page,selection,notice
+    write = state.writing = Promise.resolve(if deferred then i.editReply(payload) else i.update(payload))
+    result = await write
+    if turn >= state.confirmed
+      state.confirmed = turn
+      state.turn = Math.max state.turn,turn
+      state.revision = revision
+    result
+  catch err then failed err
   finally state.writing = undefined if state.writing is write

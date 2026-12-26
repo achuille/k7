@@ -410,6 +410,7 @@ for(const expired of [false,true]){
       cancel.resolve();
       await cancelling;
     }
+    await assert.rejects(personal(r,'one',{update:lost}).press(page,'Refresh'),{code:10062});
     assert.match((await personal(r,'one').press(page,'Clear all 3 tracks')).content,/changed/);
     assert.equal(r.s.queue.length,3);
   });
@@ -446,6 +447,37 @@ test('changing selection revokes the old actions on that message only',async()=>
   assert.deepEqual(r.s.queue,[a,b,c]);
   await Promise.all([one.press(second,'Remove'),another.press(separate,'Remove')]);
   assert.deepEqual(r.s.queue,[a]);
+});
+
+test('a refused selection leaves the last displayed actions usable',async()=>{
+  const r=room(),one=personal(r,'one'),[a,b]=r.s.queue;
+  const displayed=await one.select(await r.command('one','queue'),a.id);
+  await assert.rejects(personal(r,'one',{update:lost}).select(displayed,b.id),{code:10062});
+  assert.match((await one.press(displayed,'Remove')).content,/Removed/);
+  assert.equal(r.s.queue.includes(a),false);
+  assert.equal(r.s.queue.includes(b),true);
+});
+
+test('an expired refresh never authorizes clearing unseen changes',async()=>{
+  const r=room(),page=await r.command('one','clear');
+  r.s.enqueue({name:'New'});
+  const revision=r.s.queueRevision;
+  await assert.rejects(personal(r,'one',{update:lost}).press(page,'Refresh'),{code:10062});
+  const response=await personal(r,'one').press(page,'Clear all 3 tracks');
+  assert.match(response.content,/changed/);
+  assert.equal(r.s.queueRevision,revision);
+  assert.equal(r.s.queue.length,4);
+});
+
+test('an expired second acknowledgement cannot retire an earlier write still in flight',async()=>{
+  const r=room(),one=personal(r,'one'),[a,b]=r.s.queue;
+  const gate=Promise.withResolvers(),page=await r.command('one','queue');
+  const pending=personal(r,'one',{update:async card=>{await gate.promise;return card;}}).select(page,a.id);
+  await assert.rejects(personal(r,'one',{deferUpdate:lost}).select(page,b.id),{code:10062});
+  gate.resolve();
+  const displayed=await pending;
+  assert.match((await one.press(displayed,'Remove')).content,/Removed/);
+  assert.deepEqual(r.s.queue.map(t=>t.name),['Second','Third']);
 });
 
 test('a reply bound by Discord cannot be claimed by the first click on another message',async()=>{
@@ -858,6 +890,19 @@ test('a failed private submission acknowledgement releases its claim without rev
   form.verify();
 });
 
+for(const deferred of [false,true]){
+  test('Done still closes Add after an expired '+(deferred?'deferred':'immediate')+' selection',async()=>{
+    const r=room(),form=await privateAdd(r),entry=r.s.queue[0];
+    if(deferred)Object.assign(entry,{batch:{held:true},issue:{artist:'Artist'}});
+    const select=personal(r,'one',{update:lost,deferUpdate:lost}).select(form.page,entry.id);
+    await assert.rejects(select,{code:10062});
+    await personal(r,'one',{deleteReply:async()=>{}}).press(form.page,'Done');
+    assert.equal(r.panel.pages.size,0);
+    assert.match((await form.submit('Q')).content,/expired/);
+    assert.deepEqual(form.acknowledgements,[]);
+  });
+}
+
 test('a failed replacement Add or Done and a submission from another message leave the real form valid',async t=>{
   const r=room(),form=await privateAdd(r);
   const expired=async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});};
@@ -879,6 +924,7 @@ test('a failed edit after acknowledgement cannot replay an already committed his
   });
   await assert.rejects(failed.press(page,label),{code:10008});
   assert.equal(r.s.queue.length,4);
+  await assert.rejects(personal(r,'one',{update:lost}).press(page,'Refresh'),{code:10062});
   const again=await personal(r,'one').press(page,label);
   assert.equal(again.flags,MessageFlags.Ephemeral);
   assert.equal(r.s.queue.length,4);

@@ -93,7 +93,7 @@ export class MusicSession
     @voiceTimer = setTimeout(@interruptVoice,@voiceDeadline-Date.now()).unref()
   interruptVoice: =>
     return if @closed
-    return @close() if @voiceBlocked or not (@current or @queue.length)
+    return @close() if @voiceBlocked or not (@current or @queue.length or @pendingMusic)
     # Keep accepted requests but release the decoder, preload and transport.
     # A failed manual join never extends the original grace period.
     unless @resumeUntil

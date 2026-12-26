@@ -363,6 +363,45 @@ test('searches finishing out of order across a disconnect stay queued until an e
   assert.deepEqual(r.s.queue.map(t=>t.name),['A','B']);
 });
 
+test('a search still in flight after the last song ends can finish during a voice outage',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'Last'});
+  const gate=Promise.withResolvers();
+  r.bot.audio.pick=async()=>gate.promise;
+  const pending=r.play('one','New');
+  r.s.finish(r.s.current,'finished');
+  await Promise.resolve();
+  assert.equal(r.s.current,undefined);
+  assert.ok(r.s.pendingMusic);
+  r.interrupt();
+  gate.resolve({name:'New'});
+  const waiting=r.s.panel.payload();
+  assert.match(await pending,/Queued for reconnect/);
+  assert.match(waiting.embeds[0].description,/Searching/);
+  assert.deepEqual(r.starts,['Last']);
+  assert.deepEqual(r.s.queue.map(t=>t.name),['New']);
+  await r.click(r.button('Reconnect'));
+  r.voices[1].change('ready');
+  assert.deepEqual(r.starts,['Last','New']);
+});
+
+test('a failed last search leaves an empty session with the original expiry',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'Last'});
+  const gate=Promise.withResolvers();
+  r.bot.audio.pick=async()=>gate.promise;
+  const pending=r.play('one','New');
+  r.s.skip();
+  await Promise.resolve();
+  r.interrupt();
+  gate.reject(Error('offline'));
+  assert.match(await pending,/Search is unavailable/);
+  assert.match(r.s.panel.payload().embeds[0].description,/Queue empty\. Session expires/);
+  t.mock.timers.tick(300000);
+  assert.equal(r.bot.sessions.size,0);
+  assert.equal(r.voices.length,1);
+});
+
 test('stop while reconnecting cancels late ready and search events together',async t=>{
   const r=await room(t);
   r.s.enqueue({name:'Current'});

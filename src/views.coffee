@@ -41,14 +41,17 @@ buttons = (panel,specs...) ->
     {type:ComponentType.Button,style,label:text,custom_id:"k7:#{panel.instance}:#{id}",disabled,emoji:({name:emoji} if emoji)}
   row components...
 interruptedCard = (panel) ->
-  {current,queue,queueRevision,resumeUntil,interruptedAt,reconnecting} = panel.session
+  {current,queue,queueRevision,resumeUntil,interruptedAt,reconnecting,pendingMusic} = panel.session
   fields = []
   if current
     lines = [if reconnecting then 'This track will restart from the beginning.' else 'Reconnect to restart this track from the beginning.']
     lines.unshift "Interrupted at #{clock(interruptedAt/1000)}." if interruptedAt
     fields.push {name:'Requested by',value:userMention(current.requestedBy),inline:true} if current.requestedBy
-  else lines = [if reconnecting then 'Waiting for voice to resume the queue.' else 'Reconnect to resume the queue.']
-  lines.push "Queue expires #{time(Math.ceil(resumeUntil/1000),'R')}."
+  else if queue.length
+    lines = [if reconnecting then 'Waiting for voice to resume the queue.' else 'Reconnect to resume the queue.']
+  else lines = [if pendingMusic then 'Searching for your request.' else 'Queue empty.']
+  subject = if current or queue.length then 'Queue' else 'Session'
+  lines.push "#{subject} expires #{time(Math.ceil(resumeUntil/1000),'R')}."
   if queue.length
     first = ("#{i+1}. #{trackLabel(song)}"+(if song.batch?.held then ' · On hold' else '') for song,i in queue[...3])
     fields.push {name:"Queue · #{queue.length}",value:first.join('\n')}

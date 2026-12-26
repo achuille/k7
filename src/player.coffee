@@ -27,9 +27,15 @@ joinOrMove = (options,connection) ->
   # Only the requested channel may configure the transport. The session still
   # sees all arrivals, moves and removals through the client event.
   options.adapterCreator = (api) ->
-    adapterCreator {...api,onVoiceStateUpdate:(data) ->
+    adapter = adapterCreator {...api,onVoiceStateUpdate:(data) ->
       api.onVoiceStateUpdate data if data.channel_id is connection?.joinConfig.channelId
     }
+    # The shard can disappear between its availability check and the send.
+    # Return the adapter's failure signal so the library rolls into recovery.
+    destroy: -> adapter.destroy()
+    sendPayload: (data) ->
+      try adapter.sendPayload data
+      catch then false
   connection = joinVoiceChannel options
 
 # Bind the player to a client without starting a gateway connection.

@@ -30,13 +30,18 @@ transportSession = (connection) -> connection.state.networking?.state?.connectio
 class VoiceHistory extends LRUCache
   constructor: -> super max:64
   retire: (id) -> @set id,Date.now()+QUEUE_GRACE if id
-  expect: (channelId) -> @set "join:#{channelId}",Date.now()+VOICE_TIMEOUT
-  lateArrival: ({channelId,sessionId}) ->
-    key = "join:#{channelId}"
-    return false unless @peek(key) > Date.now()
-    @delete key
-    @retire sessionId
-    true
+  # Distinct keys preserve repeated cancelled joins to the same channel.
+  # Confirmed session IDs and pending replies share one 64-entry budget.
+  expect: (channelId) -> @set {channelId},Date.now()+VOICE_TIMEOUT
+  lateArrival: ({channelId,sessionId},requested) ->
+    return true if channelId isnt requested and sessionId and @peek(sessionId) > Date.now()
+    for key from @rkeys() when key.channelId is channelId and @peek(key) > Date.now()
+      @delete key
+      @retire sessionId
+      return true
+    false
+  confirmed: ->
+    @delete key for key in Array.from(@keys()) when key.channelId
 
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = (->), @departures = new VoiceHistory()) ->
@@ -156,11 +161,15 @@ export class MusicSession
     @voiceReady() if connection.state.status is Voice.Ready
     @changed()
     true
+  confirmJoin: (id) ->
+    @departures.confirmed() if @awaitingJoin
+    @awaitingJoin = false
+    @voiceSessionId = id if id
   voiceReady: =>
     return if @movingFrom
     @clearHandshake()
-    @voiceBlocked = @awaitingJoin = false
-    @voiceSessionId ?= transportSession @connection
+    @voiceBlocked = false
+    @confirmJoin @voiceSessionId or transportSession(@connection)
     unless @reconnecting
       @advance() unless @current
       return
@@ -182,17 +191,13 @@ export class MusicSession
     if after.channelId
       # An outstanding reply is relevant only before a newer confirmation.
       # Once confirmed, even a move back to a previous channel is a real move.
-      return if (@awaitingJoin or not @connection) and @departures.lateArrival after
+      return if (@awaitingJoin or not @connection) and @departures.lateArrival after,@channelId
       return if after.channelId is @movingFrom
       return @close() if after.channelId isnt @channelId
-      if @connection
-        @awaitingJoin = false
-        @voiceSessionId = after.sessionId if after.sessionId
+      @confirmJoin after.sessionId if @connection
       if @movingFrom
         @movingFrom = undefined
-        if @connection.state.status is Voice.Ready
-          @clearHandshake()
-          @advance()
+        @voiceReady() if @connection.state.status is Voice.Ready
         @changed()
       return
     return if @movingFrom and before.channelId is @movingFrom

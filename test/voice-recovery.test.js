@@ -528,7 +528,11 @@ async function gatewayRoom(t){
   let api,available=true;
   const guild={id,available:true,voiceStates:{cache},voiceAdapterCreator:methods=>{
     api=methods;
-    return {sendPayload:({d})=>{sent.push(d.channel_id);return available;},destroy:()=>{}};
+    return {sendPayload:({d})=>{
+      sent.push(d.channel_id);
+      if(available instanceof Error)throw available;
+      return available;
+    },destroy:()=>{}};
   }};
   const bot=attachPlayer(client);
   const current=()=>bot.sessions.get(id);
@@ -609,27 +613,29 @@ for(const outage of ['endpoint removed','transport closed']){
   });
 }
 
-test('a refused move keeps the idle player, history and one retry schedule for its actual channel',async t=>{
-  const r=await gatewayRoom(t);
-  r.ready();
-  r.old.history.push({name:'Earlier',id:'H'});
-  r.gateway(false);
-  assert.match(await r.invoke('play','after'),/join/i);
-  assert.equal(r.current(),r.old);
-  assert.deepEqual(r.old.history,[{name:'Earlier',id:'H'}]);
-  assert.equal(r.old.queue.length,0);
-  assert.equal(r.old.player.subscribers.length,1);
-  assert.deepEqual(r.sent,['before','after','before']);
-  r.gateway(true);
-  t.mock.timers.tick(999);
-  assert.equal(r.sent.length,3);
-  t.mock.timers.tick(1);
-  assert.deepEqual(r.sent,['before','after','before','before']);
-  assert.equal(r.voice.joinConfig.channelId,'before');
-  r.voice.state={...r.voice.state,status:'ready'};
-  assert.equal(r.old.voiceTimer,undefined);
-  assert.equal(r.old.rejoinTimer,undefined);
-});
+for(const failure of ['return value','exception']){
+  test('a move refused by '+failure+' keeps the idle player, history and retry target',async t=>{
+    const r=await gatewayRoom(t);
+    r.ready();
+    r.old.history.push({name:'Earlier',id:'H'});
+    r.gateway(failure==='exception'?Error('offline'):false);
+    assert.match(await r.invoke('play','after'),/join/i);
+    assert.equal(r.current(),r.old);
+    assert.deepEqual(r.old.history,[{name:'Earlier',id:'H'}]);
+    assert.equal(r.old.queue.length,0);
+    assert.equal(r.old.player.subscribers.length,1);
+    assert.deepEqual(r.sent,['before','after','before']);
+    r.gateway(true);
+    t.mock.timers.tick(999);
+    assert.equal(r.sent.length,3);
+    t.mock.timers.tick(1);
+    assert.deepEqual(r.sent,['before','after','before','before']);
+    assert.equal(r.voice.joinConfig.channelId,'before');
+    r.voice.state={...r.voice.state,status:'ready'};
+    assert.equal(r.old.voiceTimer,undefined);
+    assert.equal(r.old.rejoinTimer,undefined);
+  });
+}
 
 for(const timing of ['before replacement','after replacement','same channel']){
   test('a cancelled join can arrive and leave after Stop ('+timing+')',async t=>{
@@ -651,6 +657,56 @@ for(const timing of ['before replacement','after replacement','same channel']){
     assert.equal(r.current(),undefined);
   });
 }
+
+test('several cancelled joins to the same channel retire each gateway session once',async t=>{
+  const r=await gatewayRoom(t);
+  await r.invoke('stop','before');
+  await r.invoke('join','before');
+  await r.invoke('stop','before');
+  await r.invoke('play','after','X');
+  await r.invoke('play','after','Y');
+  const live=r.current();
+  for(const id of ['late-1','late-2']){
+    r.self('before',id);
+    r.self('before',id); // A change of mute state can repeat the same arrival.
+    r.self(null,id);
+    assert.equal(r.current(),live);
+  }
+  r.self('after','live');
+  assert.deepEqual([live.current,...live.queue].map(t=>t.name),['X','Y']);
+  assert.equal(live.departures.size,2);
+  assert.deepEqual(r.sent,['before',null,'before',null,'after']);
+});
+
+test('pending joins share the bounded departure history and release it on confirmation',async t=>{
+  const r=await gatewayRoom(t);
+  for(let n=0;n<70;n++){
+    if(n)await r.invoke('join','before');
+    const old=r.current();
+    await r.invoke('stop','before');
+    assert.equal(old.connection.listenerCount('ready'),0);
+    assert.equal(old.connection.listenerCount('stateChange'),0);
+    assert.equal(old.departures.size,Math.min(n+1,64));
+  }
+  await r.invoke('join','after');
+  r.self('after','live');
+  assert.equal(r.current().departures.size,0);
+});
+
+test('a confirmed join retires unanswered requests before a deliberate move back',async t=>{
+  const r=await gatewayRoom(t);
+  await r.invoke('stop','before');
+  await r.invoke('join','after');
+  r.self('after','confirmed');
+  await r.invoke('play','before','X');
+  const live=r.current();
+  assert.equal(live.movingFrom,'after');
+  r.self('before','returned');
+  assert.equal(live.movingFrom,undefined);
+  assert.equal(live.current.name,'X');
+  r.self(null,'returned');
+  assert.equal(r.current(),undefined);
+});
 
 for(const reason of ['confirmation','timeout','unknown channel']){
   test('a cancelled join cannot mask a real move after '+reason,async t=>{

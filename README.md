@@ -31,9 +31,19 @@ Once a recording has played in full, K7 remembers its page and skips the search 
 
 While you’re in K7’s voice channel, open **Queue** on the player or type `/queue` in chat. Only you see your page and selection. Changes to the order apply to everyone, and the public player stays on the current track. Each action updates your view. Choose **Refresh** to see other listeners’ changes or **Done** to dismiss the list.
 
+### Find a request
+
+Choose **My requests** to see what you added, or **Find** to search the titles and artists already in the queue. You can combine them. Enter part of a name or several words in any order. For example, `ete ile` also finds *Île d’Été*. The search stays on your private page and doesn’t contact a music service or change the shared order.
+
+- Switch between **Queue** and **On hold** to keep your filters. **History** opens without them. The count shows how many entries match in the current tab. Numbers such as **#187** always refer to the full queue, including tracks on hold.
+- Use **Go to page** to jump within the results. Select a match and choose **Show in queue** to see it among its neighbors. **Back to results** returns to the filtered list. **Refresh** follows your selection if it’s still there. **Deselect** keeps the page and hides the track actions.
+- Choose **My requests** again to show everyone’s requests. Submit **Find** with a blank field to clear the text, or choose **Reset filters** to return to the unfiltered list. Dismissing a form leaves the page as it was.
+
+### Edit the queue
+
 K7 waits for Discord to acknowledge a slash command, player button or private queue edit before changing playback or the queue. It then checks that you’re still in the right voice channel and that the action still applies. An expired interaction leaves the queue intact. Double-clicking a queue button applies the change once. If an edit goes through but its result doesn’t appear, choose **Refresh** to check the queue before trying again.
 
-- Select a track to see who requested it, then choose **Play next** or **Remove**. Choosing another track retires the previous buttons. Other listeners can still edit different tracks at the same time. **Shuffle** mixes only the upcoming tracks and leaves tracks on hold in order.
+- Select a track to see who requested it, then choose **Play next** or **Remove**. Tracks on hold offer **Retry track** instead of **Play next**. Choosing another track retires the previous buttons. Other listeners can still edit different tracks at the same time. To use **Shuffle** or **Clear queue**, open the full queue with no selection or filters. **Shuffle** mixes only the upcoming tracks and leaves tracks on hold in order.
 - Choose **Add** on your page to search privately. A delayed or failed selection leaves your form open, even on the same page. Opening another **Add** form replaces the previous one. Once Discord acknowledges **Done** on your current page, K7 closes it and cancels any pending addition, even while a selection is loading. Only you see the search result or error. Once accepted, the track and requester appear in the shared queue.
 - Open **History** or type `/history` to add one of the last 20 tracks again.
 - **Clear queue** and `/clear` ask for confirmation before removing all upcoming and held tracks. The current track stays. **Cancel** invalidates that confirmation immediately. If the queue changes before you confirm, review it again. Use `/stop` to end the session.

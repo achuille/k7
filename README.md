@@ -31,10 +31,14 @@ Once a recording has played in full, K7 remembers its page and skips the search 
 
 While you’re in K7’s voice channel, open **Queue** on the player or type `/queue` in chat. Only you see your page and selection. Changes to the order apply to everyone, and the public player stays on the current track. Each action updates your view. Choose **Refresh** to see other listeners’ changes or **Done** to dismiss the list.
 
+K7 waits for Discord to acknowledge an edit, then checks that you’re still in voice and the action is still valid. An expired click leaves the queue alone. Double-clicking a button applies the change once. If the result doesn’t appear, choose **Refresh** to check the queue before trying again.
+
 - Select a track to see who requested it, then choose **Play next** or **Remove**. Choosing another track retires the previous buttons. Other listeners can still edit different tracks at the same time. **Shuffle** mixes only the upcoming tracks and leaves tracks on hold in order.
-- Choose **Add** on your page to search privately. K7 keeps the player in its original text channel. Only you see the search result or error. Once accepted, the track and requester appear in the shared queue.
+- Choose **Add** on your page to search privately. A delayed selection from an older menu leaves your form open. Opening another **Add** form replaces the previous one. Only you see the search result or error. Once accepted, the track and requester appear in the shared queue.
 - Open **History** or type `/history` to add one of the last 20 tracks again.
 - **Clear queue** and `/clear` ask for confirmation before removing all upcoming and held tracks. The current track stays. **Cancel** invalidates that confirmation immediately. If the queue changes before you confirm, review it again. Use `/stop` to end the session.
+
+Private queue actions and refused commands leave the player in its original text channel. Use `/nowplaying` to bring it to another channel. A form from a stopped session can’t add tracks to a new one.
 
 ## Recover playback
 
@@ -46,9 +50,11 @@ During buffering or a voice interruption, the player hides the estimated end tim
 
 If the connection times out, K7 keeps the interrupted track and queue in memory for **five minutes**. In the original voice channel, choose **Reconnect & restart** (or **Reconnect** if no track was playing), `/resume` or `/join`. The interrupted track starts from the beginning. Searches can finish while disconnected and new requests wait for reconnection. Another failed attempt does not extend the deadline.
 
-K7 ignores delayed disconnects from an earlier voice session. Stopping K7, moving or removing it from voice, restarting the bot or letting the deadline expire ends the session and discards the queue.
+K7 recognizes delayed disconnects from earlier voice connections, even across several failed attempts or a quick `/stop` followed by `/join`. Stopping K7, moving or removing it from voice, restarting the bot or letting the deadline expire ends the current session and discards its queue.
 
-If the voice channel status is empty, K7 can show the current track there. When a disconnect interrupts the initial status check, K7 checks again after reconnecting. It preserves a manually set status and remembers if you turned track titles off with `/status` for this session.
+If the voice channel status is empty, K7 can show the current track there. Use `/status` with the **Set Voice Channel Status** permission to switch titles on or off for this session. The reply is private and your choice survives a reconnect.
+
+K7 checks the status again if a disconnect interrupts the initial check or Discord reports a temporary error while clearing the title. It resumes updates if the status is empty or still shows K7’s last title. A manual status takes precedence.
 
 ## Local recordings
 
@@ -67,7 +73,7 @@ cp .env.example .env
 
 Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file path to keep remembered recordings after a restart. On first launch, K7 prints an invite link that requests Administrator access. Review the permissions before inviting it.
 
-After `npm ci`, run `npm run test:queue` to check commands, simultaneous edits, queue limits and voice recovery offline. The tests use simulated Discord interactions, catalog responses and controlled timers. They require no bot credentials, audio or FFmpeg.
+After `npm ci`, run `npm run test:queue` to check commands, permissions, expired interactions, simultaneous edits, queue limits and voice recovery offline. The tests use simulated Discord interactions, catalog responses and controlled timers. They require no bot credentials, audio or FFmpeg.
 
 All three npm test commands preload a network guard before importing K7. An unmocked fetch, socket connection, DNS query or provider download fails the test run even if a fallback handles the error. To run one test file after building, use `node --import ./test/offline.js --test test/controls.test.js`.
 

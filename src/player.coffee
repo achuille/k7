@@ -20,11 +20,15 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   catalog = buildCatalog catalogFile
   audio = new PublicAudio()
   sessions = new Map()
+  # A guild can get a replacement session before Discord acknowledges /stop.
+  departures = new Map()
   voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
   url = (s) -> /^https?:/i.test s
   wrongChannel = 'Join K7’s voice channel.'
   joinFirst = 'Join a voice channel first.'
   expired = 'Player expired. Use /play.'
+  disconnected = 'Voice disconnected. Use /resume to reconnect.'
+  missingStatusPermission = 'You need permission to set the voice status.'
   missingVoicePermission = 'K7 needs permission to join and speak.'
   queueFull = 'Queue full. Remove a few tracks in Queue and try again.'
   requestExpired = 'Playback stopped. Use /play to start again.'
@@ -68,19 +72,24 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       song = await catalogSong(track.external,signal) or throw Error 'Track unavailable.'
       track = audio.fromCatalog song
     {tracks:[track]}
+  canJoin = (channel) -> channel.joinable and channel.speakable
   openVoice = (guild,channel) ->
-    throw Error(missingVoicePermission) unless channel.joinable and channel.speakable
+    throw Error(missingVoicePermission) unless canJoin channel
     joinVoice guildId:guild.id,channelId:channel.id,adapterCreator:guild.voiceAdapterCreator,selfDeaf:true
   connect = ({guild,channel:output},channel) ->
     if (s = sessions.get guild.id) and not s.closed
-      if s.channelId is channel.id
-        s.panel.follow output
-        return s
+      return s if s.channelId is channel.id
       throw Error(wrongChannel) if s.current or s.queue.length or s.requestTail or s.hasAudience()
+      throw Error(missingVoicePermission) unless canJoin channel
       s.close()
     voice = openVoice guild,channel
-    remove = -> sessions.delete guild.id if sessions.get(guild.id) is s
-    s = new MusicSession voice,channel.id,remove, -> [s.panel,s.voiceStatus].forEach (widget) -> widget.update()
+    remove = ->
+      return unless sessions.get(guild.id) is s
+      sessions.delete guild.id
+      departures.set guild.id,s.departures if s.departures.size
+    update = -> [s.panel,s.voiceStatus].forEach (widget) -> widget.update()
+    s = new MusicSession voice,channel.id,remove,update,departures.get(guild.id)
+    departures.delete guild.id
     s.panel = new VoicePanel output,s
     s.voiceStatus = new VoiceStatus channel,s
     s.hasAudience = -> guild.voiceStates.cache.some (state) -> state.channelId is channel.id and state.id isnt client.user.id and not state.member?.user.bot
@@ -92,34 +101,37 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     result = await (if ack then i.editReply(text) else i.reply(text))
     panel.bump() if (panel = sessions.get(i.guildId)?.panel) and i.channelId is panel.channel.id
     result
-  play = (i,modalNext,albumInput=false,queueSession) ->
+  # Every modal belongs to its originating session. Only slash commands can
+  # create a new player or move one after a successful request.
+  play = (i,modal,sourceSession) ->
     {guild,user,commandName:cmd,options} = i
-    ack = i.deferReply(if queueSession then {flags:MessageFlags.Ephemeral} else undefined).then (-> true),(-> false)
+    privateAdd = modal is 'queue'
+    ack = i.deferReply(if privateAdd then {flags:MessageFlags.Ephemeral} else undefined).then (-> true),(-> false)
     respond = (content) ->
-      return reply(i,content,ack) unless queueSession
+      return reply(i,content,ack) unless privateAdd
       i.editReply {content,allowedMentions:{parse:[]}} if await ack
     try
-      text = if modalNext? then i.fields.getTextInputValue('query') else options.getString(if cmd is 'playlist' then 'link' else 'query')
+      text = if modal then i.fields.getTextInputValue('query') else options.getString(if cmd is 'playlist' then 'link' else 'query')
       return respond('Enter a song, album, artist or link.') unless text?.trim()
-      req = parsePlayRequest text,not modalNext?
+      req = parsePlayRequest text,not modal
       voice = voiceOf(i)
-      voice = await guild.voiceStates.fetch(user.id,force:true).catch(->) unless voice?.channel
+      voice = await guild.voiceStates.fetch(user.id,force:true).catch(->) unless voice?.channel or sourceSession
       return respond(joinFirst) unless voice?.channel?.type is ChannelType.GuildVoice
-      q = if modalNext? or cmd is 'play' then req.query else "#{cmd} #{req.query}"
-      q = "album #{q}" if albumInput and not /^album\s/i.test(q)
+      q = if modal or cmd is 'play' then req.query else "#{cmd} #{req.query}"
+      q = "album #{q}" if modal is 'album' and not /^album\s/i.test(q)
       pos = options?.getString('position')
-      next = if pos then pos is 'next' else req.next or modalNext
-      s = queueSession or connect i,voice.channel
-      unless queueSession
-        prepareDecoder() unless s.current or s.resumeUntil
-        s.panel.show()
+      next = if pos then pos is 'next' else req.next or modal is 'next'
+      s = sourceSession or connect i,voice.channel
       validate = ->
         throw Error(requestExpired) if s.closed or sessions.get(i.guildId) isnt s
         throw Error(wrongChannel) if voiceOf(i)?.channelId isnt s.channelId
+      validate() if sourceSession
+      unless privateAdd
+        prepareDecoder() unless s.current or s.resumeUntil
+        s.panel.show()
       findTracks = ->
-        if queueSession
-          throw Error(requestExpired) unless await ack
-          validate()
+        throw Error(requestExpired) unless await ack
+        validate()
         preferred = suggestedAlbum i,q
         return lookup(q,preferred) if /^album /i.test(q)
         selected = preferred or suggestedSong(i,q) or await exactChoice(q)
@@ -130,6 +142,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         t.requestedBy = user.id for t in tracks
         # The live player shows holds and automatic retries. Keep the text channel quiet.
         throw Error(queueFull) unless s.enqueueMany tracks,undefined,next,collection
+        s.panel.follow i.channel unless sourceSession
         [first] = tracks
         if collection
           count = if tracks.length < collection.total then "#{tracks.length} of #{collection.total}" else tracks.length
@@ -139,23 +152,24 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         if entry?.resolving and caption = await pageTitle(first.external).catch(->)
           entry.describe({...caption,resolving:false}) if entry.resolving and not s.closed
         prefix+trackLabel(entry or first)
-      message = await inRequestOrder s,findTracks,commit,Boolean(queueSession)
+      message = await inRequestOrder s,findTracks,commit,privateAdd
       message += '\nUse /resume to reconnect.' if s.resumeUntil and not s.reconnecting
-      remember guild.id,q unless queueSession or url q
+      remember guild.id,q unless privateAdd or url q
       respond message
     catch err then respond friendlyError(err,cmd)
   whisper = (i,content) -> i.reply {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
+  unavailable = {shuffle:'Add at least two upcoming tracks.',pause:'Nothing to pause.',resume:'Nothing paused.',skip:'Nothing to skip.'}
   controls =
-    shuffle: (s) -> if count = s.shuffle() then "Shuffled #{count} tracks." else 'Add at least two upcoming tracks.'
-    pause: (s) -> if s.player.pause() then 'Paused' else 'Nothing to pause.'
+    shuffle: (s) -> "Shuffled #{count} tracks." if count = s.shuffle()
+    pause: (s) -> 'Paused' if s.player.pause()
     resume: (s) ->
       next = s.queue[0]
       return "Resuming · #{trackLabel(next)}" if s.resumeBatch(next?.id)
-      if s.player.unpause() then 'Resumed' else 'Nothing paused.'
+      'Resumed' if s.player.unpause()
     skip: (s) ->
       if s.current
         msg = if s.queue[0]?.batch?.held then "Skipped #{trackLabel(s.current)} · #{s.queue.length} on hold" else skipMessage(s.current,s.queue[0])
-      if msg and s.skip() then msg else 'Nothing to skip.'
+      msg if msg and s.skip()
   handleCommand = (i) ->
     {guild,commandName:cmd} = i
     s = sessions.get i.guildId
@@ -168,14 +182,17 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         prepareDecoder() if warm
         return autocomplete i,(if cmd is 'play' then query else "#{cmd} #{query}"),next,(audio.youtube if warm)
       return unless i.isChatInputCommand()
-      refuse = if cmd in ['queue','history','clear'] then whisper else reply
+      refuse = if cmd in ['queue','history','clear','status'] then whisper else reply
       return refuse(i,'Server unavailable.') unless guild?.available
       return play(i) if command.options.length
       return refuse(i,joinFirst) unless channel?.type is ChannelType.GuildVoice
       return refuse(i,wrongChannel) if s and s.channelId isnt channel.id
       if cmd is 'join' and not s?.resumeUntil
-        try connect(i,channel).panel.show()
+        return whisper(i,missingVoicePermission) unless canJoin channel
+        try s = connect i,channel
         catch err then return reply i,friendlyError(err,cmd)
+        s.panel.follow i.channel
+        s.panel.show()
         return reply i,"Joined #{channel}."
       return refuse(i,'Nothing playing.') unless s
     else
@@ -186,12 +203,17 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       return reject(expired) if queueAdd and not (i.isModalSubmit() and consumeQueueAdd(i,s,target,token))
       return reject(wrongChannel) unless channel?.id is s.channelId
       if i.isModalSubmit()
-        return play(i,false,false,s) if queueAdd
-        return if action is 'submit' and param in ['next','add','album'] then play(i,param is 'next',param is 'album') else i.reply(expired)
+        return play(i,param,s) if queueAdd
+        return reject(expired) if i.message?.id and s.panel.message?.id and i.message.id isnt s.panel.message.id
+        return reject(expired) if i.channelId and i.channelId isnt s.panel.channel.id
+        return if action is 'submit' and param in ['next','add','album'] then play(i,param,s) else i.reply(expired)
     {panel,current,queue,player} = s
+    refusal = ->
+      return expired if s.closed or sessions.get(i.guildId) isnt s
+      return wrongChannel unless voiceOf(i)?.channelId is s.channelId
     if panelAction
       if action is 'list'
-        return browseQueue i,s,makeTrack, -> not s.closed and sessions.get(i.guildId) is s and voiceOf(i)?.channelId is s.channelId
+        return browseQueue i,s,makeTrack, -> not refusal()
       return i.deferUpdate() if i.message?.id and panel.message?.id and i.message.id isnt panel.message.id
       return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId),action is 'album')) if action in ['add','next','album']
       return i.deferUpdate() if action in ['skip','pause','resume'] and param isnt current?.id
@@ -211,7 +233,6 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     else
       return openQueue(i,s,cmd) if cmd in ['queue','history']
       return openQueue(i,s,'queue','confirm') if cmd is 'clear'
-      panel.follow i.channel
     if s.resumeUntil and action in ['resume','reconnect','join']
       return whisper(i,'Already reconnecting.') if s.reconnecting
       try
@@ -219,10 +240,11 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
           return whisper i,if s.closed then expired else friendlyError(null,'join')
         s.voiceStatus.watch()
       catch err then return whisper i,friendlyError(err,'join')
+      panel.follow i.channel unless panelAction
       panel.show()
       return if panelAction then i.deferUpdate() else reply(i,'Reconnecting to voice.')
     if s.resumeUntil and action in ['skip','pause','status']
-      return whisper i,'Voice disconnected. Use /resume to reconnect.'
+      return whisper i,disconnected
     switch action
       when 'stop'
         s.close()
@@ -230,22 +252,34 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       when 'continue'
         panel.show() if s.resumeBatch param
       when 'nowplaying'
+        await i.deferReply flags:MessageFlags.Ephemeral
+        return i.editReply reason if reason = refusal()
+        panel.follow i.channel
         panel.show()
         panel.bump true
-        await i.deferReply()
         return i.deleteReply().catch(->)
       when 'status'
-        return reply(i,'You need permission to set the voice status.') unless channel.permissionsFor(i.user.id)?.has(PermissionFlagsBits.SetVoiceChannelStatus)
-        await i.deferReply()
-        return i.editReply await s.voiceStatus.toggle()
+        permitted = -> voiceOf(i)?.channel?.permissionsFor?(i.user.id)?.has(PermissionFlagsBits.SetVoiceChannelStatus)
+        return whisper(i,missingStatusPermission) unless permitted()
+        await i.deferReply flags:MessageFlags.Ephemeral
+        return i.editReply reason if reason = refusal()
+        return i.editReply disconnected if s.resumeUntil
+        return i.editReply missingStatusPermission unless permitted()
+        try result = await s.voiceStatus.toggle()
+        catch err
+          result = if err.status is 403 or err.code in [50001,50013] then 'K7 needs permission to set the voice status.' else 'Couldn’t update the voice status. Try again.'
+        return i.editReply result
       when 'pause','resume','skip','shuffle'
         notice = controls[action] s
+        return (if panelAction then i.deferUpdate() else reply(i,unavailable[action])) unless notice
+        panel.follow i.channel unless panelAction
         if panelAction and action is 'skip' then panel.show notice,target else panel.show()
         return reply(i,notice) unless panelAction
       else return i.reply expired
     i.deferUpdate()
   client.on Events.InteractionCreate,(i) -> handleCommand(i).catch (err) ->
-    return i.respond([]).catch(->) if i.isAutocomplete() and not i.responded and err.code isnt 10062
+    return if err.code is 10062
+    return i.respond([]).catch(->) if i.isAutocomplete() and not i.responded
     console.error 'Command failed.',code(err)
     return if i.isAutocomplete() or i.replied
     # A deferred queue edit may already have a newer write waiting behind it.
@@ -263,6 +297,8 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       s.panel.update() if s.queue.at(-1)?.batch?.held
   client.on Events.Raw,({t,d}) ->
     s.voiceStatus.observe d.status if t is 'VOICE_CHANNEL_STATUS_UPDATE' and (s = sessions.get(d.guild_id))?.channelId is d.id
-  client.on Events.GuildDelete,(guild) -> sessions.get(guild.id)?.close()
+  client.on Events.GuildDelete,(guild) ->
+    sessions.get(guild.id)?.close()
+    departures.delete guild.id
   client.on Events.Error,(err) -> console.error 'Discord error.',code(err)
   {sessions,handleCommand,audio}

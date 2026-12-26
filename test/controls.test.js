@@ -107,6 +107,92 @@ function personal(room,user,extra={}){
   };
 }
 
+async function queueAction(r,label){
+  const one=personal(r,'one'),entry=r.s.queue[1];
+  if(label==='Clear all 3 tracks')return r.command('one','clear');
+  if(label==='Add to queue'){
+    const prior={id:crypto.randomUUID(),name:'Previous'};
+    r.s.history.push(prior);
+    return one.select(await r.command('one','history'),prior.id);
+  }
+  if(label==='Retry track')entry.batch={held:true};
+  const page=await r.command('one','queue');
+  return label==='Shuffle'?page:one.select(page,entry.id);
+}
+
+for(const label of ['Clear all 3 tracks','Remove','Play next','Retry track','Shuffle','Add to queue']){
+  test('an expired acknowledgement cannot commit '+label+' or retire the working buttons',async()=>{
+    const r=room(),page=await queueAction(r,label);
+    const before=r.s.queue.map(t=>[t.id,Boolean(t.batch?.held)]),revision=r.s.queueRevision;
+    const expired=async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});};
+    const stale=personal(r,'one',{update:expired,deferUpdate:expired});
+    await assert.rejects(stale.press(page,label),{code:10062});
+    assert.equal(r.s.queueRevision,revision);
+    assert.deepEqual(r.s.queue.map(t=>[t.id,Boolean(t.batch?.held)]),before);
+    const success=await personal(r,'one').press(page,label);
+    assert.ok(success.embeds);
+    assert.equal(r.s.queueRevision,revision+1);
+  });
+}
+
+for(const race of ['left voice','replaced session','closed page','queue changed','track removed','history expired','new selection']){
+  test('a pending queue edit revalidates its target after acknowledgement ('+race+')',async()=>{
+    const r=room(),one=personal(r,'one');
+    const label=race==='queue changed'?'Clear all 3 tracks':race==='history expired'?'Add to queue':'Remove';
+    const page=await queueAction(r,label),gate=Promise.withResolvers(),events=[];
+    const slow=personal(r,'one',{
+      deferUpdate:async function(){events.push('ack');await gate.promise;this.deferred=true;},
+      editReply:async card=>{events.push('edit');return card;},
+      followUp:async card=>{events.push('private');return card;}
+    });
+    const revision=r.s.queueRevision;
+    const pending=slow.press(page,label);
+    assert.deepEqual(events,['ack']);
+    assert.equal(r.s.queueRevision,revision);
+    switch(race){
+      case 'left voice':r.cache.delete('one');break;
+      case 'replaced session':r.sessions.clear();break;
+      case 'closed page':await personal(r,'one',{deleteReply:async()=>{}}).press(page,'Done');break;
+      case 'queue changed':r.s.enqueue({name:'New'});break;
+      case 'track removed':r.s.remove(r.s.queue[1].id);break;
+      case 'history expired':r.s.history.length=0;break;
+      case 'new selection':await one.select(page,r.s.queue[0].id);break;
+    }
+    const expected=r.s.queue.slice(),latest=r.s.queueRevision;
+    gate.resolve();
+    const reply=await pending;
+    assert.deepEqual(r.s.queue,expected);
+    assert.equal(r.s.queueRevision,latest);
+    if(['left voice','replaced session'].includes(race)){
+      assert.deepEqual(reply.embeds,[]);
+      assert.deepEqual(reply.components,[]);
+      assert.match(reply.content,/voice channel/);
+    }
+    if(race==='closed page'||race==='new selection')assert.ok(!events.includes('edit'));
+    if(race==='queue changed')assert.match(reply.content,/Queue changed/);
+    if(race==='track removed'||race==='history expired')assert.match(reply.content,/left/);
+  });
+}
+
+test('out-of-order acknowledgements for the same History button enqueue once',async()=>{
+  const r=room(),label='Add to queue',page=await queueAction(r,label);
+  const first=Promise.withResolvers(),second=Promise.withResolvers(),writes=[];
+  const press=gate=>personal(r,'one',{
+    deferUpdate:async function(){await gate.promise;this.deferred=true;},
+    followUp:async data=>data,
+    editReply:async data=>{writes.push(data);return data;}
+  }).press(page,label);
+  const pending=[press(first),press(second)];
+  assert.equal(r.s.queue.length,3);
+  second.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  first.resolve();
+  const replies=await Promise.all(pending);
+  assert.equal(writes.length,1);
+  assert.equal(r.s.queue.filter(t=>t.name==='Previous').length,1);
+  assert.equal(replies.filter(data=>data.flags===MessageFlags.Ephemeral).length,1);
+});
+
 test('two listeners can browse different pages and edit distinct entries with identical names',async()=>{
   const r=room(),{s,panel}=r, first=personal(r,'one'),second=personal(r,'two');
   s.enqueueMany(Array.from({length:12},()=>({name:'Same name'})));
@@ -373,6 +459,18 @@ test('a new link lookup revokes old actions immediately and lets another listene
   assert.ok(button(await lookup,'Retry track').endsWith(c.id));
 });
 
+test('closing a page during acknowledgement prevents even a delayed link lookup',async()=>{
+  const r=room(),held=r.s.queue[2],ack=Promise.withResolvers();
+  Object.assign(held,{batch:{held:true},issue:{artist:'Artist'}});
+  r.panel.loadLinks=async()=>assert.fail('The page was already closed');
+  const page=await r.command('one','queue');
+  const pending=personal(r,'one',{deferUpdate:()=>ack.promise}).select(page,held.id);
+  await personal(r,'one',{deleteReply:async()=>{}}).press(page,'Done');
+  ack.resolve();
+  assert.equal(await pending,undefined);
+  assert.equal(r.panel.pages.size,0);
+});
+
 test('Done waits for an in-flight write and retires the whole page',async()=>{
   const r=room(),events=[];
   const entered=Promise.withResolvers(),release=Promise.withResolvers();
@@ -537,6 +635,87 @@ test('a successful private Add shares the track once and keeps the raw search ou
   assert.equal(r.s.queue.length,4);
   assert.equal(r.s.queue.at(-1).requestedBy,'one');
   assert.equal(lastSearch('server'),'Earlier public request');
+});
+
+test('a late selection from before Refresh cannot retire the new Add form',async t=>{
+  const r=room(),message={id:'private-one',flags:new Set([MessageFlags.Ephemeral])};
+  const one=personal(r,'one',{message,showModal:async data=>data});
+  const initial=await r.command('one','queue');
+  const refreshed=await one.press(initial,'Refresh');
+  const modal=await one.press(refreshed,'Add');
+  t.mock.method(globalThis,'fetch',async()=>Response.json({results:[],data:[]}));
+  const pick=t.mock.method(r.audio,'pick',async()=>({name:'Shared'}));
+  const late=await one.select(initial,r.s.queue[0].id);
+  const reply=await r.interact('one',{message,customId:modal.custom_id,
+    isModalSubmit:()=>true,isMessageComponent:()=>false,fields:{getTextInputValue:()=>'Q'},
+    deferReply:async data=>assert.equal(data.flags,MessageFlags.Ephemeral),editReply:async data=>data
+  });
+  assert.match(reply.content,/Queued.*Shared/);
+  assert.equal(pick.mock.callCount(),1);
+  assert.equal(r.s.queue.length,4);
+  assert.equal(late.flags,MessageFlags.Ephemeral);
+});
+
+test('a failed replacement Add or Done and a submission from another message leave the real form valid',async t=>{
+  const r=room(),form=await privateAdd(r);
+  const expired=async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});};
+  const stale=personal(r,'one',{showModal:expired,deferUpdate:expired});
+  for(const label of ['Add','Done'])await assert.rejects(stale.press(form.page,label),{code:10062});
+  const wrong=await form.submit('Q',{message:{id:'other',flags:new Set([MessageFlags.Ephemeral])}});
+  assert.equal(wrong.flags,MessageFlags.Ephemeral);
+  t.mock.method(r.audio,'pick',async()=>({name:'New'}));
+  assert.match((await form.submit('Q')).content,/Queued.*New/);
+  assert.equal(r.s.queue.length,4);
+  form.verify();
+});
+
+test('a failed edit after acknowledgement cannot replay an already committed history request',async()=>{
+  const r=room(),label='Add to queue',page=await queueAction(r,label);
+  const failed=personal(r,'one',{
+    deferUpdate:async function(){this.deferred=true;},
+    editReply:async()=>{throw Object.assign(Error('Unknown message'),{code:10008});}
+  });
+  await assert.rejects(failed.press(page,label),{code:10008});
+  assert.equal(r.s.queue.length,4);
+  const again=await personal(r,'one').press(page,label);
+  assert.equal(again.flags,MessageFlags.Ephemeral);
+  assert.equal(r.s.queue.length,4);
+});
+
+for(const reason of ['other text channel','retired player','expired acknowledgement','left voice','stopped']){
+  test('a stale public Add form cannot enqueue ('+reason+')',async t=>{
+    const r=room(),original=r.panel.message;
+    const modal=await r.interact('one',{customId:button(r.panel.payload(),'Add to queue'),showModal:async data=>data});
+    const pick=t.mock.method(r.audio,'pick',async()=>({name:'New'}));
+    if(reason==='retired player')r.panel.message={id:'newer'};
+    const id=reason==='other text channel'?'other':'text';
+    const result=await r.interact('one',{channel:{id},channelId:id,message:original,
+      customId:modal.custom_id,isModalSubmit:()=>true,isMessageComponent:()=>false,
+      fields:{getTextInputValue:()=>'Q'},
+      deferReply:async()=>{
+        if(reason==='expired acknowledgement')throw Object.assign(Error('Unknown interaction'),{code:10062});
+        if(reason==='left voice')r.cache.delete('one');
+        if(reason==='stopped')r.sessions.clear();
+      },editReply:async data=>data
+    });
+    if(reason!=='expired acknowledgement')assert.match(result,/expired|voice channel|stopped/i);
+    assert.equal(pick.mock.callCount(),0);
+    assert.equal(r.s.queue.length,3);
+    assert.equal(r.panel.channel.id,'text');
+  });
+}
+
+test('only an accepted public /play moves an existing player to the request channel',async t=>{
+  const r=room();
+  const pick=t.mock.method(r.audio,'pick',async()=>{throw Error('offline');});
+  const play=()=>r.interact('one',{commandName:'play',channel:{id:'other'},channelId:'other',
+    options:{getString:name=>name==='query'?'Q':null},deferReply:async()=>{},editReply:async data=>data
+  });
+  assert.match(await play(),/unavailable/);
+  assert.equal(r.panel.channel.id,'text');
+  pick.mock.mockImplementation(async()=>({name:'New'}));
+  assert.match(await play(),/Queued.*New/);
+  assert.equal(r.panel.channel.id,'other');
 });
 
 test('an unacknowledged private Add cannot enqueue or fall back to a public response',async t=>{

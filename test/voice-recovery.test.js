@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {ChannelType,Collection,Events,MessageFlags} from 'discord.js';
+import {ChannelType,Collection,Events,MessageFlags,PermissionFlagsBits} from 'discord.js';
 import {VoiceConnectionDisconnectReason as Reason} from '@discordjs/voice';
 import {attachPlayer} from '../dist/player.js';
 
@@ -194,6 +194,117 @@ test('manual recovery requires the original voice channel, permission and a list
   assert.match(await r.click(id),/expired/i);
 });
 
+for(const commandName of ['pause','skip','status','resume','join']){
+  test('refused /'+commandName+' in another text channel never publishes or retires the interrupted player',async t=>{
+    const r=await room(t),{s,channel}=r;
+    s.enqueueMany([{name:'Current',requestedBy:'one'},{name:'Next'}]);
+    r.interrupt();
+    channel.speakable=false;
+    const {panel}=s,original=panel.channel,events=[];
+    const other={id:'elsewhere',send:async payload=>{events.push(payload);return {id:'copy'};}};
+    panel.message.delete=async()=>events.push('deleted');
+    delete panel.bump;
+    delete panel.update;
+    panel.timer=undefined;
+    const result=await r.interact('one',{commandName,channel:other,channelId:other.id});
+    t.mock.timers.tick(500);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(result.flags,MessageFlags.Ephemeral);
+    assert.match(result.content,/disconnected|permission/);
+    assert.deepEqual(events,[]);
+    assert.equal(panel.channel,original);
+    assert.equal(panel.message.id,'panel');
+    assert.equal(r.voices.length,1);
+  });
+}
+
+test('only an accepted reconnect may move the player while a second request is pending',async t=>{
+  const r=await room(t);
+  r.s.enqueue({name:'Current'});
+  r.interrupt();
+  const from=(commandName,id)=>r.interact('one',{commandName,channelId:id,channel:{id}});
+  assert.match(await from('resume','confirmed'),/Reconnecting/);
+  assert.equal(r.s.panel.channel.id,'confirmed');
+  for(const cmd of ['resume','join']){
+    const reply=await from(cmd,'other');
+    assert.match(reply.content,/Already reconnecting/);
+    assert.equal(reply.flags,MessageFlags.Ephemeral);
+    assert.equal(r.s.panel.channel.id,'confirmed');
+  }
+  assert.equal(r.voices.length,2);
+});
+
+test('denied status permission and ineffective controls leave the player in place',async t=>{
+  const r=await room(t);
+  r.channel.permissionsFor=()=>({has:()=>false});
+  for(const commandName of ['status','pause','skip','resume','shuffle']){
+    const result=await r.interact('one',{commandName,channel:{id:'other'},channelId:'other'});
+    assert.match(result.content??result,/permission|Nothing|at least two/);
+    assert.equal(r.s.panel.channel.id,'text',commandName);
+  }
+});
+
+test('a refused move to a different voice channel preserves the idle player',async t=>{
+  const r=await room(t);
+  r.cache.clear();
+  const channel={...r.channel,id:'other',joinable:false};
+  r.cache.set('one',{id:'one',channel,channelId:channel.id});
+  assert.match(await r.play('one','Q'),/permission/);
+  assert.equal(r.bot.sessions.get('server'),r.s);
+  assert.equal(r.voices[0].state.status,'ready');
+});
+
+for(const change of ['permission revoked','left voice','stopped','interrupted','allowed']){
+  test('/status rechecks the listener and session after acknowledgement, '+change,async t=>{
+    const r=await room(t),gate=Promise.withResolvers();
+    r.s.enqueue({name:'Current'});
+    let allowed=true;
+    r.channel.permissionsFor=id=>({has:bit=>{
+      assert.equal(id,'one');
+      assert.equal(bit,PermissionFlagsBits.SetVoiceChannelStatus);
+      return allowed;
+    }});
+    const toggle=t.mock.method(r.s.voiceStatus,'toggle',async()=>'Track status off.');
+    const pending=r.interact('one',{commandName:'status',channelId:'other',channel:{id:'other'},
+      deferReply:async options=>{await gate.promise;assert.equal(options?.flags,MessageFlags.Ephemeral);},
+      editReply:async data=>data
+    });
+    if(change==='permission revoked')allowed=false;
+    if(change==='left voice')r.cache.delete('one');
+    if(change==='stopped')await r.command('stop');
+    if(change==='interrupted')r.interrupt();
+    gate.resolve();
+    const result=await pending;
+    assert.equal(toggle.mock.callCount(),change==='allowed'?1:0);
+    assert.match(result,({'permission revoked':/permission/,'left voice':/voice channel/,
+      stopped:/expired/i,interrupted:/disconnected/,allowed:/status off/})[change]);
+    assert.equal(r.s.panel.channel.id,'text');
+  });
+}
+
+test('/nowplaying cannot move the player after the requesting listener has left',async t=>{
+  const r=await room(t),gate=Promise.withResolvers();
+  const pending=r.interact('one',{commandName:'nowplaying',channelId:'other',channel:{id:'other'},
+    deferReply:()=>gate.promise,editReply:async text=>text,deleteReply:async()=>{}
+  });
+  r.cache.delete('one');
+  gate.resolve();
+  await pending;
+  assert.equal(r.s.panel.channel.id,'text');
+});
+
+test('/status refusals stay private outside voice and without a session',async t=>{
+  const r=await room(t);
+  r.cache.delete('one');
+  const outside=await r.command('status');
+  assert.equal(outside.flags,MessageFlags.Ephemeral);
+  assert.match(outside.content,/voice channel/);
+  await r.command('stop','two');
+  const missing=await r.command('status','two');
+  assert.equal(missing.flags,MessageFlags.Ephemeral);
+  assert.match(missing.content,/Nothing playing/);
+});
+
 test('a late leave after ready belongs to the old voice session, even in the same channel',async t=>{
   const r=await room(t),{s,self,voices}=r;
   self('previous');
@@ -248,6 +359,68 @@ test('late leaves from more than one failed handoff cannot stop the live transpo
   assert.deepEqual(r.starts,['Current','Current']);
   self('live',null);
   assert.ok(s.closed);
+});
+
+for(const phase of ['retained','connecting']){
+  test('identified leaves from all previous attempts are harmless while '+phase,async t=>{
+    const r=await room(t),{s,self,voices}=r;
+    self('A');
+    s.enqueueMany([{name:'Current'},{name:'Next'}]);
+    r.interrupt();
+    const expiry=s.resumeUntil;
+    await r.command('resume');
+    self('B');
+    t.mock.timers.tick(20000);
+    if(phase==='connecting')await r.command('join');
+    for(const id of ['A','B','A']){
+      self(id,null);
+      assert.equal(s.resumeUntil,expiry);
+      assert.equal(s.current.name,'Current');
+      assert.deepEqual(s.queue.map(entry=>entry.name),['Next']);
+      assert.equal(r.bot.sessions.get('server'),s);
+    }
+    if(phase==='retained')await r.command('resume');
+    self('C');
+    voices[2].change('ready');
+    assert.deepEqual(r.starts,['Current','Current']);
+    self('C',null);
+    assert.equal(s.closed,true);
+  });
+}
+
+test('a late identified departure after /stop and /join cannot close the replacement session',async t=>{
+  const r=await room(t);
+  r.self('old');
+  r.s.enqueue({name:'Old'});
+  await r.command('stop');
+  // The cache can supply a new Guild object representing the same server.
+  await r.interact('one',{commandName:'join',guild:{...r.guild}});
+  const fresh=r.bot.sessions.get(r.guild.id);
+  t.after(()=>fresh.close());
+  clearTimeout(fresh.panel.timer);
+  clearTimeout(fresh.panel.bumpTimer);
+  fresh.panel.update=()=>{};
+  fresh.load=r.s.load;
+  fresh.enqueueMany([{name:'New'},{name:'Next'}]);
+  assert.equal(fresh.connection.state.status,'connecting');
+  r.self('old',null);
+  assert.equal(r.bot.sessions.get(r.guild.id),fresh);
+  assert.equal(fresh.current.name,'New');
+  assert.deepEqual(fresh.queue.map(entry=>entry.name),['Next']);
+  r.self('new');
+  r.self('new',null);
+  assert.ok(fresh.closed);
+});
+
+test('a reused gateway identifier still identifies a real departure',async t=>{
+  const r=await room(t);
+  r.self('same');
+  r.s.enqueue({name:'Current'});
+  r.interrupt();
+  await r.command('resume');
+  r.self('same');
+  r.self('same',null);
+  assert.equal(r.s.closed,true);
 });
 
 test('an untagged acknowledgement after ready is consumed once and cannot mask a later kick',async t=>{
@@ -551,6 +724,29 @@ test('a late first status read cannot write after stop, and leaves no ready list
   assert.equal(r.voices[0].listenerCount('ready'),0);
 });
 
+for(const phase of ['checking','idle','playing']){
+  test('an empty gateway status disables titles only if K7 had set one ('+phase+')',async t=>{
+    const first=Promise.withResolvers();
+    const r=await room(t,'ready',()=>first.promise);
+    if(phase!=='checking'){
+      first.resolve({});
+      await new Promise(resolve=>setImmediate(resolve));
+    }
+    if(phase==='playing'){
+      r.s.enqueue({name:'Current'});
+      await r.s.voiceStatus.sync();
+    }
+    r.client.emit(Events.Raw,{t:'VOICE_CHANNEL_STATUS_UPDATE',d:{guild_id:r.guild.id,id:r.channel.id,status:null}});
+    if(phase==='checking')first.resolve({});
+    r.s.enqueue({name:'Next'});
+    if(phase==='playing')r.s.finish(r.s.current,'finished');
+    await new Promise(resolve=>setImmediate(resolve));
+    await r.s.voiceStatus.sync();
+    assert.deepEqual(r.writes,phase==='playing'?['♫ Current']:['♫ Next']);
+    assert.equal(r.s.voiceStatus.enabled,phase!=='playing');
+  });
+}
+
 test('a listener disabling status is respected across reconnects',async t=>{
   let reads=0;
   const r=await room(t,'ready',async()=>{reads++;return {};});
@@ -564,6 +760,142 @@ test('a listener disabling status is respected across reconnects',async t=>{
   assert.equal(reads,1);
   assert.deepEqual(r.writes,['♫ Current',null]);
   assert.equal(r.s.voiceStatus.timer,undefined);
+});
+
+async function failedStatusClear(t){
+  const r=await room(t),status=r.s.voiceStatus,rest=r.channel.client.rest;
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  r.s.enqueueMany([{name:'Current'},{name:'Next'}]);
+  await status.sync();
+  const put=rest.put;
+  rest.put=async(route,options)=>{
+    if(options.body.status!==null)return put(route,options);
+    entered.resolve();
+    await release.promise;
+    throw Object.assign(Error('unavailable'),{status:503});
+  };
+  r.interrupt();
+  const clearing=assert.rejects(status.sync(),{status:503});
+  await entered.promise;
+  rest.put=put;
+  const fail=async()=>{release.resolve();await clearing;};
+  const resume=async()=>{await r.command('resume');r.voices[1].change('ready');};
+  return {...r,rest,status,fail,resume};
+}
+
+for(const result of ['empty','previous title','manually occupied','late rejection']){
+  test('a 503 clearing the status on disconnect rechecks ownership on resume, '+result,async t=>{
+    const r=await failedStatusClear(t);
+    const before=r.writes.slice();
+    let checks=0;
+    r.rest.get=async()=>{
+      checks++;
+      return {status:result==='manually occupied'?'Meeting':result==='previous title'?before.at(-1):null};
+    };
+    if(result==='late rejection')await r.resume();
+    await r.fail();
+    if(result!=='late rejection')await r.resume();
+    await r.status.sync();
+    r.s.finish(r.s.current,'finished');
+    await Promise.resolve();
+    await r.status.sync();
+    assert.equal(checks,1);
+    if(result==='manually occupied'){
+      assert.deepEqual(r.writes,before);
+      assert.equal(r.status.enabled,false);
+    }else{
+      assert.deepEqual(r.writes.slice(before.length),['♫ Current','♫ Next']);
+      assert.equal(r.status.enabled,true);
+    }
+    assert.equal(r.status.busy,undefined);
+  });
+}
+
+for(const race of ['manual edit','stop','another interruption']){
+  test('a stale status read cannot overwrite newer state ('+race+')',async t=>{
+    const r=await failedStatusClear(t),read=Promise.withResolvers();
+    await r.fail();
+    let checks=0;
+    r.rest.get=()=>{checks++;return read.promise;};
+    const before=r.writes.slice();
+    await r.resume();
+    const syncing=r.status.sync();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(checks,1);
+    if(race==='manual edit')r.status.observe('Meeting');
+    if(race==='stop')await r.command('stop');
+    if(race==='another interruption')r.interrupt();
+    read.resolve({});
+    await syncing;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(r.writes,before);
+    if(race==='another interruption'){
+      await r.command('resume');
+      r.voices[2].change('ready');
+      await r.status.sync();
+      assert.equal(checks,2);
+      assert.equal(r.writes.at(-1),'♫ Current');
+    }
+  });
+}
+
+for(const failure of [403,503]){
+  test('status recovery handles HTTP '+failure+' while rechecking the channel',async t=>{
+    const r=await failedStatusClear(t),before=r.writes.slice();
+    await r.fail();
+    let checks=0;
+    r.rest.get=async()=>{
+      if(++checks===1)throw Object.assign(Error('unavailable'),{status:failure});
+      return {};
+    };
+    await r.resume();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(checks,1);
+    r.s.finish(r.s.current,'finished');
+    await Promise.resolve();
+    t.mock.timers.tick(250);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(checks,failure===403?1:2);
+    assert.equal(r.status.enabled,failure!==403);
+    assert.deepEqual(r.writes.slice(before.length),failure===403?[]:['♫ Next']);
+    assert.equal(r.status.busy,undefined);
+  });
+}
+
+test('a permission failure does not retry each new title or erase someone else’s status',async t=>{
+  const r=await room(t),status=r.s.voiceStatus;
+  let attempts=0;
+  r.channel.client.rest.put=async()=>{
+    attempts++;
+    throw Object.assign(Error('Missing permissions'),{status:403,code:50013});
+  };
+  r.s.enqueueMany([{name:'Current'},{name:'Next'}]);
+  await assert.rejects(status.sync(),{status:403});
+  r.s.finish(r.s.current,'finished');
+  await Promise.resolve();
+  t.mock.timers.tick(1000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(attempts,1);
+  assert.equal(status.enabled,false);
+  assert.equal(status.timer,undefined);
+});
+
+test('a failed manual clear retries only the cleanup while titles stay off',async t=>{
+  const r=await room(t),status=r.s.voiceStatus,rest=r.channel.client.rest;
+  r.s.enqueueMany([{name:'Current'},{name:'Next'}]);
+  await status.sync();
+  const put=rest.put;
+  rest.put=async()=>{throw Object.assign(Error('unavailable'),{status:503});};
+  await assert.rejects(status.toggle(),{status:503});
+  rest.put=put;
+  rest.get=async()=>({status:'♫ Current'});
+  r.s.finish(r.s.current,'finished');
+  await Promise.resolve();
+  t.mock.timers.tick(250);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(r.writes,['♫ Current',null]);
+  assert.equal(status.enabled,false);
+  assert.equal(status.timer,undefined);
 });
 
 test('closing a session clears the status once and cancels its pending refresh immediately',async t=>{

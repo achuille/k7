@@ -1,4 +1,5 @@
 import shuffle from 'lodash/shuffle.js'
+import {LRUCache} from 'lru-cache'
 import {entersState, VoiceConnectionStatus as Voice, VoiceConnectionDisconnectReason as Disconnect} from '@discordjs/voice'
 import {Mixer} from './mixer.js'
 import {openAudio, crossfade} from './audio.js'
@@ -25,7 +26,7 @@ VOICE_TIMEOUT = 20000
 QUEUE_GRACE = 5 * 60 * 1000
 transportSession = (connection) -> connection.state.networking?.state?.connectionOptions?.sessionId
 export class MusicSession
-  constructor: (@connection, @channelId, @onClose, @changed = ->) ->
+  constructor: (@connection, @channelId, @onClose, @changed = (->), @departures = new LRUCache({max:64})) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
     @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0}
     @bindVoice()
@@ -79,6 +80,12 @@ export class MusicSession
     @controller = undefined
     @player.stop true
     return unless @voiceListeners
+    # A leave can arrive several joins later, including after /stop. Retain
+    # only recent IDs, never the old session, queue, transport or listeners.
+    id = @voiceSessionId or transportSession(@connection)
+    @departures.set id,Date.now()+QUEUE_GRACE if id
+    @retiredVoice = {id,until:@resumeUntil} if @resumeUntil
+    @voiceSessionId = undefined
     @connection.off event,handler for [event,handler] in @voiceListeners
     @voiceListeners = undefined
     @connection.on 'error', -> # Ignore late errors from the retired connection.
@@ -103,8 +110,6 @@ export class MusicSession
       @resumeUntil = Date.now()+QUEUE_GRACE
       @resumeTimer = setTimeout(@close,QUEUE_GRACE).unref()
     @reconnecting = false
-    @retiredVoice = {id:@voiceSessionId,until:@resumeUntil}
-    @voiceSessionId = undefined
     @touchQueue()
     @releaseVoice()
     @connection = undefined
@@ -156,13 +161,16 @@ export class MusicSession
     id = after.sessionId or before.sessionId
     return unless id or before.channelId
     retired = @retiredVoice
-    @retiredVoice = undefined
-    if id and @voiceSessionId
+    if id
+      # The current identity takes precedence if Discord reused an ID. A
+      # tagged old leave must not consume a later transport's acknowledgement.
       return @close() if id is @voiceSessionId
-      return
-    if id and retired?.id
-      return if id is retired.id
-      return @close()
+      if @departures.peek(id) > Date.now()
+        @retiredVoice = undefined if id is retired?.id
+        return
+      return if @voiceSessionId
+      return @close() if retired?.id
+    @retiredVoice = undefined
     # An adapter may omit session IDs. Only one acknowledgement is expected.
     # Check live membership when possible, without racing a subsequent restart.
     if retired and Date.now() <= retired.until
@@ -435,7 +443,7 @@ export class MusicSession
     return if @closed
     Object.assign this, closed: true, current: undefined
     @resumeTimer = clearTimeout @resumeTimer
-    @retiredVoice = @voiceSessionId = undefined
+    @retiredVoice = undefined
     @resumeUntil = @reconnecting = undefined
     @queue.length = 0
     @releaseVoice()

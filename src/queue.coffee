@@ -5,7 +5,9 @@ import {addModal} from './panel.js'
 
 changed = 'Queue changed. Review it and try again.'
 expired = 'This page expired. Use /queue to open a new one.'
-refuse = (i,content) -> i.reply {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
+refuse = (i,content) ->
+  payload = {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
+  if i.deferred then i.followUp(payload) else i.reply(payload)
 render = (s,state,view,page,selection,notice) ->
   state.revision = s.queueRevision
   queueCard s,view,page,selection,notice,"#{state.id}:#{state.turn.toString(36)}"
@@ -41,32 +43,64 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
     tracks = if view is 'history' then s.history else s.queue
     tracks.find (t) -> t.id is id and (view isnt 'held' or t.batch?.held)
   gone = if view is 'held' then 'That track is no longer on hold.' else 'That track has left the queue.'
-  # A newer selection invalidates the old buttons synchronously, including
-  # while its links are loading. Never overwrite the newer page with an error.
+  current = -> issued is state.turn.toString(36)
+  stale = -> refuse i,if action in ['remove','promote','retry'] and not find(key) then gone else changed
+  # Allow rapid navigation while an earlier selection is loading, but never
+  # let an older menu replace a newer Add form or use its action buttons.
   browsing = action in [undefined,'tab','refresh','select','done']
-  if not browsing and issued isnt state.turn.toString(36)
-    return refuse i,if action in ['remove','promote','retry'] and not find(key) then gone else changed
+  return stale() unless current() or browsing and not state.modal
   if action is 'add'
-    state.modal = crypto.randomUUID()[...12]
+    previousModal = state.modal
+    token = state.modal = crypto.randomUUID()[...12]
     modal = addModal s.panel,false
-    modal.custom_id = "k7:#{s.panel.instance}:submit:queue:#{id}:#{state.modal}"
-    return i.showModal modal
-  state.modal = undefined
-  turn = ++state.turn
-  previous = state.writing
+    modal.custom_id = "k7:#{s.panel.instance}:submit:queue:#{id}:#{token}"
+    try return await i.showModal modal
+    catch err
+      state.modal = previousModal if state.modal is token
+      throw err
   if action is 'done'
+    {turn,modal} = state
+    await i.deferUpdate()
+    return unless s.panel.pages.peek(id) is state and state.turn is turn and state.modal is modal
     s.panel.pages.delete id
+    await state.writing.catch(->) if state.writing
+    return i.deleteReply().catch(->)
+
+  previous = state.writing
+  mutating = action in ['clear','shuffle','remove','promote','retry','replay']
+  if mutating
+    # Discord can reject an expired interaction. Do not consume the buttons
+    # or change a shared queue until the acknowledgement succeeds. Whichever
+    # click still owns this turn can then commit without another await.
+    form = state.modal
     await i.deferUpdate()
     await previous.catch(->) if previous
-    return i.deleteReply().catch(->)
+    return unless s.panel.pages.peek(id) is state
+    return stale() unless current() and state.modal is form
+
+  state.modal = undefined
+  turn = ++state.turn
+  if action is 'select'
+    selection = i.values[0]
+    entry = find selection
+    links = entry.issue if entry?.batch?.held and entry.issue?.artist and not entry.issue.links
+  deferred = mutating or previous or links
+  if deferred and not mutating
+    await i.deferUpdate()
+    return unless state.turn is turn and s.panel.pages.peek(id) is state
+    await s.panel.loadLinks links if links and stillListening()
+    await previous.catch(->) if previous
+    return unless state.turn is turn and s.panel.pages.peek(id) is state
+  if not stillListening()
+    s.panel.pages.delete id
+    payload = {content:'Open Queue again from K7’s voice channel.',components:[],embeds:[]}
+    return if deferred then i.editReply(payload) else i.update(payload)
 
   if action in ['clear','shuffle'] and state.revision isnt s.queueRevision
     notice = changed
   else switch action
     when 'select'
-      selection = i.values[0]
-      entry = find selection
-      links = entry.issue if entry?.batch?.held and entry.issue?.artist and not entry.issue.links
+      notice = 'That track is no longer here.' unless find selection
     when 'confirm' then selection = 'confirm'
     when 'clear'
       notice = if s.clearQueue() then 'Queue cleared.' else 'Queue empty.'
@@ -95,21 +129,7 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
         notice = if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.'
       else notice = 'That track has left the history.'
 
-  # Acknowledge immediately when busy. Only Discord writes serialize, so a
-  # newer selection never has to wait for an obsolete catalog request.
-  deferred = previous or links
-  if deferred
-    await i.deferUpdate()
-    return unless state.turn is turn
-    await s.panel.loadLinks links if links and stillListening()
-    await previous.catch(->) if previous
-    return unless state.turn is turn and s.panel.pages.peek(id) is state
-  if stillListening()
-    notice = 'That track is no longer here.' if action is 'select' and not find selection
-    payload = render s,state,view,page,selection,notice
-  else
-    s.panel.pages.delete id
-    payload = {content:'Open Queue again from K7’s voice channel.',components:[],embeds:[]}
+  payload = render s,state,view,page,selection,notice
   write = state.writing = Promise.resolve(if deferred then i.editReply(payload) else i.update(payload))
   try await write
   finally state.writing = undefined if state.writing is write

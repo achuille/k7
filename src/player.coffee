@@ -148,7 +148,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
     s
   announce = (i,s,text) ->
     result = await i.editReply text
-    s.panel.bump() if not s.closed and sessions.get(i.guildId) is s and i.channelId is s.panel.channel.id
+    s.panel.bump() if not s.closed and sessions.get(i.guild?.id) is s and i.channelId is s.panel.channel.id
     result
   # Every modal belongs to its originating session. Only slash commands can
   # create a new player or move one after a successful request.
@@ -262,8 +262,10 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
       msg if msg and s.skip()
   handleCommand = (i) ->
     order = ++sequence
-    id = i.guildId
-    return dispatch(i,order) if sessions.has(id) or not i.commandName
+    # Use the same guild as the voice cache, start checks and connection.
+    id = i.guild?.id ? i.guildId
+    s = sessions.get id
+    return dispatch(i,order,s) if s or not i.commandName
     waiting = opening.get id
     opening.set id,waiting = new Set() unless waiting
     waiting.add order
@@ -271,9 +273,8 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
     finally
       waiting.delete order
       opening.delete id if not waiting.size and opening.get(id) is waiting
-  dispatch = (i,order) ->
+  dispatch = (i,order,s) ->
     {guild,commandName:cmd} = i
-    s = sessions.get i.guildId
     channel = voiceOf(i)?.channel
     unless panelAction = i.customId?.startsWith('k7:') and (i.isMessageComponent() or i.isModalSubmit())
       return unless command = commands.get(action = cmd)
@@ -311,7 +312,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
       if action is 'list'
         return browseQueue i,s,makeTrack, -> not refusal()
       return i.deferUpdate() if retired i,panel
-      return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId),action is 'album')) if action in ['add','next','album']
+      return i.showModal(addModal(panel,action is 'next',lastSearch(guild.id),action is 'album')) if action in ['add','next','album']
       {current,player} = s
       return i.deferUpdate() if action in ['skip','pause','resume'] and param isnt current?.id
       return i.deferUpdate() if action in ['pause','resume'] and s.connection?.state and s.connection.state.status isnt 'ready'

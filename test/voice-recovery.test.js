@@ -305,6 +305,19 @@ for(const wait of ['join acknowledgement','play voice lookup']){
   }
 }
 
+test('opening, controlling and closing a player use the guild that owns the voice cache',async t=>{
+  const r=await room(t);
+  await r.command('stop');
+  const run=commandName=>r.interact('one',{commandName,guildId:'stale'});
+  assert.match(await run('join'),/Joined/);
+  const live=r.bot.sessions.get(r.guild.id);
+  t.after(()=>live.close());
+  assert.deepEqual([...r.bot.sessions.keys()],[r.guild.id]);
+  assert.match(await run('stop'),/Stopped/);
+  assert.ok(live.closed);
+  assert.equal(r.bot.sessions.size,0);
+});
+
 test('an expired opening command cannot cancel a later pending join for the same guild',async t=>{
   const r=await room(t);
   await r.command('stop');

@@ -5,6 +5,8 @@ import {ChannelType, MessageFlags} from 'discord.js';
 import {attachPlayer} from '../dist/player.js';
 import {MusicSession} from '../dist/session.js';
 import {VoicePanel} from '../dist/panel.js';
+import {queueCard} from '../dist/views.js';
+import {QUEUE_LIMIT} from '../dist/collections.js';
 
 const components = card => card.components.flatMap(row=>row.components);
 const button = (card,label) => {
@@ -130,6 +132,30 @@ test('two listeners can browse different pages and edit distinct entries with id
   assert.equal(s.current.name,'Current');
   assert.match((await first.press(L,'Remove')).content,/left the queue/);
   assert.equal(s.queue.length,14);
+});
+
+test('200 listeners double-clicking Remove leave the 200 held requests intact',async()=>{
+  const r=room(),{s,cache}=r;
+  s.clearQueue();
+  for(let i=0;i<QUEUE_LIMIT;i++)s.deferRecording({name:'Same',problemCode:'K7_MATCH'},{},{});
+  const held=s.queue.map(t=>t.id);
+  assert.ok(s.enqueueMany(Array.from({length:QUEUE_LIMIT},()=>({name:'Same'}))));
+  const confirm=await r.command('one','clear');
+  const choices=await Promise.all(s.queue.slice(0,QUEUE_LIMIT).map(async(entry,i)=>{
+    const user='listener-'+i;
+    cache.set(user,cache.get('one'));
+    const person=personal(r,user);
+    const page=queueCard(s,'queue',Math.floor(i/10));
+    const selection=await person.select(page,entry.id);
+    return ()=>person.press(selection,'Remove');
+  }));
+  const results=await Promise.all([...choices,...choices.toReversed()].map(remove=>remove()));
+  assert.equal(results.filter(reply=>reply.content.startsWith('Removed')).length,QUEUE_LIMIT);
+  assert.equal(results.filter(reply=>reply.content.includes('left the queue')).length,QUEUE_LIMIT);
+  const late=await personal(r,'one').press(confirm,`Clear all ${2*QUEUE_LIMIT} tracks`);
+  assert.match(late.content,/Queue changed/);
+  assert.deepEqual(s.queue.map(t=>t.id),held);
+  assert.equal(s.current.name,'Current');
 });
 
 test('queue edits are private, scoped to this session and require the same voice channel',async()=>{

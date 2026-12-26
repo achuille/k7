@@ -29,7 +29,7 @@ export openQueue = (i,s,view='queue',selection) ->
   {card,display} = render s,state,{view,selection}
   result = await i.reply {...card,flags:MessageFlags.Ephemeral,withResponse:true}
   state.display = display
-  state.message = result?.resource?.message?.id
+  state.message = result?.resource?.message?.id ? result?.interaction?.responseMessageId
   pages.set state.id,state unless s.closed
   result
 

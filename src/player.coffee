@@ -327,7 +327,9 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
       if action is 'skip' and target isnt (next?.id or 'end')
         panel.update true
         return whisper i,if next then "Queue changed · Next up · #{trackLabel(next)}" else 'Queue changed · No next track.'
-      return openQueue(i,s,param) if action is 'view' and param in ['queue','held','history']
+      if action is 'view' and param in ['queue','held','history']
+        return whisper i,reason if reason = refusal()
+        return openQueue i,s,param
       return i.reply expired unless action in ['reconnect','stop','continue','pause','resume','skip']
     else
       return openQueue(i,s,cmd) if cmd in ['queue','history']

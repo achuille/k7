@@ -356,6 +356,19 @@ test('opening a queue from outside voice or an expired player fails privately',a
   assert.equal(s.queue.length,3);
 });
 
+test('a player shortcut cannot open a queue from an unavailable guild’s cached voice state',async()=>{
+  const {panel,s,guild,click,command}=room();
+  s.queue.at(-1).batch={held:true};
+  const card=panel.payload();
+  guild.available=false;
+  const refusal=await command('one','queue');
+  assert.equal(refusal.flags,MessageFlags.Ephemeral);
+  for(const label of ['Queue · 3','On hold · 1']){
+    assert.deepEqual(await click('one',button(card,label)),refusal);
+  }
+  assert.equal(panel.pages,undefined);
+});
+
 test('clear and shuffle cannot act on an older snapshot, even at the same queue size',async()=>{
   const r=room(),one=personal(r,'one');
   const card=await r.command('one','queue');
@@ -503,19 +516,23 @@ test('an expired second acknowledgement cannot retire an earlier write still in 
   assert.deepEqual(r.s.queue.map(t=>t.name),['Second','Third']);
 });
 
-test('a reply bound by Discord cannot be claimed by the first click on another message',async()=>{
-  const r=room();
-  const page=await r.interact('one',{commandName:'clear',reply:async card=>{
-    assert.equal(card.withResponse,true);
-    return {...card,resource:{message:{id:'actual'}}};
-  }});
-  const wrong=await personal(r,'one').press(page,'Clear all 3 tracks');
-  assert.equal(wrong.flags,MessageFlags.Ephemeral);
-  assert.equal(r.s.queue.length,3);
-  const actual=personal(r,'one',{message:{id:'actual',flags:new Set([MessageFlags.Ephemeral])}});
-  await actual.press(page,'Clear all 3 tracks');
-  assert.equal(r.s.queue.length,0);
-});
+for(const source of ['resource','interaction']){
+  test('a message ID returned in the callback '+source+' cannot be claimed on another message',async()=>{
+    const r=room();
+    const page=await r.interact('one',{commandName:'clear',reply:async card=>{
+      assert.equal(card.withResponse,true);
+      const callback=source==='resource'?{resource:{message:{id:'actual'}}}:
+        {resource:null,interaction:{responseMessageId:'actual'}};
+      return {...card,...callback};
+    }});
+    const wrong=await personal(r,'one').press(page,'Clear all 3 tracks');
+    assert.equal(wrong.flags,MessageFlags.Ephemeral);
+    assert.equal(r.s.queue.length,3);
+    const actual=personal(r,'one',{message:{id:'actual',flags:new Set([MessageFlags.Ephemeral])}});
+    await actual.press(page,'Clear all 3 tracks');
+    assert.equal(r.s.queue.length,0);
+  });
+}
 
 test('a selection follows its track across pages and history replay cannot enqueue twice',async()=>{
   const r=room(),one=personal(r,'one');

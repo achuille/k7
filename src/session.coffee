@@ -25,8 +25,21 @@ RETRY_MS = 45000
 VOICE_TIMEOUT = 20000
 QUEUE_GRACE = 5 * 60 * 1000
 transportSession = (connection) -> connection.state.networking?.state?.connectionOptions?.sessionId
+# Only retain identifiers. A cancelled join can still produce its first
+# confirmation before the leave, even while there is no player in the guild.
+class VoiceHistory extends LRUCache
+  constructor: -> super max:64
+  retire: (id) -> @set id,Date.now()+QUEUE_GRACE if id
+  expect: (channelId) -> @set "join:#{channelId}",Date.now()+VOICE_TIMEOUT
+  lateArrival: ({channelId,sessionId}) ->
+    key = "join:#{channelId}"
+    return false unless @peek(key) > Date.now()
+    @delete key
+    @retire sessionId
+    true
+
 export class MusicSession
-  constructor: (@connection, @channelId, @onClose, @changed = (->), @departures = new LRUCache({max:64})) ->
+  constructor: (@connection, @channelId, @onClose, @changed = (->), @departures = new VoiceHistory()) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
     @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0}
     @bindVoice()
@@ -53,6 +66,7 @@ export class MusicSession
 
   bindVoice: ->
     @voiceSessionId = transportSession @connection
+    @awaitingJoin = not @voiceSessionId and @connection.state.status isnt Voice.Ready
     @voiceListeners = [
       [Voice.Destroyed,@close], [Voice.Signalling,@watchVoice], [Voice.Connecting,@watchVoice]
       [Voice.Disconnected,@recoverConnection], [Voice.Ready,@voiceReady]
@@ -80,10 +94,11 @@ export class MusicSession
     @controller = undefined
     @player.stop true
     return unless @voiceListeners
-    # A leave can arrive several joins later, including after /stop. Retain
-    # only recent IDs, never the old session, queue, transport or listeners.
-    id = @voiceSessionId or transportSession(@connection)
-    @departures.set id,Date.now()+QUEUE_GRACE if id
+    if @awaitingJoin
+      @departures.expect @channelId
+    else
+      id = @voiceSessionId or transportSession(@connection)
+      @departures.retire id
     @retiredVoice = {id,until:@resumeUntil} if @resumeUntil
     @voiceSessionId = undefined
     @connection.off event,handler for [event,handler] in @voiceListeners
@@ -102,6 +117,7 @@ export class MusicSession
     # A reused connection can still be Ready in the previous channel. Wait
     # for the gateway to confirm the new channel before playing anything.
     @voiceSessionId = undefined
+    @awaitingJoin = true
     @watchVoice()
   # One deadline across all steps of a handshake, even if Discord keeps changing states.
   watchVoice: =>
@@ -143,8 +159,8 @@ export class MusicSession
   voiceReady: =>
     return if @movingFrom
     @clearHandshake()
-    @voiceBlocked = false
-    @voiceSessionId = transportSession(@connection) or @voiceSessionId
+    @voiceBlocked = @awaitingJoin = false
+    @voiceSessionId ?= transportSession @connection
     unless @reconnecting
       @advance() unless @current
       return
@@ -164,9 +180,14 @@ export class MusicSession
     # A gateway session can change without a channel change. The leave packet
     # identifies its own session even if discord.js already cached a newer join.
     if after.channelId
+      # An outstanding reply is relevant only before a newer confirmation.
+      # Once confirmed, even a move back to a previous channel is a real move.
+      return if (@awaitingJoin or not @connection) and @departures.lateArrival after
       return if after.channelId is @movingFrom
       return @close() if after.channelId isnt @channelId
-      @voiceSessionId = after.sessionId if @connection and after.sessionId
+      if @connection
+        @awaitingJoin = false
+        @voiceSessionId = after.sessionId if after.sessionId
       if @movingFrom
         @movingFrom = undefined
         if @connection.state.status is Voice.Ready
@@ -212,7 +233,7 @@ export class MusicSession
     @rejoins ?= 0
     return if @rejoins >= 4
     @rejoins++
-    try accepted = @connection.rejoin()
+    try accepted = @connection.rejoin channelId:@channelId
     catch then return @interruptVoice()
     if accepted is false and not @closed and @connection.state.status is Voice.Disconnected and @rejoins < 4
       @rejoinTimer = setTimeout((=>

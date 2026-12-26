@@ -496,26 +496,53 @@ test('a late voice lookup cannot add a request after /stop and /join',async t=>{
   assert.deepEqual(newer.queue,[]);
 });
 
-test('moving an idle player with the installed voice adapter preserves its one live subscription',async t=>{
+// Exercise the installed connection, including synchronous adapter refusals
+// and its own reconnect path. No endpoint, credentials, packets or decoder.
+async function gatewayRoom(t){
   const {getVoiceConnection}=await import('@discordjs/voice');
   t.mock.timers.enable({apis:['Date','setTimeout'],now:1000000});
   const id='offline-move',sent=[],client=Object.assign(new EventEmitter(),{user:{id:'bot'}});
-  const cache=new Collection(),guild={id,available:true,voiceStates:{cache},voiceAdapterCreator:()=>({
-    sendPayload:({d})=>{sent.push(d.channel_id);return true;},destroy:()=>{}
-  })};
+  const cache=new Collection();
+  let api,available=true;
+  const guild={id,available:true,voiceStates:{cache},voiceAdapterCreator:methods=>{
+    api=methods;
+    return {sendPayload:({d})=>{sent.push(d.channel_id);return available;},destroy:()=>{}};
+  }};
   const bot=attachPlayer(client);
-  t.after(()=>bot.sessions.get(id)?.close());
-  const invoke=(commandName,channelId)=>{
-    const channel={id:channelId,joinable:true,speakable:true,type:ChannelType.GuildVoice};
+  const current=()=>bot.sessions.get(id);
+  t.after(()=>current()?.close());
+  t.mock.method(MusicSession.prototype,'load',metadata=>({metadata,controller:new AbortController()}));
+  bot.audio.pick=async name=>({name});
+  const message={id:'panel',edit:async()=>message,delete:async()=>{}};
+  const text={id:'text',send:async()=>message};
+  const rest={get:async()=>({}),put:async()=>{}};
+  const invoke=(commandName,channelId,query='Q')=>{
+    const channel={id:channelId,client:{rest},joinable:true,speakable:true,type:ChannelType.GuildVoice};
     cache.set('listener',{id:'listener',channelId,channel});
-    return bot.handleCommand({guild,guildId:id,user:{id:'listener'},channel:{id:'text'},channelId:'text',
+    return bot.handleCommand({guild,guildId:id,user:{id:'listener'},channel:text,channelId:text.id,
       commandName,isAutocomplete:()=>false,isChatInputCommand:()=>true,
-      options:{getString:name=>name==='query'?'Q':null},deferReply:async()=>{},editReply:async x=>x});
+      options:{getString:name=>name==='query'?query:null},deferReply:async()=>{},editReply:async x=>x});
+  };
+  const self=(channelId,sessionId)=>{
+    const before=cache.get('bot')??{channelId:null};
+    const after={id:'bot',guild,channelId,sessionId};
+    cache.set('bot',after);
+    if(current())api.onVoiceStateUpdate({guild_id:id,user_id:'bot',channel_id:channelId,session_id:sessionId});
+    client.emit(Events.VoiceStateUpdate,before,after);
   };
   await invoke('join','before');
-  const old=bot.sessions.get(id),voice=getVoiceConnection(id);
-  t.mock.method(MusicSession.prototype,'load',metadata=>({metadata,controller:new AbortController()}));
-  bot.audio.pick=async()=>({name:'Q'});
+  const old=current(),voice=getVoiceConnection(id);
+  const ready=()=>{
+    self('before','old');
+    t.mock.method(voice,'setSpeaking',()=>{});
+    voice.state={...voice.state,status:'ready'};
+  };
+  return {old,voice,id,sent,invoke,bot,self,ready,current,getVoiceConnection,
+    gateway:value=>{available=value;},disconnect:()=>api.onVoiceServerUpdate({guild_id:id,endpoint:null})};
+}
+
+test('moving an idle player with the installed voice adapter preserves its one live subscription',async t=>{
+  const {old,voice,id,sent,invoke,bot,self,getVoiceConnection}=await gatewayRoom(t);
   await invoke('play','after');
   const live=bot.sessions.get(id);
   assert.notEqual(live,old);
@@ -526,13 +553,95 @@ test('moving an idle player with the installed voice adapter preserves its one l
   assert.equal(live.panel.payload().embeds[0].author.name,'Connecting');
   assert.equal(live.current,undefined);
   assert.equal(live.queue[0].name,'Q');
-  client.emit(Events.VoiceStateUpdate,{channelId:'before'},{id:'bot',guild,channelId:'after',sessionId:'new'});
+  self('after','new');
   assert.equal(live.movingFrom,undefined);
   live.close();
   assert.equal(getVoiceConnection(id),undefined);
   assert.deepEqual(sent,['before','after',null]);
   assert.equal(live.player.subscribers.length,0);
 });
+
+for(const outage of ['endpoint removed','transport closed']){
+  test('a reused transport recovers toward the requested channel before confirmation ('+outage+')',async t=>{
+    const r=await gatewayRoom(t);
+    r.ready();
+    await r.invoke('play','after','X');
+    await r.invoke('play','after','Y');
+    const live=r.current(),entries=live.queue.slice();
+    assert.deepEqual(entries.map(t=>t.name),['X','Y']);
+    r.self('before','old'); // The old channel can still emit state changes.
+    if(outage==='endpoint removed')r.disconnect();
+    else r.voice.onNetworkingClose(1006);
+    assert.deepEqual(r.sent,['before','after','after']);
+    assert.equal(r.voice.joinConfig.channelId,'after');
+    assert.equal(live.current,undefined);
+    assert.deepEqual(live.queue,entries);
+    for(const channel of r.sent.slice(1))r.self(channel,'new');
+    assert.equal(r.current(),live);
+    assert.deepEqual([live.current,...live.queue].filter(Boolean),entries);
+    assert.equal(live.player.subscribers.length,1);
+    r.self(null,'old');
+    assert.equal(r.current(),live);
+    r.self(null,'new');
+    assert.equal(r.current(),undefined);
+  });
+}
+
+test('a refused move keeps the idle player, history and one retry schedule for its actual channel',async t=>{
+  const r=await gatewayRoom(t);
+  r.ready();
+  r.old.history.push({name:'Earlier',id:'H'});
+  r.gateway(false);
+  assert.match(await r.invoke('play','after'),/join/i);
+  assert.equal(r.current(),r.old);
+  assert.deepEqual(r.old.history,[{name:'Earlier',id:'H'}]);
+  assert.equal(r.old.queue.length,0);
+  assert.equal(r.old.player.subscribers.length,1);
+  assert.deepEqual(r.sent,['before','after','before']);
+  r.gateway(true);
+  t.mock.timers.tick(999);
+  assert.equal(r.sent.length,3);
+  t.mock.timers.tick(1);
+  assert.deepEqual(r.sent,['before','after','before','before']);
+  assert.equal(r.voice.joinConfig.channelId,'before');
+  r.voice.state={...r.voice.state,status:'ready'};
+  assert.equal(r.old.voiceTimer,undefined);
+  assert.equal(r.old.rejoinTimer,undefined);
+});
+
+for(const timing of ['before replacement','after replacement','same channel']){
+  test('a cancelled join can arrive and leave after Stop ('+timing+')',async t=>{
+    const r=await gatewayRoom(t),target=timing==='same channel'?'before':'after';
+    await r.invoke('stop','before');
+    if(timing==='before replacement')r.self('before','late');
+    await r.invoke('play',target,'X');
+    await r.invoke('play',target,'Y');
+    const live=r.current(),entries=[live.current,...live.queue];
+    assert.deepEqual(entries.map(t=>t.name),['X','Y']);
+    if(timing!=='before replacement')r.self('before','late');
+    r.self(null,'late');
+    assert.equal(r.current(),live);
+    assert.deepEqual(r.sent,['before',null,target]);
+    assert.equal(live.connection.joinConfig.channelId,target);
+    r.self(target,'live');
+    assert.deepEqual([live.current,...live.queue],entries);
+    r.self('elsewhere','live');
+    assert.equal(r.current(),undefined);
+  });
+}
+
+for(const reason of ['confirmation','timeout','unknown channel']){
+  test('a cancelled join cannot mask a real move after '+reason,async t=>{
+    const r=await gatewayRoom(t);
+    await r.invoke('stop','before');
+    if(reason==='timeout')t.mock.timers.tick(20001);
+    await r.invoke('play','after');
+    if(reason==='confirmation')r.self('after','live');
+    r.self(reason==='unknown channel'?'other':'before','external');
+    assert.equal(r.current(),undefined);
+    assert.deepEqual(r.sent,['before',null,'after',null]);
+  });
+}
 
 for(const result of ['confirmed','timeout']){
   test('a reused ready transport waits for the actual voice move ('+result+')',async t=>{

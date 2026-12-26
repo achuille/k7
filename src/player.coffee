@@ -15,8 +15,25 @@ import { autocomplete, exactChoice, remember, lastSearch, selectedSong, suggeste
 
 code = (err) -> err?.code ? err?.name
 
+voiceUnavailable = 'Couldn’t join that voice channel. Try again in a moment.'
+# Reusing joinVoiceChannel sends a move without changing the library's
+# automatic reconnect target or reporting whether the gateway accepted it.
+joinOrMove = (options,connection) ->
+  if connection
+    throw Error(voiceUnavailable) unless connection.rejoin channelId:options.channelId,selfDeaf:true,selfMute:false
+    return connection
+  {adapterCreator} = options
+  # The adapter processes state packets before the client's voiceStateUpdate.
+  # Only the requested channel may configure the transport. The session still
+  # sees all arrivals, moves and removals through the client event.
+  options.adapterCreator = (api) ->
+    adapterCreator {...api,onVoiceStateUpdate:(data) ->
+      api.onVoiceStateUpdate data if data.channel_id is connection?.joinConfig.channelId
+    }
+  connection = joinVoiceChannel options
+
 # Bind the player to a client without starting a gateway connection.
-export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
+export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
   catalog = buildCatalog catalogFile
   audio = new PublicAudio()
   sessions = new Map()
@@ -51,7 +68,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   friendlyError = (err,kind) ->
     return 'Search is taking too long. Try again in a moment.' if err?.name in ['AbortError','TimeoutError']
     switch err?.message
-      when expired,wrongChannel,missingVoicePermission,queueFull,requestExpired,'Paste a public playlist link.','Enter a song or artist (up to 200 characters).'
+      when expired,wrongChannel,missingVoicePermission,voiceUnavailable,queueFull,requestExpired,'Paste a public playlist link.','Enter a song or artist (up to 200 characters).'
         err.message
       when 'Collection exceeds the 200-track limit.' then 'Choose a playlist or album with up to 200 tracks.'
       when 'No matching official recording.','Track unavailable.' then 'Couldn’t find that song. Try the title and artist or paste a link.'
@@ -61,7 +78,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       when 'Use a supported album or playlist link.','Use a link to one YouTube video.','Enter an HTTPS track link or a song title.','Use a YouTube, SoundCloud, Bandcamp, Vimeo, Spotify, Deezer or Apple Music track link.'
         'K7 can’t open that link. Try searching by name.'
       else
-        if kind is 'join' then 'Couldn’t join that voice channel. Try again in a moment.' else 'Search is unavailable. Try again in a moment.'
+        if kind is 'join' then voiceUnavailable else 'Search is unavailable. Try again in a moment.'
   makeTrack = (text) ->
     return audio.fromSearch(text) unless url text
     external = identifyExternalLink text
@@ -93,15 +110,15 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     if previous and (previous.current or previous.queue.length or previous.requestTail or previous.resumeUntil or previous.hasAudience())
       throw Error wrongChannel
     throw Error(missingVoicePermission) unless canJoin channel
-  openVoice = (guild,channel) ->
+  openVoice = (guild,channel,connection) ->
     throw Error(missingVoicePermission) unless canJoin channel
-    joinVoice guildId:guild.id,channelId:channel.id,adapterCreator:guild.voiceAdapterCreator,selfDeaf:true
+    joinVoice {guildId:guild.id,channelId:channel.id,adapterCreator:guild.voiceAdapterCreator,selfDeaf:true},connection
   connect = ({guild,channel:output},channel) ->
     previous = sessions.get guild.id
     return previous if previous?.channelId is channel.id
     checkMove previous,channel
-    voice = openVoice guild,channel
-    throw Error('Voice connection unavailable.') if voice.state.status is 'destroyed'
+    voice = openVoice guild,channel,previous?.connection
+    throw Error(voiceUnavailable) if voice.state.status is 'destroyed'
     remove = ->
       return unless sessions.get(guild.id) is s
       sessions.delete guild.id
@@ -384,8 +401,11 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     return whisper(i,message).catch(->) unless i.deferred
     i.editReply(message).catch(->)
   client.on Events.VoiceStateUpdate,(before,after) ->
-    return unless s = sessions.get after.guild.id
-    return s.voiceStateUpdate(before,after) if after.id is client.user.id
+    s = sessions.get after.guild.id
+    if after.id is client.user.id
+      return s.voiceStateUpdate(before,after) if s
+      return departures.get(after.guild.id)?.lateArrival after if after.channelId
+    return unless s
     return if before.channelId is after.channelId
     if s.channelId in [before.channelId,after.channelId]
       s.advance() unless s.current

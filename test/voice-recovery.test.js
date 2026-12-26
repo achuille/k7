@@ -700,10 +700,16 @@ test('a confirmed join retires unanswered requests before a deliberate move back
   r.self('after','confirmed');
   await r.invoke('play','before','X');
   const live=r.current();
+  const play=t.mock.method(live.player,'play',()=>{});
+  t.mock.method(live.connection,'setSpeaking',()=>{});
   assert.equal(live.movingFrom,'after');
   r.self('before','returned');
   assert.equal(live.movingFrom,undefined);
+  assert.deepEqual(live.queue.map(t=>t.name),['X']);
+  assert.equal(play.mock.callCount(),0);
+  live.connection.state={...live.connection.state,status:'ready'};
   assert.equal(live.current.name,'X');
+  assert.equal(play.mock.callCount(),1);
   r.self(null,'returned');
   assert.equal(r.current(),undefined);
 });

@@ -23,6 +23,10 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   # A guild can get a replacement session before Discord acknowledges /stop.
   departures = new Map()
   voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
+  listening = (i,id) ->
+    state = voiceOf(i)
+    state?.channelId is id and state.channel?.id is id and state.channel.type is ChannelType.GuildVoice
+  nextUp = (s) -> s.queue[0] unless s.queue[0]?.batch?.held
   url = (s) -> /^https?:/i.test s
   wrongChannel = 'Join K7’s voice channel.'
   joinFirst = 'Join a voice channel first.'
@@ -96,10 +100,9 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     sessions.set guild.id,s
     s.advance()
     s
-  reply = (i,text,ack) ->
-    return if ack and not await ack
-    result = await (if ack then i.editReply(text) else i.reply(text))
-    panel.bump() if (panel = sessions.get(i.guildId)?.panel) and i.channelId is panel.channel.id
+  announce = (i,s,text) ->
+    result = await i.editReply text
+    s.panel.bump() if not s.closed and sessions.get(i.guildId) is s and i.channelId is s.panel.channel.id
     result
   # Every modal belongs to its originating session. Only slash commands can
   # create a new player or move one after a successful request.
@@ -107,9 +110,10 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     {guild,user,commandName:cmd,options} = i
     privateAdd = modal is 'queue'
     ack = i.deferReply(if privateAdd then {flags:MessageFlags.Ephemeral} else undefined).then (-> true),(-> false)
-    respond = (content) ->
-      return reply(i,content,ack) unless privateAdd
-      i.editReply {content,allowedMentions:{parse:[]}} if await ack
+    respond = (content,accepted) ->
+      return unless await ack
+      return i.editReply {content,allowedMentions:{parse:[]}} if privateAdd
+      if accepted then announce(i,accepted,content) else i.editReply(content)
     try
       text = if modal then i.fields.getTextInputValue('query') else options.getString(if cmd is 'playlist' then 'link' else 'query')
       return respond('Enter a song, album, artist or link.') unless text?.trim()
@@ -155,9 +159,10 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       message = await inRequestOrder s,findTracks,commit,privateAdd
       message += '\nUse /resume to reconnect.' if s.resumeUntil and not s.reconnecting
       remember guild.id,q unless privateAdd or url q
-      respond message
+      respond message,s
     catch err then respond friendlyError(err,cmd)
-  whisper = (i,content) -> i.reply {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
+  privateMessage = (content) -> {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
+  whisper = (i,content) -> i.reply privateMessage(content)
   unavailable = {shuffle:'Add at least two upcoming tracks.',pause:'Nothing to pause.',resume:'Nothing paused.',skip:'Nothing to skip.'}
   controls =
     shuffle: (s) -> "Shuffled #{count} tracks." if count = s.shuffle()
@@ -182,19 +187,12 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         prepareDecoder() if warm
         return autocomplete i,(if cmd is 'play' then query else "#{cmd} #{query}"),next,(audio.youtube if warm)
       return unless i.isChatInputCommand()
-      refuse = if cmd in ['queue','history','clear','status'] then whisper else reply
-      return refuse(i,'Server unavailable.') unless guild?.available
+      refuse = (text) -> if cmd in ['queue','history','clear','status'] then whisper(i,text) else i.reply(text)
+      return refuse('Server unavailable.') unless guild?.available
       return play(i) if command.options.length
-      return refuse(i,joinFirst) unless channel?.type is ChannelType.GuildVoice
-      return refuse(i,wrongChannel) if s and s.channelId isnt channel.id
-      if cmd is 'join' and not s?.resumeUntil
-        return whisper(i,missingVoicePermission) unless canJoin channel
-        try s = connect i,channel
-        catch err then return reply i,friendlyError(err,cmd)
-        s.panel.follow i.channel
-        s.panel.show()
-        return reply i,"Joined #{channel}."
-      return refuse(i,'Nothing playing.') unless s
+      return refuse(joinFirst) unless channel?.type is ChannelType.GuildVoice
+      return refuse(wrongChannel) if s and s.channelId isnt channel.id
+      return refuse('Nothing playing.') unless s or cmd is 'join'
     else
       [,instance,action,param,target,token] = i.customId.split ':'
       queueAdd = action is 'submit' and param is 'queue'
@@ -207,15 +205,19 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         return reject(expired) if i.message?.id and s.panel.message?.id and i.message.id isnt s.panel.message.id
         return reject(expired) if i.channelId and i.channelId isnt s.panel.channel.id
         return if action is 'submit' and param in ['next','add','album'] then play(i,param,s) else i.reply(expired)
-    {panel,current,queue,player} = s
+    panel = s?.panel
+    voiceId = channel.id
     refusal = ->
-      return expired if s.closed or sessions.get(i.guildId) isnt s
-      return wrongChannel unless voiceOf(i)?.channelId is s.channelId
+      return 'Server unavailable.' unless guild?.available
+      return expired if s?.closed or sessions.get(i.guildId) isnt s
+      return wrongChannel unless listening(i,voiceId) and (not s or s.channelId is voiceId)
     if panelAction
       if action is 'list'
         return browseQueue i,s,makeTrack, -> not refusal()
-      return i.deferUpdate() if i.message?.id and panel.message?.id and i.message.id isnt panel.message.id
+      retired = -> (i.message?.id and i.message.id isnt panel.message?.id) or (i.channelId and i.channelId isnt panel.channel.id)
+      return i.deferUpdate() if retired()
       return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId),action is 'album')) if action in ['add','next','album']
+      {current,player} = s
       return i.deferUpdate() if action in ['skip','pause','resume'] and param isnt current?.id
       return i.deferUpdate() if action in ['pause','resume'] and s.connection?.state and s.connection.state.status isnt 'ready'
       return i.deferUpdate() if action is 'pause' and player.state.status isnt 'playing'
@@ -225,32 +227,20 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       if action in ['stop','reconnect'] and param isnt String(s.queueRevision ? 0)
         panel.update true
         return whisper i,'Queue changed. Check the player and try again.'
-      next = queue[0] unless queue[0]?.batch?.held
+      next = nextUp s
       if action is 'skip' and target isnt (next?.id or 'end')
         panel.update true
         return whisper i,if next then "Queue changed · Next up · #{trackLabel(next)}" else 'Queue changed · No next track.'
       return openQueue(i,s,param) if action is 'view' and param in ['queue','held','history']
+      return i.reply expired unless action in ['reconnect','stop','continue','pause','resume','skip']
     else
       return openQueue(i,s,cmd) if cmd in ['queue','history']
       return openQueue(i,s,'queue','confirm') if cmd is 'clear'
-    if s.resumeUntil and action in ['resume','reconnect','join']
-      return whisper(i,'Already reconnecting.') if s.reconnecting
-      try
-        unless s.reconnect(-> openVoice guild,channel)
-          return whisper i,if s.closed then expired else friendlyError(null,'join')
-        s.voiceStatus.watch()
-      catch err then return whisper i,friendlyError(err,'join')
-      panel.follow i.channel unless panelAction
-      panel.show()
-      return if panelAction then i.deferUpdate() else reply(i,'Reconnecting to voice.')
-    if s.resumeUntil and action in ['skip','pause','status']
+    reconnect = s?.resumeUntil and action in ['resume','reconnect','join']
+    return whisper(i,'Already reconnecting.') if reconnect and s.reconnecting
+    if s?.resumeUntil and action in ['skip','pause','status']
       return whisper i,disconnected
     switch action
-      when 'stop'
-        s.close()
-        return reply(i,'Stopped playback.') unless panelAction
-      when 'continue'
-        panel.show() if s.resumeBatch param
       when 'nowplaying'
         await i.deferReply flags:MessageFlags.Ephemeral
         return i.editReply reason if reason = refusal()
@@ -269,23 +259,65 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         catch err
           result = if err.status is 403 or err.code in [50001,50013] then 'K7 needs permission to set the voice status.' else 'Couldn’t update the voice status. Try again.'
         return i.editReply result
-      when 'pause','resume','skip','shuffle'
-        notice = controls[action] s
-        return (if panelAction then i.deferUpdate() else reply(i,unavailable[action])) unless notice
-        panel.follow i.channel unless panelAction
-        if panelAction and action is 'skip' then panel.show notice,target else panel.show()
-        return reply(i,notice) unless panelAction
-      else return i.reply expired
-    i.deferUpdate()
+    joining = reconnect or action is 'join'
+    return whisper(i,missingVoicePermission) if joining and not canJoin channel
+
+    # Bind slash commands to the same targets as the displayed controls. A
+    # rejected acknowledgement has no effects. After it resolves, commit only
+    # if this listener still controls the same player and the intended action.
+    revision = s?.queueRevision
+    track = s?.current?.id
+    nextId = nextUp(s)?.id if action is 'skip'
+    playback = s?.player.state.status
+    if panelAction then await i.deferUpdate() else await i.deferReply()
+    rejectControl = (reason) -> if panelAction then i.followUp(privateMessage(reason)) else i.editReply(reason)
+    return rejectControl reason if reason = refusal()
+    return if panelAction and retired()
+    changed = 'Queue changed. Check the player and try again.'
+    if joining or action in ['stop','continue','shuffle'] or (action is 'resume' and not track)
+      return rejectControl changed if s?.queueRevision isnt revision
+    else
+      return rejectControl disconnected if s.resumeUntil
+      return rejectControl changed if track isnt s.current?.id or (action is 'skip' and nextId isnt nextUp(s)?.id)
+      if action in ['pause','resume']
+        return rejectControl disconnected if s.connection?.state and s.connection.state.status isnt 'ready'
+        return rejectControl changed if playback isnt s.player.state.status
+    if joining
+      channel = voiceOf(i).channel
+      return rejectControl missingVoicePermission unless canJoin channel
+      try
+        if reconnect
+          unless s.reconnect(-> openVoice guild,channel)
+            return rejectControl if s.closed then expired else friendlyError(null,'join')
+          s.voiceStatus.watch()
+          notice = 'Reconnecting to voice.'
+        else
+          s = connect i,channel
+          notice = "Joined #{channel}."
+      catch err then return rejectControl friendlyError(err,'join')
+    else if action is 'stop'
+      s.close()
+      return i.editReply('Stopped playback.') unless panelAction
+      return
+    else if action is 'continue'
+      panel.show() if s.resumeBatch param
+      return
+    else
+      notice = controls[action] s
+      unless notice
+        return i.editReply(unavailable[action]) unless panelAction
+        return
+    s.panel.follow i.channel unless panelAction
+    if panelAction and action is 'skip' then s.panel.show notice,target else s.panel.show()
+    announce i,s,notice unless panelAction
   client.on Events.InteractionCreate,(i) -> handleCommand(i).catch (err) ->
-    return if err.code is 10062
+    return if err.code in [10062,40060]
     return i.respond([]).catch(->) if i.isAutocomplete() and not i.responded
     console.error 'Command failed.',code(err)
     return if i.isAutocomplete() or i.replied
-    # A deferred queue edit may already have a newer write waiting behind it.
-    # Never edit that message outside browseQueue's ordering checks.
+    # A deferred update would replace the public player or a newer queue page.
     message = 'Command failed. Try again.'
-    return if i.deferred and i.customId?.split(':')[2] is 'list'
+    return if i.deferred and i.isMessageComponent()
     return whisper(i,message).catch(->) unless i.deferred
     i.editReply(message).catch(->)
   client.on Events.VoiceStateUpdate,(before,after) ->

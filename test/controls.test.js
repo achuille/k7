@@ -42,11 +42,13 @@ function room(){
     user:{id:user},guildId:guild.id,guild,channel:panel.channel,channelId:'text',
     isAutocomplete:()=>false,isChatInputCommand:()=>true,isModalSubmit:()=>false,
     isMessageComponent:()=>true,message:panel.message,
-    reply:async payload=>payload,update:async payload=>payload,deferUpdate:async()=>{},
+    reply:async payload=>payload,update:async payload=>payload,followUp:async payload=>payload,
+    deferReply:async function(){this.deferred=true;},editReply:async payload=>payload,
+    deferUpdate:async function(){this.deferred=true;},
     ...options
   });
   const interact = (user,options) => handleCommand(interaction(user,options));
-  return {s,panel,cache,sessions,interact,audio,
+  return {s,panel,cache,sessions,interact,audio,guild,
     dispatch:(user,options)=>client.emit(Events.InteractionCreate,interaction(user,options)),
     click:(user,customId)=>interact(user,{customId}),
     command:(user,commandName)=>interact(user,{commandName})};
@@ -83,6 +85,81 @@ test('stale skip and stop buttons preserve the current song and a new request',a
   await click('two',button(panel.payload(),'Stop'));
   assert.equal(s.closed,true);
 });
+
+const lost=async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});};
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+for(const action of ['Stop','Skip to First','Pause','Resume','Retry 3 tracks','Leave',
+                     '/stop','/skip','/pause','/resume','/shuffle']){
+  test('an expired '+action+' cannot change playback, the queue or the player location',async()=>{
+    const r=room(),{s,panel}=r;
+    if(action.toLowerCase().endsWith('resume'))s.player.state.status='paused';
+    if(action==='Retry 3 tracks'||action==='Leave'){
+      s.current=undefined;
+      s.player.state.status='idle';
+      const batch={held:true,catalog:true};
+      for(const entry of s.queue)entry.batch=batch;
+    }
+    const snapshot=()=>[!!s.closed,s.current?.id,s.player.state.status,s.queueRevision,
+      s.queue.map(t=>[t.id,Boolean(t.batch?.held)]),panel.channel.id];
+    const before=snapshot(),seen=[];
+    const fail=()=>{seen.push(snapshot());return lost();};
+    const command=action.startsWith('/')?
+      {commandName:action.slice(1),channel:{id:'other'},channelId:'other'}:
+      {customId:button(panel.payload(),action)};
+    r.dispatch('one',{...command,deferUpdate:fail,deferReply:fail,reply:fail});
+    await flush();
+    assert.deepEqual(seen,[before]);
+    assert.deepEqual(snapshot(),before);
+  });
+}
+
+for(const action of ['Stop','Skip to First','/stop','/skip','/shuffle','Pause','/pause','Resume','/resume']){
+  test(action+' rechecks its target after a delayed acknowledgement',async()=>{
+    const r=room(),{s,panel}=r,ack=Promise.withResolvers();
+    if(action.toLowerCase().endsWith('resume'))s.player.state.status='paused';
+    const command=action.startsWith('/')?{commandName:action.slice(1)}:{customId:button(panel.payload(),action)};
+    const before=[s.current,s.queueRevision,s.player.state.status];
+    const pending=r.interact('one',{...command,deferReply:()=>ack.promise,deferUpdate:()=>ack.promise});
+    assert.deepEqual([s.current,s.queueRevision,s.player.state.status],before);
+    if(/pause|resume/i.test(action))s.current={id:crypto.randomUUID(),name:'New current'};
+    else s.enqueue({name:'New next'},undefined,true);
+    const current=s.current,status=s.player.state.status,revision=s.queueRevision,queue=s.queue.slice();
+    ack.resolve();
+    await pending;
+    assert.ok(!s.closed);
+    assert.equal(s.current,current);
+    assert.equal(s.player.state.status,status);
+    assert.equal(s.queueRevision,revision);
+    assert.deepEqual(s.queue,queue);
+  });
+}
+
+for(const change of ['left voice','replaced session','guild unavailable','replaced message','failed acknowledgement']){
+  test('Stop preserves 200 upcoming and 200 held requests after '+change,async()=>{
+    const r=room(),{s,panel}=r,ack=Promise.withResolvers();
+    s.clearQueue();
+    for(let i=0;i<QUEUE_LIMIT;i++)s.deferRecording({name:'Held',problemCode:'K7_MATCH'},{},{});
+    assert.ok(s.enqueueMany(Array.from({length:QUEUE_LIMIT},()=>({name:'Next'}))));
+    const ids=s.queue.map(t=>t.id),revision=s.queueRevision;
+    const pending=r.interact('one',{customId:button(panel.payload(),'Stop'),deferUpdate:()=>ack.promise});
+    assert.ok(!s.closed);
+    if(change==='left voice')r.cache.delete('one');
+    if(change==='replaced session')r.sessions.set('server',{channelId:s.channelId});
+    if(change==='guild unavailable')r.guild.available=false;
+    if(change==='replaced message')panel.message={id:'replacement'};
+    if(change==='failed acknowledgement'){
+      ack.reject(Error('offline'));
+      await assert.rejects(pending,/offline/);
+    }else{
+      ack.resolve();
+      await pending;
+    }
+    assert.ok(!s.closed);
+    assert.equal(s.queueRevision,revision);
+    assert.deepEqual(s.queue.map(t=>t.id),ids);
+  });
+}
 
 test('shuffle counts only playable entries and leaves all held groups in order',async()=>{
   const {s,command}=room();

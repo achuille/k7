@@ -40,7 +40,8 @@ async function room(t,initial='ready',getStatus=async()=>({})){
     guild,guildId:guild.id,user:{id:user},channel:{id:'text'},channelId:'text',
     isAutocomplete:()=>false,isChatInputCommand:()=>true,isModalSubmit:()=>false,
     isMessageComponent:()=>true,message:{id:'panel'},
-    reply:async payload=>payload,deferUpdate:async()=>{},...options
+    reply:async payload=>payload,followUp:async payload=>payload,editReply:async payload=>payload,
+    deferReply:async function(){this.deferred=true;},deferUpdate:async function(){this.deferred=true;},...options
   });
   const command=(commandName,user='one')=>interact(user,{commandName});
   const click=(customId,user='one')=>interact(user,{customId});
@@ -112,6 +113,37 @@ test('a skip notice follows its target and disappears if that track fails immedi
   await Promise.resolve();
   assert.equal(s.current.name,'Third');
   assert.equal(s.panel.payload().content,null);
+});
+
+test('a late Stop acknowledgement or a second Skip cannot discard the song that just started',async t=>{
+  const r=await room(t);
+  r.s.enqueueMany(['First','Second','Third'].map(name=>({name})));
+  const request=customId=>{
+    const ack=Promise.withResolvers();
+    return {ack,pending:r.interact('one',{customId,deferUpdate:()=>ack.promise})};
+  };
+  const stop=request(r.button('Stop')),skip=request(r.button('Skip to Second'));
+  await r.command('skip','two');
+  stop.ack.resolve();
+  skip.ack.resolve();
+  await Promise.all([stop.pending,skip.pending]);
+  assert.equal(r.bot.sessions.get(r.guild.id),r.s);
+  assert.deepEqual(r.starts,['First','Second']);
+  assert.equal(r.s.current.name,'Second');
+  assert.deepEqual(r.s.queue.map(t=>t.name),['Third']);
+  assert.equal(r.s.stats.skipped,1);
+});
+
+test('a Skip to end cannot start a held request that became playable while waiting',async t=>{
+  const r=await room(t),ack=Promise.withResolvers();
+  r.s.enqueue({name:'Current'});
+  r.s.deferRecording({name:'Held',problemCode:'K7_MATCH'},{},{});
+  const pending=r.interact('one',{customId:r.button('Skip track'),deferUpdate:()=>ack.promise});
+  r.s.moveNext(r.s.queue[0].id);
+  ack.resolve();
+  await pending;
+  assert.deepEqual(r.starts,['Current']);
+  assert.equal(r.s.queue[0].name,'Held');
 });
 
 test('a long outage releases both resources and two concurrent reconnect clicks restart only once',async t=>{
@@ -192,6 +224,49 @@ test('manual recovery requires the original voice channel, permission and a list
   assert.equal(s.current,undefined);
   assert.equal(r.bot.sessions.size,0);
   assert.match(await r.click(id),/expired/i);
+});
+
+for(const action of ['Reconnect & restart','/resume','/join']){
+  test(action+' only rejoins after a live acknowledgement with current permissions',async t=>{
+    const r=await room(t);
+    r.s.enqueueMany([{name:'Current'},{name:'Next'}]);
+    r.interrupt();
+    const until=r.s.resumeUntil;
+    const options=action.startsWith('/')?{commandName:action.slice(1),channel:{id:'other'},channelId:'other'}:
+      {customId:r.button(action)};
+    const fail=async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});};
+    await assert.rejects(r.interact('one',{...options,deferReply:fail,deferUpdate:fail,reply:fail}),{code:10062});
+    for(const change of ['permission','left','queue','stop']){
+      const ack=Promise.withResolvers();
+      if(options.customId)options.customId=r.button(action);
+      const request=r.interact('one',{...options,deferReply:()=>ack.promise,deferUpdate:()=>ack.promise});
+      const original=r.cache.get('one');
+      if(change==='permission')r.cache.set('one',{...original,channel:{...r.channel,speakable:false}});
+      if(change==='left')r.cache.delete('one');
+      if(change==='queue')r.s.enqueue({name:'Late'});
+      if(change==='stop')await r.command('stop','two');
+      ack.resolve();
+      await request;
+      assert.equal(r.voices.length,1,change);
+      assert.equal(r.s.panel.channel.id,'text');
+      assert.equal(r.s.resumeUntil,change==='stop'?undefined:until);
+      r.cache.set('one',original);
+    }
+  });
+}
+
+test('a late /join cannot create a player after a failed acknowledgement or a voice change',async t=>{
+  const r=await room(t);
+  await r.command('stop');
+  const fail=async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});};
+  await assert.rejects(r.interact('one',{commandName:'join',deferReply:fail,reply:fail}),{code:10062});
+  const ack=Promise.withResolvers();
+  const pending=r.interact('one',{commandName:'join',deferReply:()=>ack.promise});
+  r.cache.delete('one');
+  ack.resolve();
+  await pending;
+  assert.equal(r.voices.length,1);
+  assert.equal(r.bot.sessions.size,0);
 });
 
 for(const commandName of ['pause','skip','status','resume','join']){

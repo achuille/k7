@@ -400,7 +400,8 @@ for(const expired of [false,true]){
     const r=room(),page=await r.command('one','clear');
     const confirm=Promise.withResolvers(),cancel=Promise.withResolvers();
     const clearing=personal(r,'one',{deferUpdate:()=>confirm.promise}).press(page,'Clear all 3 tracks');
-    const cancelling=personal(r,'one',{update:()=>cancel.promise}).press(page,'Cancel');
+    let displayed=page;
+    const cancelling=personal(r,'one',{update:async card=>{await cancel.promise;return card;}}).press(page,'Cancel');
     confirm.resolve();
     assert.match((await clearing).content,/changed/);
     if(expired){
@@ -408,9 +409,10 @@ for(const expired of [false,true]){
       await assert.rejects(cancelling,{code:10062});
     }else{
       cancel.resolve();
-      await cancelling;
+      displayed=await cancelling;
+      assert.match((await personal(r,'one').press(page,'Refresh')).content,/changed/);
     }
-    await assert.rejects(personal(r,'one',{update:lost}).press(page,'Refresh'),{code:10062});
+    await assert.rejects(personal(r,'one',{update:lost}).press(displayed,'Refresh'),{code:10062});
     assert.match((await personal(r,'one').press(page,'Clear all 3 tracks')).content,/changed/);
     assert.equal(r.s.queue.length,3);
   });
@@ -524,7 +526,8 @@ test('a late listening-link result cannot overwrite a newer choice, or survive t
   gate.resolve();
   assert.equal(await pending,undefined);
   assert.ok(button(other,'Remove').endsWith(r.s.queue[0].id));
-  const leaving=one.select(page,entry.id);
+  assert.match((await one.select(page,entry.id)).content,/changed/);
+  const leaving=one.select(other,entry.id);
   r.cache.delete('one');
   const expired=await leaving;
   assert.deepEqual(expired.components,[]);

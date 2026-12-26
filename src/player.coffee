@@ -299,7 +299,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
       if queueAdd
         return reject(expired) unless i.isModalSubmit() and claim = claimQueueAdd i,s,target,token
         return play(i,{modal:param,sourceSession:s,claim})
-      if i.isModalSubmit()
+      if i.isModalSubmit() and action isnt 'list'
         return reject(expired) if retired i,s.panel
         return if action is 'submit' and param in ['next','add','album'] then play(i,{modal:param,sourceSession:s}) else i.reply(expired)
     panel = s?.panel
@@ -416,7 +416,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinOrMove) ->
     return if i.isAutocomplete() or i.replied
     # A deferred update would replace the public player or a newer queue page.
     message = 'Command failed. Try again.'
-    return if i.deferred and i.isMessageComponent()
+    return if i.deferred and (i.isMessageComponent() or i.customId?.split(':')[2] is 'list')
     return whisper(i,message).catch(->) unless i.deferred
     i.editReply(message).catch(->)
   client.on Events.VoiceStateUpdate,(before,after) ->

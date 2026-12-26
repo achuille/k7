@@ -82,8 +82,8 @@ test('the private queue shows actions for just the selected track and leaves the
   const entry=s.queue[4];
   const selected=queueCard(s,'queue',0,entry.id);
   const actions=selected.components.at(-1).components;
-  assert.deepEqual(actions.map(b=>b.label),['Play next','Remove']);
-  assert.ok(actions.every(b=>b.custom_id.endsWith(entry.id)));
+  assert.deepEqual(actions.map(b=>b.label),['Deselect','Play next','Remove']);
+  assert.ok(actions.slice(1).every(b=>b.custom_id.endsWith(entry.id)));
   assert.match(selected.embeds[0].description,/Requested by <@123>/);
   assert.deepEqual(selected.allowedMentions.parse,[]);
   assert.deepEqual(panel.payload().components,before.components);
@@ -227,7 +227,10 @@ test('full queues, held issues and replay fit component and embed limits with un
       ids.push(...options.map(o=>o.value));
       const selected=queueCard(s,view,page,options.at(-1).value,undefined,scope);
       validate(selected);
-      assert.match(selected.embeds[0].description,new RegExp('▸ '+(page+1)*10+'\\.'));
+      const last=(page+1)*10;
+      const marker=view==='held'?'#'+(200+last)+' · ':last+'. ';
+      assert.ok(selected.embeds[0].description.includes('▸ '+marker));
+      assert.ok(options.at(-1).label.startsWith(marker));
       if(view==='held')assert.equal(selected.components.at(-1).components[0].label,'Open in Example');
     }
     assert.deepEqual(ids,tracks.map(t=>t.id));

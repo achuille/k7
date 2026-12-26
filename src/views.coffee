@@ -1,4 +1,5 @@
 import {ButtonStyle,ComponentType,escapeMarkdown,hideLinkEmbed,hyperlink,time,userMention} from 'discord.js'
+import {filtered,queueMatch} from './queue-filter.js'
 {Primary,Secondary,Success,Danger} = ButtonStyle
 export row = (components...) -> {type:ComponentType.ActionRow,components}
 export clock = (s) -> "#{Math.floor(s/60)}:#{String(Math.floor(s%60)).padStart(2,'0')}"
@@ -6,8 +7,8 @@ export clip = (s,n) -> String(s)[...n].toWellFormed()
 export hasArtistPrefix = (title,artist) -> title.toLowerCase().startsWith(artist.toLowerCase()+' - ')
 export label = (name) -> escapeMarkdown clip(String(name).replace(/[\r\n]/g,' '),115)
 export link = (t) -> t?.sourcePage or t?.permalink or t?.externalUrl or t?.catalogUrl
-export trackLabel = (t) ->
-  name = clip label(t.name).replace(/[\[\]]/g,'\\$&'),125
+export trackLabel = (t,display=t.name) ->
+  name = clip label(display).replace(/[\[\]]/g,'\\$&'),125
   # Ten queue rows must still fit if a catalog returns long links.
   if url = link(t)
     linked = hyperlink name,hideLinkEmbed(url.replaceAll('>','%3E'))
@@ -128,68 +129,113 @@ export playerCard = (panel) ->
 
 export addLinks = (card,issue) ->
   return unless issue?.links?.length
-  links = for {label:service,url} in issue.links
-    {type:ComponentType.Button,style:ButtonStyle.Link,label:"Open in #{service}",url}
+  links = for {label:service,url} in issue.links[...5]
+    {type:ComponentType.Button,style:ButtonStyle.Link,label:clip("Open in #{service}",80),url}
   card.components.push row links...
 
-# Private messages carry their own page and action targets. The queue stays shared.
-export queueCard = (session,view='queue',index=0,selection,notice,scope='0:0') ->
+# Keep the displayed IDs alongside the private card. Filtering never changes
+# the shared array, and queue positions are assigned before either filter.
+export queuePage = (session,{view='queue',index=0,selection,notice,scope='0:0',filters={},returnTo}) ->
   {current,panel,queue,history} = session
   prior = view is 'history'
-  held = queue.filter (t) -> t.batch?.held
-  tracks = if prior then history else if view is 'held' then held else queue
-  pages = Math.max 1,Math.ceil(tracks.length/10)
-  position = tracks.findIndex (t) -> selection? and t.id is selection
+  filters = {} if prior and filtered(filters)
+  active = filtered filters
+  matches = queueMatch filters
+  held = queue.filter((t) -> t.batch?.held).length
+  tracks = if prior then history else queue
+  count = if view is 'held' then held else tracks.length
+  results = for t,i in tracks when (view isnt 'held' or t.batch?.held) and matches(t)
+    {track:t,number:i+1}
+  pages = Math.max 1,Math.ceil(results.length/10)
+  position = results.findIndex ({track}) -> selection? and track.id is selection
   page = if position >= 0 then Math.floor(position/10) else Math.min(Math.max(0,Number(index) or 0),pages-1)
   start = page*10
-  items = tracks.slice start,start+10
-  selected = tracks[position]
+  items = results.slice start,start+10
+  selected = results[position]?.track
+  confirm = selection is 'confirm' and view is 'queue' and not active and queue.length > 0
+  numbered = active or view is 'held'
+  for item in items
+    {track:t,number} = item
+    item.prefix = if numbered then "##{number} · " else "#{number}. "
+    # An unresolved request can still have a generic display name. Show the
+    # known title and artist that made it match, including artist-only entries.
+    item.name = (t.title if active) or t.name or t.title or t.artist or 'Untitled'
+    if active and t.artist and not item.name.includes(t.artist)
+      item.name = "#{t.artist} — #{item.name}"
   prefix = "list:#{scope}"
   key = "#{prefix}:#{view}:#{page}"
   tab = (tabView,title) -> ["#{prefix}:#{tabView}:0:tab",title,(if tabView is view then Primary else Secondary),tabView is view]
   nav = [tab('queue','Queue')]
-  nav.push tab('held',"On hold · #{held.length}") if held.length or view is 'held'
+  nav.push tab('held',"On hold · #{held}") if held or view is 'held'
   nav.push tab('history','History'),["#{key}:refresh",'Refresh'],["#{key}:done",'Done']
-  nav.push ["#{key}:add",'Add',Success,false,'➕'] if view is 'queue' and not tracks.length
+  nav.push ["#{key}:add",'Add',Success,false,'➕'] if view is 'queue' and not queue.length and not active
   controls = [buttons(panel,nav...)]
   if items.length
     placeholder = if prior then 'Choose a track to replay' else if view is 'held' then 'Choose a track to retry or remove' else 'Choose a track to move or remove'
-    options = for t,i in items
+    options = for {track:t,prefix:mark,name} in items
       detail = [(clock(t.duration) if t.duration)]
       detail.push 'On hold' if t.batch?.held
-      {label:clip("#{start+i+1}. #{t.name}",100),value:t.id,default:t is selected,description:detail.filter(Boolean).join(' · ') or undefined}
+      {label:clip(mark+name.replace(/[\r\n]/g,' '),100),value:t.id,default:t is selected,description:detail.filter(Boolean).join(' · ') or undefined}
     controls.push row({type:ComponentType.StringSelect,custom_id:"k7:#{panel.instance}:#{key}:select",placeholder,options})
-    if pages>1
-      controls.push buttons(panel,["#{prefix}:#{view}:#{page-1}",'Previous',Secondary,not page],["#{prefix}:#{view}:#{page+1}",'Next',Secondary,page is pages-1])
-    actions = switch
-      when selected and prior then [["#{key}:replay:#{selected.id}",'Add to queue',Success]]
-      when selected
-        move = if selected.batch?.held then ["#{key}:retry:#{selected.id}",'Retry track',Primary] else ["#{key}:promote:#{selected.id}",'Play next',Primary,selected is queue[0]]
-        [move,["#{key}:remove:#{selected.id}",'Remove',Danger]]
-      when view isnt 'queue' then []
-      when selection is 'confirm' then [["#{key}:cancel",'Cancel'],["#{key}:clear","Clear all #{tracks.length} #{if tracks.length is 1 then 'track' else 'tracks'}",Danger]]
-      else [["#{key}:add",'Add',Success,false,'➕'],queue.length-held.length>1 and ["#{key}:shuffle",'Shuffle'],["#{key}:confirm",'Clear queue']]
-    controls.push buttons(panel,actions...) if actions.length
+  # Reserve a fifth row for cached listening links, even on a full held page.
+  browse = []
+  if not prior and not confirm and (count or active)
+    browse.push ["#{key}:mine",'My requests',(if filters.mine then Primary else Secondary)],["#{key}:find",'Find',(if filters.query then Primary else Secondary)]
+  if pages>1
+    browse.push ["#{prefix}:#{view}:#{page-1}",'Previous',Secondary,not page]
+    browse.push ["#{key}:jump",'Go to page'] unless prior
+    browse.push ["#{prefix}:#{view}:#{page+1}",'Next',Secondary,page is pages-1]
+  controls.push buttons(panel,browse...) if browse.length
+  actions = []
+  actions.push ["#{key}:reset",'Reset filters'] if active
+  actions.push ["#{key}:results",'Back to results'] if returnTo
+  if selected and prior
+    actions.push ["#{key}:replay:#{selected.id}",'Add to queue',Success]
+  else if selected
+    actions.push ["#{key}:locate:#{selected.id}",'Show in queue'] if numbered
+    actions.push ["#{key}:deselect",'Deselect']
+    move = if selected.batch?.held then ["#{key}:retry:#{selected.id}",'Retry track',Primary] else ["#{key}:promote:#{selected.id}",'Play next',Primary,selected is queue[0]]
+    actions.push move,["#{key}:remove:#{selected.id}",'Remove',Danger]
+  else if confirm
+    actions.push ["#{key}:cancel",'Cancel'],["#{key}:clear","Clear all #{count} #{if count is 1 then 'track' else 'tracks'}",Danger]
+  else if view is 'queue' and not active and count
+    actions.push ["#{key}:add",'Add',Success,false,'➕'],queue.length-held>1 and ["#{key}:shuffle",'Shuffle'],["#{key}:confirm",'Clear queue']
+  controls.push buttons(panel,actions...) if actions.length
   state = playbackState session
   now = if current then "#{state} · #{trackLabel(current)}" else state
   details = []
   details.push "Requested by #{userMention(selected.requestedBy)}" if selected?.requestedBy
   if selected?.batch?.held
     issue = selected.issue
-    details.push issue?.reason,retryLabel(session,selected)
-  list = for t,i in items
-    "#{if selected is t then '▸ ' else ''}#{start+i+1}. #{trackLabel(t)}" + (if t.duration then '  '+clock(t.duration) else '') + (if t.batch?.held and view isnt 'held' then ' · On hold' else '')
-  text = list.join('\n') or {history:'No history yet.',held:'No tracks on hold.',queue:'Queue empty.'}[view]
-  title = {history:'History',held:'On hold',queue:'Queue'}[view]+" · #{tracks.length}"
-  total = tracks.every((t) -> t.duration) and tracks.reduce(((sum,t) -> sum+t.duration),0)
-  title += " · #{clock(total)}" if total and (prior or not held.length)
+    details.push (clip(issue.reason,160) if issue?.reason),retryLabel(session,selected)
+  list = for {track:t,prefix:mark,name} in items
+    "#{if selected is t then '▸ ' else ''}#{mark}#{trackLabel(t,name)}" + (if t.duration then '  '+clock(t.duration) else '') + (if t.batch?.held and view isnt 'held' then ' · On hold' else '')
+  empty = if active then 'No matches. Try Find or Reset filters.' else {history:'No history yet.',held:'No tracks on hold.',queue:'Queue empty.'}[view]
+  text = list.join('\n') or empty
+  title = {history:'History',held:'On hold',queue:'Queue'}[view]+" · "
+  title += if active then "#{results.length} of #{count}" else count
+  if not active and (prior or not held)
+    total = tracks.every((t) -> t.duration) and tracks.reduce(((sum,t) -> sum+t.duration),0)
+    title += " · #{clock(total)}" if total
   title += "    #{page+1}/#{pages}" if pages>1
   description = [now,details.filter(Boolean).join(' · '),text].filter(Boolean).join('\n\n')
-  result = card {color:(if prior then 0x7d74ef else 0xff501e),title,description:clip(description,4096)},controls
-  if selection is 'confirm' and tracks.length
+  embed = {color:(if prior then 0x7d74ef else 0xff501e),title,description:clip(description,4096)}
+  if active
+    summary = [('My requests' if filters.mine),("“#{filters.query}”" if filters.query)]
+    embed.author = {name:summary.filter(Boolean).join(' · ')}
+  embed.footer = {text:'Numbers show positions in the full queue.'} if numbered and items.length
+  result = card embed,controls
+  if confirm
     notice = 'Clear the shared queue?'
-    notice += ' This includes tracks on hold.' if held.length
+    notice += ' This includes tracks on hold.' if held
     notice += ' The current track will keep playing.' if current and not session.resumeUntil
   result.content = notice or null
   addLinks result,issue
-  result
+  enabled = new Set()
+  for group in controls
+    enabled.add c.custom_id for c in group.components when c.custom_id and not c.disabled
+  display = {view,page,pages,filters,returnTo,enabled,selected:selected?.id,ids:items.map(({track}) -> track.id)}
+  {card:result,display}
+
+export queueCard = (session,view,index,selection,notice,scope,filters) ->
+  queuePage(session,{view,index,selection,notice,scope,filters}).card

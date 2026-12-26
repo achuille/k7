@@ -146,6 +146,23 @@ test('queue edits are private, scoped to this session and require the same voice
   assert.equal(r.s.queue.length,3);
 });
 
+test('opening a queue from outside voice or an expired player fails privately',async()=>{
+  const {s,panel,cache,command,click,sessions}=room();
+  const open=button(panel.payload(),'Queue · 3');
+  panel.bump=()=>assert.fail('Private errors must leave the public player in place');
+  cache.delete('one');
+  for(const name of ['queue','history','clear']){
+    const error=await command('one',name);
+    assert.equal(error.flags,MessageFlags.Ephemeral);
+    assert.match(error.content,/voice channel/);
+  }
+  assert.equal((await click('one',open)).flags,MessageFlags.Ephemeral);
+  sessions.clear();
+  assert.equal((await click('two',open)).flags,MessageFlags.Ephemeral);
+  assert.equal((await command('two','history')).flags,MessageFlags.Ephemeral);
+  assert.equal(s.queue.length,3);
+});
+
 test('clear and shuffle cannot act on an older snapshot, even at the same queue size',async()=>{
   const r=room(),one=personal(r,'one');
   const card=await r.command('one','queue');

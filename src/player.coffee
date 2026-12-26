@@ -157,18 +157,19 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         prepareDecoder() if warm
         return autocomplete i,(if cmd is 'play' then query else "#{cmd} #{query}"),next,(audio.youtube if warm)
       return unless i.isChatInputCommand()
-      return reply(i,'Server unavailable.') unless guild?.available
+      refuse = if cmd in ['queue','history','clear'] then whisper else reply
+      return refuse(i,'Server unavailable.') unless guild?.available
       return play(i) if command.options.length
-      return reply(i,joinFirst) unless channel?.type is ChannelType.GuildVoice
-      return reply(i,wrongChannel) if s and s.channelId isnt channel.id
+      return refuse(i,joinFirst) unless channel?.type is ChannelType.GuildVoice
+      return refuse(i,wrongChannel) if s and s.channelId isnt channel.id
       if cmd is 'join' and not s?.resumeUntil
         try connect(i,channel).panel.show()
         catch err then return reply i,friendlyError(err,cmd)
         return reply i,"Joined #{channel}."
-      return reply(i,'Nothing playing.') unless s
+      return refuse(i,'Nothing playing.') unless s
     else
       [,instance,action,param,target] = i.customId.split ':'
-      reject = (text) -> if action is 'list' then whisper(i,text) else i.reply(text)
+      reject = (text) -> if action in ['view','list'] then whisper(i,text) else i.reply(text)
       return reject(expired) unless s and not s.closed and s.panel.instance is instance
       return reject(wrongChannel) unless channel?.id is s.channelId
       if i.isModalSubmit()

@@ -147,7 +147,8 @@ test('partial metadata still identifies matches when the display name is generic
 
 for(const [name,q] of [
   ['東京の森','東京'],['حُرُوف','حُرُوف'],['音 🐳','🐳'],['ＡＢＣ１２','abc12'],
-  ['Lumière','lumie\u0300re'],['Привет','ПРИВЕТ'],['[x].*','[x].*'],['नदी','नदी']
+  ['Lumière','lumie\u0300re'],['Привет','ПРИВЕТ'],['[x].*','[x].*'],['नदी','नदी'],
+  ['Straße','STRASSE'],['STRASSE','Straße'],['ΟΣΑ','ος'],['ΟΣ','οσ']
 ])test('Find matches Unicode or literal text: '+name,async()=>{
   const r=room([entry(name),entry(name==='नदी'?'नद':'Other')]);
   const result=await r.find(await r.open(),q);

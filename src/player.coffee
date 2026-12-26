@@ -7,7 +7,7 @@ import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest
 import { MusicSession } from './session.js'
 import { commands } from './commands.js'
 import { trackLabel, skipMessage } from './views.js'
-import { openQueue, browseQueue, consumeQueueAdd } from './queue.js'
+import { openQueue, browseQueue, claimQueueAdd } from './queue.js'
 import { VoiceStatus } from './status.js'
 import { addModal, VoicePanel } from './panel.js'
 import { parsePlayRequest, inRequestOrder, admitRequests } from './requests.js'
@@ -29,6 +29,8 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     state = voiceOf(i)
     state?.channelId is id and state.channel?.id is id and state.channel.type is ChannelType.GuildVoice
   nextUp = (s) -> s.queue[0] unless s.queue[0]?.batch?.held
+  retired = (i,panel) ->
+    (i.message?.id and i.message.id isnt panel.message?.id) or (i.channelId and i.channelId isnt panel.channel.id)
   url = (s) -> /^https?:/i.test s
   wrongChannel = 'Join K7’s voice channel.'
   joinFirst = 'Join a voice channel first.'
@@ -41,7 +43,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
   friendlyError = (err,kind) ->
     return 'Search is taking too long. Try again in a moment.' if err?.name in ['AbortError','TimeoutError']
     switch err?.message
-      when wrongChannel,missingVoicePermission,queueFull,requestExpired,'Paste a public playlist link.','Enter a song or artist (up to 200 characters).'
+      when expired,wrongChannel,missingVoicePermission,queueFull,requestExpired,'Paste a public playlist link.','Enter a song or artist (up to 200 characters).'
         err.message
       when 'Collection exceeds the 200-track limit.' then 'Choose a playlist or album with up to 200 tracks.'
       when 'No matching official recording.','Track unavailable.' then 'Couldn’t find that song. Try the title and artist or paste a link.'
@@ -117,11 +119,16 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     result
   # Every modal belongs to its originating session. Only slash commands can
   # create a new player or move one after a successful request.
-  play = (i,{modal,sourceSession,order}) ->
+  play = (i,{modal,sourceSession,order,claim}) ->
     {guild,user,commandName:cmd,options} = i
     previous = sessions.get guild.id
     privateAdd = modal is 'queue'
-    ack = i.deferReply(if privateAdd then {flags:MessageFlags.Ephemeral} else undefined).then (-> true),(-> false)
+    acknowledge = ->
+      try
+        await i.deferReply(if privateAdd then {flags:MessageFlags.Ephemeral} else undefined)
+        true
+      catch then false
+    ack = acknowledge()
     respond = (content,accepted) ->
       return unless await ack
       return i.editReply {content,allowedMentions:{parse:[]}} if privateAdd
@@ -157,6 +164,8 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
         expected = s or previous
         throw Error(requestExpired) if not guild.available or expected?.closed or sessions.get(guild.id) isnt expected
         throw Error(wrongChannel) unless listening i,voiceId
+        throw Error(expired) if privateAdd and not claim.valid()
+        throw Error(expired) if sourceSession and not privateAdd and retired(i,s.panel)
         unless s
           throw Error(requestExpired) unless starts.get(guild.id) is pending
           throw Error(wrongChannel) if previous?.queueRevision isnt pending.revision or previous?.panel.placement > order
@@ -201,6 +210,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       respond message,s
     catch err then respond friendlyError(err,cmd)
     finally
+      claim.finish(await ack) if claim
       starts.delete guild.id if pending and not pending.requestTail and starts.get(guild.id) is pending
   privateMessage = (content) -> {content,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}}
   whisper = (i,content) -> i.reply privateMessage(content)
@@ -240,12 +250,12 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
       queueAdd = action is 'submit' and param is 'queue'
       reject = (text) -> if queueAdd or action in ['view','list'] then whisper(i,text) else i.reply(text)
       return reject(expired) unless s and not s.closed and s.panel.instance is instance
-      return reject(expired) if queueAdd and not (i.isModalSubmit() and consumeQueueAdd(i,s,target,token))
       return reject(wrongChannel) unless channel?.id is s.channelId
+      if queueAdd
+        return reject(expired) unless i.isModalSubmit() and claim = claimQueueAdd i,s,target,token
+        return play(i,{modal:param,sourceSession:s,claim})
       if i.isModalSubmit()
-        return play(i,{modal:param,sourceSession:s}) if queueAdd
-        return reject(expired) if i.message?.id and s.panel.message?.id and i.message.id isnt s.panel.message.id
-        return reject(expired) if i.channelId and i.channelId isnt s.panel.channel.id
+        return reject(expired) if retired i,s.panel
         return if action is 'submit' and param in ['next','add','album'] then play(i,{modal:param,sourceSession:s}) else i.reply(expired)
     panel = s?.panel
     voiceId = channel.id
@@ -256,8 +266,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     if panelAction
       if action is 'list'
         return browseQueue i,s,makeTrack, -> not refusal()
-      retired = -> (i.message?.id and i.message.id isnt panel.message?.id) or (i.channelId and i.channelId isnt panel.channel.id)
-      return i.deferUpdate() if retired()
+      return i.deferUpdate() if retired i,panel
       return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId),action is 'album')) if action in ['add','next','album']
       {current,player} = s
       return i.deferUpdate() if action in ['skip','pause','resume'] and param isnt current?.id
@@ -314,7 +323,7 @@ export attachPlayer = (client,catalogFile,joinVoice = joinVoiceChannel) ->
     if panelAction then await i.deferUpdate() else await i.deferReply()
     rejectControl = (reason) -> if panelAction then i.followUp(privateMessage(reason)) else i.editReply(reason)
     return rejectControl reason if reason = refusal()
-    return if panelAction and retired()
+    return if panelAction and retired i,panel
     changed = 'Queue changed. Check the player and try again.'
     if joining or action in ['stop','continue','shuffle'] or (action is 'resume' and not track)
       return rejectControl changed if s?.queueRevision isnt revision

@@ -16,22 +16,23 @@ export openQueue = (i,s,view='queue',selection) ->
   # Ephemeral messages can disappear without a delete event. Bound the number
   # of live pages and keep only their identities, revisions and active writes.
   pages = s.panel.pages ?= new LRUCache max:1024
-  state = {id:crypto.randomUUID()[...12],user:i.user.id,turn:0}
-  pages.set state.id,state
-  try
-    result = await i.reply {...render(s,state,view,0,selection),flags:MessageFlags.Ephemeral,withResponse:true}
-    state.message ?= result?.resource?.message?.id
-    result
-  catch err
-    pages.delete state.id
-    throw err
+  state = {id:crypto.randomUUID()[...12],user:i.user.id,turn:0,forms:0}
+  result = await i.reply {...render(s,state,view,0,selection),flags:MessageFlags.Ephemeral,withResponse:true}
+  state.message = result?.resource?.message?.id
+  pages.set state.id,state unless s.closed
+  result
 
-export consumeQueueAdd = (i,s,id,token) ->
+export claimQueueAdd = (i,s,id,token) ->
   state = s.panel.pages?.get id
-  return false unless state?.user is i.user.id and token and state.modal is token
-  return false if i.message and i.message.id isnt state.message
-  state.modal = undefined
-  true
+  form = state?.modal
+  return unless state?.user is i.user.id and token and form?.token is token and not form.claimed
+  return if i.message and i.message.id isnt state.message
+  # Reserve a submission synchronously to reject duplicates. A failed
+  # acknowledgement can release only this form, never a later replacement.
+  form.claimed = true
+  valid: -> s.panel.pages.peek(id) is state and state.modal is form
+  finish: (acknowledged) ->
+    if acknowledged then form.token = undefined else form.claimed = false
 
 export browseQueue = (i,s,makeTrack,stillListening) ->
   [,,,id,issued,view,page,action,key] = i.customId.split ':'
@@ -48,16 +49,17 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
   # Allow rapid navigation while an earlier selection is loading, but never
   # let an older menu replace a newer Add form or use its action buttons.
   browsing = action in [undefined,'tab','refresh','select','done']
-  return stale() unless current() or browsing and not state.modal
+  return stale() unless current() or browsing and not state.modal?.token
   if action is 'add'
-    previousModal = state.modal
-    token = state.modal = crypto.randomUUID()[...12]
+    # Navigation and form submissions have separate lifetimes. Only a
+    # successfully shown newer form or closing this page retires an open one.
+    form = {token:crypto.randomUUID()[...12],order:++state.forms}
     modal = addModal s.panel,false
-    modal.custom_id = "k7:#{s.panel.instance}:submit:queue:#{id}:#{token}"
-    try return await i.showModal modal
-    catch err
-      state.modal = previousModal if state.modal is token
-      throw err
+    modal.custom_id = "k7:#{s.panel.instance}:submit:queue:#{id}:#{form.token}"
+    result = await i.showModal modal
+    if s.panel.pages.peek(id) is state and stillListening() and not (state.modal?.order > form.order)
+      state.modal = form
+    return result
   if action is 'done'
     {turn,modal} = state
     await i.deferUpdate()
@@ -78,7 +80,6 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
     return unless s.panel.pages.peek(id) is state
     return stale() unless current() and state.modal is form
 
-  state.modal = undefined
   turn = ++state.turn
   if action is 'select'
     selection = i.values[0]

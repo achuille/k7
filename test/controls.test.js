@@ -395,6 +395,26 @@ test('Cancel consumes a clear confirmation even if the same listener confirms ag
   assert.match((await one.press(second,confirm)).content,/Queue cleared/);
 });
 
+for(const expired of [false,true]){
+  test('Cancel retires a pending Clear all immediately even if its own update '+(expired?'expires':'is slow'),async()=>{
+    const r=room(),page=await r.command('one','clear');
+    const confirm=Promise.withResolvers(),cancel=Promise.withResolvers();
+    const clearing=personal(r,'one',{deferUpdate:()=>confirm.promise}).press(page,'Clear all 3 tracks');
+    const cancelling=personal(r,'one',{update:()=>cancel.promise}).press(page,'Cancel');
+    confirm.resolve();
+    assert.match((await clearing).content,/changed/);
+    if(expired){
+      cancel.reject(Object.assign(Error('Unknown interaction'),{code:10062}));
+      await assert.rejects(cancelling,{code:10062});
+    }else{
+      cancel.resolve();
+      await cancelling;
+    }
+    assert.match((await personal(r,'one').press(page,'Clear all 3 tracks')).content,/changed/);
+    assert.equal(r.s.queue.length,3);
+  });
+}
+
 test('a late second Play next cannot undo a different listener’s newer promotion',async()=>{
   const r=room(),one=personal(r,'one'),two=personal(r,'two');
   const [a,b,c]=r.s.queue;
@@ -634,8 +654,8 @@ async function privateAdd(r,channelId='other-text'){
   const modal=await open();
   const acknowledgements=[],publicCalls=[];
   for(const name of ['show','bump','update']) r.panel[name]=()=>publicCalls.push(name);
-  const submit=(text,extra={})=>r.interact('one',{
-    ...location,customId:modal.custom_id,isModalSubmit:()=>true,isMessageComponent:()=>false,
+  const submit=(text,extra={},source=modal)=>r.interact('one',{
+    ...location,customId:source.custom_id,isModalSubmit:()=>true,isMessageComponent:()=>false,
     fields:{getTextInputValue:()=>text},deferReply:async options=>acknowledgements.push(options),
     editReply:async data=>data,...extra
   });
@@ -733,6 +753,111 @@ test('a late selection from before Refresh cannot retire the new Add form',async
   assert.equal(late.flags,MessageFlags.Ephemeral);
 });
 
+for(const result of ['accepted','expired','failed deferred update']){
+  test('a selection on the same page leaves Add usable once ('+result+')',async t=>{
+    const r=room(),form=await privateAdd(r),entry=r.s.queue[0];
+    if(result==='failed deferred update')Object.assign(entry,{batch:{held:true},issue:{artist:'Artist'}});
+    const one=personal(r,'one',result==='accepted'?{}:{update:lost,deferUpdate:lost});
+    const select=one.select(form.page,entry.id);
+    if(result==='accepted')assert.ok(button(await select,'Remove').endsWith(entry.id));
+    else await assert.rejects(select,{code:10062});
+    const pick=t.mock.method(r.audio,'pick',async()=>({name:'Submitted'}));
+    assert.match((await form.submit('Q')).content,/Queued.*Submitted/);
+    assert.match((await form.submit('Q')).content,/expired/);
+    assert.equal(pick.mock.callCount(),1);
+    assert.equal(r.s.queue.filter(t=>t.name==='Submitted').length,1);
+    form.verify();
+  });
+}
+
+for(const change of ['Done','another Add','eviction']){
+  for(const phase of ['acknowledgement','search']){
+    test(change+' retires a private form during '+phase,async t=>{
+      const r=room(),form=await privateAdd(r),gate=Promise.withResolvers(),entered=Promise.withResolvers();
+      const pick=t.mock.method(r.audio,'pick',async()=>{
+        entered.resolve();
+        await gate.promise;
+        return {name:'Stale'};
+      });
+      const pending=form.submit('Q',phase==='search'?{}:{deferReply:()=>gate.promise});
+      if(phase==='search')await entered.promise;
+      if(change==='another Add')await form.open();
+      if(change==='Done')await personal(r,'one',{deleteReply:async()=>{}}).press(form.page,'Done');
+      if(change==='eviction')r.panel.pages.clear();
+      gate.resolve();
+      assert.match((await pending).content,/expired/i);
+      assert.equal(pick.mock.callCount(),phase==='search'?1:0);
+      assert.equal(r.s.queue.length,3);
+      assert.equal(r.s.requestTail,undefined);
+      assert.deepEqual(form.publicCalls,[]);
+    });
+  }
+}
+
+test('out-of-order modal responses keep the latest successfully displayed Add form',async t=>{
+  const r=room(),form=await privateAdd(r),a=Promise.withResolvers(),b=Promise.withResolvers();
+  const show=gate=>personal(r,'one',{showModal:async modal=>{await gate.promise;return modal;}}).press(form.page,'Add');
+  const first=show(a),second=show(b);
+  b.reject(Object.assign(Error('Unknown interaction'),{code:10062}));
+  await assert.rejects(second,{code:10062});
+  const latest=await form.open();
+  a.resolve();
+  const early=await first;
+  const pick=t.mock.method(r.audio,'pick',async()=>({name:'Latest'}));
+  for(const old of [form.modal,early])assert.match((await form.submit('Q',{},old)).content,/expired/);
+  assert.match((await form.submit('Q',{},latest)).content,/Queued.*Latest/);
+  assert.equal(pick.mock.callCount(),1);
+  form.verify();
+});
+
+test('two failed replacement forms cannot orphan the original when acknowledgements arrive in order',async t=>{
+  const r=room(),form=await privateAdd(r),a=Promise.withResolvers(),b=Promise.withResolvers();
+  const show=gate=>personal(r,'one',{showModal:()=>gate.promise}).press(form.page,'Add');
+  const first=show(a),second=show(b);
+  a.reject(Error('offline'));
+  await assert.rejects(first,/offline/);
+  b.reject(Error('offline'));
+  await assert.rejects(second,/offline/);
+  t.mock.method(r.audio,'pick',async()=>({name:'Still valid'}));
+  assert.match((await form.submit('Q')).content,/Queued.*Still valid/);
+  form.verify();
+});
+
+test('a late Done from before Refresh cannot cancel an in-flight Add from a newer page',async t=>{
+  const r=room(),form=await privateAdd(r),one=personal(r,'one',{showModal:async card=>card,deleteReply:async()=>{}});
+  const fresh=await one.press(form.page,'Refresh'),modal=await one.press(fresh,'Add');
+  const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+  t.mock.method(r.audio,'pick',async()=>{entered.resolve();return gate.promise;});
+  const pending=form.submit('Q',{},modal);
+  await entered.promise;
+  assert.match((await one.press(form.page,'Done')).content,/changed/);
+  gate.resolve({name:'Still valid'});
+  assert.match((await pending).content,/Queued.*Still valid/);
+  form.verify();
+});
+
+test('a failed or late private reply cannot allocate a page after stop',async()=>{
+  const r=room(),gate=Promise.withResolvers();
+  await assert.rejects(r.interact('one',{commandName:'queue',reply:lost}),{code:10062});
+  assert.equal(r.panel.pages.size,0);
+  const pending=r.interact('one',{commandName:'queue',reply:()=>gate.promise});
+  assert.equal(r.panel.pages.size,0);
+  await r.command('one','stop');
+  gate.resolve({});
+  await pending;
+  assert.equal(r.panel.pages.size,0);
+});
+
+test('a failed private submission acknowledgement releases its claim without reviving an older form',async t=>{
+  const r=room(),form=await privateAdd(r);
+  const pick=t.mock.method(r.audio,'pick',async()=>({name:'Retry'}));
+  assert.equal(await form.submit('Q',{deferReply:lost}),undefined);
+  assert.equal(pick.mock.callCount(),0);
+  assert.match((await form.submit('Q')).content,/Queued.*Retry/);
+  assert.equal(pick.mock.callCount(),1);
+  form.verify();
+});
+
 test('a failed replacement Add or Done and a submission from another message leave the real form valid',async t=>{
   const r=room(),form=await privateAdd(r);
   const expired=async()=>{throw Object.assign(Error('Unknown interaction'),{code:10062});};
@@ -759,7 +884,7 @@ test('a failed edit after acknowledgement cannot replay an already committed his
   assert.equal(r.s.queue.length,4);
 });
 
-for(const reason of ['other text channel','retired player','expired acknowledgement','left voice','stopped']){
+for(const reason of ['other text channel','retired player','expired acknowledgement','replaced during acknowledgement','left voice','stopped']){
   test('a stale public Add form cannot enqueue ('+reason+')',async t=>{
     const r=room(),original=r.panel.message;
     const modal=await r.interact('one',{customId:button(r.panel.payload(),'Add to queue'),showModal:async data=>data});
@@ -771,6 +896,7 @@ for(const reason of ['other text channel','retired player','expired acknowledgem
       fields:{getTextInputValue:()=>'Q'},
       deferReply:async()=>{
         if(reason==='expired acknowledgement')throw Object.assign(Error('Unknown interaction'),{code:10062});
+        if(reason==='replaced during acknowledgement')r.panel.message={id:'replacement'};
         if(reason==='left voice')r.cache.delete('one');
         if(reason==='stopped')r.sessions.clear();
       },editReply:async data=>data

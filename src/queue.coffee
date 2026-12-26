@@ -63,7 +63,7 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
     entry = s.queue.find (t) -> t.id is key
     return 'That track is no longer on hold.' if view is 'held' and not entry?.batch?.held
     if entry then 'That track no longer matches these filters.' else 'That track has left the queue.'
-  current = -> issued is state.turn.toString(36)
+  current = -> issued is state.turn.toString(36) and not (action is 'clear' and display.cancelled)
   stale = -> refuse i,if action in ['remove','promote','retry'] and not find(key) then gone() else changed
   if submitted
     return refuse(i,expired) unless current() and state.prompt?.id is i.customId
@@ -80,9 +80,12 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
   else
     # A click on the visible page can supersede an in-flight selection. An
     # older menu must never restore a retired filter or target a hidden ID.
-    browsing = action in [undefined,'tab','refresh','select','deselect','done','mine','reset','locate','results']
+    browsing = action in [undefined,'tab','refresh','select','deselect','done','mine','reset','locate','results','cancel']
     return stale() unless display.enabled.has(i.customId) and (current() or browsing)
     return stale() if action is 'select' and (i.values?.length isnt 1 or i.values[0] not in display.ids)
+    # Cancel belongs to the visible confirmation. Even if both its update and
+    # an in-flight navigation fail, a pending Clear must never regain consent.
+    display.cancelled = true if action is 'cancel'
   if action in ['add','find','jump']
     return refuse(i,expired) unless stillListening()
     form = {token:crypto.randomUUID()[...12],order:++state.forms}
@@ -126,10 +129,10 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
     return stale() unless current() and state.modal is modal and state.prompt is prompt
 
   # Reserve a distinct turn for each write. Failed navigation can fall back
-  # to the last displayed controls, but Cancel and committed edits retire
-  # their old buttons even if the resulting message never arrives.
+  # to the last displayed controls. Committed edits retire their old buttons
+  # even if the resulting message never arrives.
   turn = state.turn = ++state.issued
-  state.confirmed = turn if mutating or action is 'cancel'
+  state.confirmed = turn if mutating
   failed = (err) ->
     state.turn = state.confirmed if state.turn is turn
     throw err
@@ -146,7 +149,7 @@ export browseQueue = (i,s,makeTrack,stillListening) ->
       # Wait for the previous write before using its menu or loading links.
       # The selected entry may also have been removed or retried meanwhile.
       latest = state.display
-      if latest.view isnt display.view or latest.page isnt display.page or latest.filters isnt filters
+      if latest.view isnt display.view or latest.page isnt display.page or latest.filters isnt filters or (action is 'cancel' and latest isnt display)
         state.turn = state.confirmed
         return stale()
       if links and stillListening() and find(selection)?.issue is links and entry.batch?.held

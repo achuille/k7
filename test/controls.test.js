@@ -418,6 +418,27 @@ for(const expired of [false,true]){
   });
 }
 
+for(const expired of [false,true]){
+  test('Cancel retires Clear when a pending Refresh expires and Cancel '+(expired?'also expires':'succeeds'),async()=>{
+    const r=room(),page=await r.command('one','clear');
+    const ack=Promise.withResolvers(),write=Promise.withResolvers(),before=r.s.queue.slice();
+    const clear=personal(r,'one',{deferUpdate:()=>ack.promise}).press(page,'Clear all 3 tracks');
+    const refresh=personal(r,'one',{update:()=>write.promise}).press(page,'Refresh');
+    const cancel=personal(r,'one',expired?{deferUpdate:lost}:{}).press(page,'Cancel');
+    if(expired)await assert.rejects(cancel,{code:10062});
+    write.reject(Object.assign(Error('Unknown interaction'),{code:10062}));
+    await assert.rejects(refresh,{code:10062});
+    ack.resolve();
+    assert.match((await clear).content,/changed/);
+    assert.deepEqual(r.s.queue,before);
+    const current=expired?page:await cancel;
+    assert.match((await personal(r,'one').press(page,'Clear all 3 tracks')).content,/changed/);
+    const fresh=await personal(r,'one').press(current,'Refresh');
+    assert.ok(button(fresh,'Clear queue'));
+    assert.deepEqual(r.s.queue,before);
+  });
+}
+
 test('a late second Play next cannot undo a different listener’s newer promotion',async()=>{
   const r=room(),one=personal(r,'one'),two=personal(r,'two');
   const [a,b,c]=r.s.queue;

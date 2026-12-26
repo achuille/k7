@@ -25,22 +25,13 @@ export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
     @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0}
-    @connection.on Voice.Destroyed, @close
-    @connection.on 'stateChange', (before,after) =>
-      @stats.disconnects++ if before.status is Voice.Ready and after.status not in [Voice.Ready,Voice.Destroyed]
-      @changed()
-    @connection.on(Voice.Signalling, @watchVoice).on(Voice.Connecting, @watchVoice)
-    @connection.on(Voice.Disconnected, @recoverConnection).on(Voice.Ready, @voiceReady)
-    # The voice library can repair transport errors without tearing down the player.
-    @connection.on 'error', =>
-      @watchVoice() unless @connection.state.status is Voice.Ready
-    # Let the caller attach the player panel before rejoin emits stateChange.
-    if @connection.state.status is Voice.Disconnected then queueMicrotask @recoverConnection
-    else @watchVoice() unless @connection.state.status is Voice.Ready
+    @bindVoice()
     @player.on 'buffer', (empty) =>
+      return if @closed
       @stats.stalls++ if empty
       @changed()
     @player.on 'stateChange', ({resource, status: previous}, {status}) =>
+      return if @closed
       @changed()
       if status is 'idle'
         return unless @current and resource?.metadata is @current
@@ -56,16 +47,49 @@ export class MusicSession
       @firstAudioAt ?= performance.now()
       @prime()
 
+  bindVoice: ->
+    @voiceListeners = [
+      [Voice.Destroyed,@close], [Voice.Signalling,@watchVoice], [Voice.Connecting,@watchVoice]
+      [Voice.Disconnected,@recoverConnection], [Voice.Ready,@voiceReady]
+      ['error', => @watchVoice() unless @connection.state.status is Voice.Ready]
+      ['stateChange', (before,after) =>
+        @stats.disconnects++ if before.status is Voice.Ready and after.status not in [Voice.Ready,Voice.Destroyed]
+        @changed()
+      ]
+    ]
+    @connection.on event,handler for [event,handler] in @voiceListeners
+    # Let the caller attach the player panel before rejoin emits stateChange.
+    if @connection.state.status is Voice.Disconnected then queueMicrotask @recoverConnection
+    else @watchVoice() unless @connection.state.status is Voice.Ready
+  clearHandshake: ->
+    clearTimeout @voiceTimer
+    clearTimeout @rejoinTimer
+    @voiceTimer = @rejoinTimer = @voiceDeadline = undefined
+    @rejoins = 0
+  releaseVoice: ->
+    @clearHandshake()
+    clearTimeout @idleTimer
+    clearTimeout @retryTimer
+    @takeIntro()
+    @controller?.abort()
+    @controller = undefined
+    @player.stop true
+    return unless @voiceListeners
+    @connection.off event,handler for [event,handler] in @voiceListeners
+    @voiceListeners = undefined
+    @connection.on 'error', -> # Ignore late errors from the retired connection.
+    unless @connection.state.status is Voice.Destroyed
+      try @connection.destroy()
+      catch
+        # The gateway may already be gone. Still retire local subscriptions.
+        @connection.destroy(false) unless @connection.state.status is Voice.Destroyed
+
   # One deadline across all steps of a handshake, even if Discord keeps changing states.
   watchVoice: =>
     return if @closed or @voiceTimer
     @voiceDeadline = Date.now()+20000
     @voiceTimer = setTimeout(@close,20000).unref()
-  voiceReady: =>
-    clearTimeout @voiceTimer
-    clearTimeout @rejoinTimer
-    @voiceTimer = @rejoinTimer = @voiceDeadline = undefined
-    @rejoins = 0
+  voiceReady: => @clearHandshake()
   recoverConnection: =>
     return if @closed or @connection.state.status isnt Voice.Disconnected
     {reason,closeCode} = @connection.state
@@ -320,14 +344,7 @@ export class MusicSession
   close: =>
     return if @closed
     Object.assign this, closed: true, current: undefined
-    clearTimeout @voiceTimer
-    clearTimeout @rejoinTimer
-    clearTimeout @idleTimer
-    clearTimeout @retryTimer
-    @takeIntro()
     @queue.length = 0
+    @releaseVoice()
     @changed()
-    @controller?.abort()
-    @player.stop true
-    @connection.destroy() unless @connection.state.status is Voice.Destroyed
     @onClose()

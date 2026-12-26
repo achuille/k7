@@ -235,16 +235,21 @@ test('the first held track shows its retry time and can be retried or dismissed'
 test('skipping and stopping during a handshake release the waiting voice listeners',async t=>{
   const s=start(t,'connecting'),c=s.connection;
   const count=c.listenerCount('ready');
-  const blocked={name:'Delayed',openSource:signal=>new Promise((_,reject)=>{
-    signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
-  })};
-  s.enqueueMany([blocked,blocked],()=>assert.fail());
+  const attempts=[];
+  s.load=metadata=>{
+    const controller=new AbortController();
+    attempts.push(controller.signal);
+    return {metadata,controller};
+  };
+  s.enqueueMany([{name:'First'},{name:'Next'}],()=>assert.fail());
   assert.equal(c.listenerCount('ready'),count+1);
   s.skip();
-  await delay(10);
+  await Promise.resolve();
+  assert.equal(attempts[0].aborted,true);
   assert.equal(c.listenerCount('ready'),count+1);
   s.close();
-  assert.equal(c.listenerCount('ready'),count);
+  assert.equal(attempts[1].aborted,true);
+  assert.equal(c.listenerCount('ready'),0);
   assert.equal(s.stats.skipped,1);
 });
 

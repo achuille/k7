@@ -42,3 +42,27 @@ test('a full album on hold leaves room for another album without losing a track'
   assert.equal(s.clearQueue(),true);
   assert.equal(s.queue.length,0);
 });
+
+test('a due automatic retry lets an in-flight listener request commit first',async t=>{
+  const {inRequestOrder}=await import('../dist/requests.js');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+  const s=makeSession(),gate=Promise.withResolvers(),order=[];
+  s.hasAudience=()=>true;
+  s.advance=()=>{
+    if(s.current)return;
+    if(s.queue[0]?.batch?.held)return s.scheduleRetry();
+    if(s.queue.length){s.current=s.queue.shift();order.push(s.current.name);}
+  };
+  s.deferRecording({name:'Retry',problemCode:'K7_SOURCE'},{},{});
+  s.scheduleRetry();
+  const request=inRequestOrder(s,()=>gate.promise,name=>s.enqueue({name}));
+  t.mock.timers.tick(45000);
+  assert.deepEqual(order,[]);
+  gate.resolve('New');
+  await request;
+  assert.deepEqual(order,['New']);
+  s.current=undefined;
+  s.advance();
+  t.mock.timers.tick(1);
+  assert.deepEqual(order,['New','Retry']);
+});

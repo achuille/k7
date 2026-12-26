@@ -248,6 +248,8 @@ export class MusicSession
     return unless Number.isFinite earliest
     @retryTimer = setTimeout((=>
       return if @closed or @current or not @hasAudience()
+      # Let a new request finish before retrying an older failure.
+      return @pendingMusic.then(=> @advance()) if @pendingMusic
       # Split out only the due tracks. Keep other failures available for manual retry.
       groups = new Map()
       now = Date.now()

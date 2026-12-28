@@ -12,7 +12,6 @@ import {catalogSong} from './collections.js'
 import {releaseTrack} from './releases.js'
 import {ReplayCache} from './replay.js'
 import {bandcampAudio} from './bandcamp.js'
-import {localRecording} from './library.js'
 import {soundcloudMatches} from './soundcloud.js'
 import {bandcampMatches} from './bandcamp-search.js'
 import {RecordingMemory} from './memory.js'
@@ -26,9 +25,9 @@ queryName = (q) ->
   q.trim()
 
 export class PublicAudio
-  constructor: (@binary='yt-dlp', @library=process.env.MUSIC_LIBRARY, memory=process.env.K7_MEMORY, @provider) ->
+  constructor: (@binary='yt-dlp', @provider) ->
     @replays = new ReplayCache()
-    @memory = new RecordingMemory memory
+    @memory = new RecordingMemory process.env.K7_MEMORY
     @catalogs = []
     return unless @binary is 'yt-dlp'
     @youtube = new YouTubeResolver()
@@ -113,11 +112,6 @@ export class PublicAudio
     throw Object.assign(Error('Search paused.'),code:'K7_SEARCH') if not songs.length and searchLimited()
     songs
   openItem: (queries,item,album,index,signal,describe,retry,rejected=new Set) ->
-    if @library and not rejected.has('local')
-      local = await localRecording @library,item,signal
-      if local
-        rejected.add 'local'
-        return yield from local
     key = item.catalogUrl
     known = @memory.get key
     if retry and known

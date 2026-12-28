@@ -345,7 +345,7 @@ test('one album plays verified recordings from different sources in order, even 
       throw Error('unavailable');
     }
   };
-  const audio=new PublicAudio('stub',null,null,provider);
+  const audio=new PublicAudio('stub',provider);
   const names=['One','Two','Three','Missing','Five'];
   const songs=names.map((title,n)=>({title,artist:'Test Artist',name:title,duration:0.7,catalogUrl:'https://www.deezer.com/track/'+(n+1)}));
   const copy=(item,site)=>({...item,url:site+item.title});

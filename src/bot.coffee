@@ -20,7 +20,7 @@ code = (err) -> err?.code ? err?.name
 delete process.env[key] for key in ['DISCORD_TOKEN','SOUNDCLOUD_CLIENT_ID','SOUNDCLOUD_CLIENT_SECRET']
 throw Error 'Missing DISCORD_TOKEN.' unless token = DISCORD_TOKEN?.trim()
 catalog = buildCatalog MUSIC_CATALOG_FILE
-audio = new PublicAudio(undefined,undefined,undefined,provider)
+audio = new PublicAudio(undefined,provider)
 export sessions = new Map()
 export client = new Client intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildVoiceStates],allowedMentions:{parse:[],repliedUser:false}
 voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id

@@ -6,7 +6,6 @@ const path = '/data/discord_token';
 process.env.K7_YTM_TRIMS = '/data/ytmusic-cuts.sqlite';
 process.env.K7_YTM_WARM = '1';
 process.env.K7_PYTHON = '/opt/k7-venv/bin/python';
-process.env.MUSIC_LIBRARY = '/config/music';
 process.env.K7_MEMORY = '/data/recordings.json';
 process.env.DISCORD_TOKEN = discord_token || (existsSync(path) ? readFileSync(path,'utf8').trim() : '');
 setGlobalDispatcher(new Agent({keepAliveTimeout:60000,keepAliveMaxTimeout:90000,connections:6}));

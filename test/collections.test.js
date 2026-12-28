@@ -114,51 +114,6 @@ test('soundtrack videos require the album, performer, title and full duration', 
     assert.equal(albumUpload(item,{...upload,...change}),false);
 });
 
-test('uploaded album files take priority by exact song ID and reject previews and symlinks', async t => {
-  const {mkdtemp, writeFile, rm, symlink} = await import('node:fs/promises');
-  const {tmpdir} = await import('node:os');
-  const {join} = await import('node:path');
-  const {execFileSync} = await import('node:child_process');
-  const {buffer} = await import('node:stream/consumers');
-  const root = await mkdtemp(join(tmpdir(), 'k7-library-'));
-  t.after(() => rm(root,{recursive:true,force:true}));
-  const audio = new PublicAudio(process.execPath, root);
-  const silence = seconds => execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d='+seconds,'-f','flac','pipe:1']);
-  const path = join(root, 'apple-123.flac');
-  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=60',path]);
-  await symlink(path, join(root,'apple-456.flac'));
-  await writeFile(join(root,'apple-789.flac'),silence(10));
-  const track = id => audio.fromCatalog({name:'Title',title:'Title',artist:'Artist',duration:60,catalogUrl:'https://music.apple.com/fr/song/'+id});
-  audio.candidates = async () => [];
-  const {readFile} = await import('node:fs/promises');
-  assert.deepEqual(await buffer(track(123).openSource(t.signal)), await readFile(path));
-  for (const id of [456,789,999]) await assert.rejects(buffer(track(id).openSource(t.signal)));
-});
-
-test('folder imports verify tags, guest artist, album and duration without requiring renamed files', async t => {
-  const {mkdtemp, mkdir, rm, readFile} = await import('node:fs/promises');
-  const {tmpdir} = await import('node:os');
-  const {join} = await import('node:path');
-  const {execFileSync} = await import('node:child_process');
-  const {buffer} = await import('node:stream/consumers');
-  const root = await mkdtemp(join(tmpdir(), 'k7-tags-'));
-  t.after(() => rm(root,{recursive:true,force:true}));
-  const record = {artist:'Ninajirachi & Cannelle',title:'Fuck Mon Ordinateur',duration:185.471,
-    album:'I Love My Computer, All My Friends Are Inside It',catalogUrl:'https://music.apple.com/fr/song/6834948909'};
-  const dir = join(root,'Ninajirachi',record.album);
-  await mkdir(dir,{recursive:true});
-  const path = join(dir,'06 '+record.title+'.flac');
-  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=185.471',
-    '-metadata','title='+record.title,'-metadata','album='+record.album,'-metadata','artist='+record.artist,path]);
-  const audio = new PublicAudio('stub', root);
-  audio.candidates = async () => [];
-  const play = overrides => buffer(audio.fromCatalog({...record,...overrides}).openSource(t.signal));
-  assert.deepEqual(await play({}),await readFile(path));
-  for (const change of [{title:'Fuck My Computer'},{artist:'Ninajirachi & Someone Else'},{duration:190.6},{album:'Another album'}]) {
-    await assert.rejects(play(change), /No matching album recording/);
-  }
-});
-
 test('a matched track with a failed stream is distinct from an absent match', async t => {
   const record = {artist:'Ninajirachi & Cannelle',title:'Fuck Mon Ordinateur',duration:185.471};
   const audio = new PublicAudio('stub');
@@ -169,7 +124,7 @@ test('a matched track with a failed stream is distinct from an absent match', as
   await assert.rejects(text(audio.fromCatalog(record).openSource(t.signal)), {code:'K7_MATCH'});
 });
 
-test('single Apple links keep the album used by local file matching', async t => {
+test('single Apple links preserve the album and catalog URL', async t => {
   const {catalogSong} = await import('../dist/collections.js');
   const url = 'https://music.apple.com/fr/song/6834948909';
   t.mock.method(globalThis,'fetch',async () => Response.json({results:[{
@@ -194,31 +149,8 @@ test('Apple artist links import ten distinct recordings across releases without 
   const list = await resolveCollection(collectionRequest('https://music.apple.com/fr/artist/artist/2468'));
   assert.equal(list.kind,'artist');
   assert.equal(list.tracks.length,10);
-  assert.equal(list.tracks[0].alternates[0].catalogUrl,'https://music.apple.com/fr/song/2');
-  assert.equal(list.tracks[1].alternates,undefined);
+  assert.equal(list.tracks[0].catalogUrl,'https://music.apple.com/fr/song/1');
   assert.deepEqual(list.tracks.slice(0,4).map(s=>s.title),['Song','Song (Remix)','Song','Track 0']);
   assert.ok(list.tracks.at(-1).catalogUrl.endsWith('/11'));
   assert.ok(list.tracks.every(s=>!s.previewUrl && !s.url));
-});
-
-test('an artist list can use an authorized album copy of a single without contacting a music service', async t=>{
-  const {mkdtemp,readFile,rm} = await import('node:fs/promises');
-  const {tmpdir} = await import('node:os');
-  const {join} = await import('node:path');
-  const {execFileSync} = await import('node:child_process');
-  const {buffer} = await import('node:stream/consumers');
-  const root = await mkdtemp(join(tmpdir(),'k7-artist-'));
-  t.after(()=>rm(root,{recursive:true,force:true}));
-  const path = join(root,'apple-902.flac');
-  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','anullsrc=d=33',path]);
-  const rows = ['Single','Album'].map((collectionName,i)=>({kind:'song',trackName:'Song',artistName:'Artist',
-    trackId:901+i,collectionName,trackTimeMillis:33000+i*30}));
-  const lookup = t.mock.method(globalThis,'fetch',async()=>Response.json({results:rows}));
-  const list = await resolveCollection(collectionRequest('https://music.apple.com/fr/artist/123421'));
-  assert.equal(list.tracks.length,1);
-  lookup.mock.mockImplementation(()=>assert.fail('audio request outside the library'));
-  const player = new PublicAudio('stub',root);
-  const track = player.fromCatalog(list.tracks[0]);
-  assert.deepEqual(await buffer(track.openSource(t.signal)),await readFile(path));
-  assert.equal(lookup.mock.callCount(),1);
 });

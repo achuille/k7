@@ -23,9 +23,9 @@ Paste a YouTube Music link into `/play` to see its title. If the link includes a
 
 Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. K7 keeps the displayed song metadata for one minute. If a selected album is unavailable or incomplete, K7 checks the other catalog for the same edition. It keeps the original list if the known tracks don’t match in order.
 
-Apple Music and Deezer links supply track lists and metadata. Albums keep disc and track order. Artist links import up to ten distinct songs, keeping alternate single and album IDs for the same recording.
+Apple Music and Deezer links supply track lists and metadata. Albums keep disc and track order. Artist links import up to ten distinct songs.
 
-K7 chooses a source for each recording. One album or playlist can use local files, YouTube Music, other matching uploads, Bandcamp and SoundCloud. K7 checks the artist, title, edition and running time. A greyed-out public entry with enough metadata can still be found elsewhere. Private items, podcast episodes and timed cuts keep their original source.
+K7 chooses a source for each recording. One album or playlist can use YouTube Music, other matching uploads, Bandcamp and SoundCloud. K7 checks the artist, title, edition and running time. A greyed-out public entry with enough metadata can still be found elsewhere. Private items, podcast episodes and timed cuts keep their original source.
 
 During playback K7 checks and buffers the next two tracks. Moving, clearing or skipping entries updates the buffers. If the first response cannot be decoded, K7 tries another copy. If all sources fail, the remaining tracks keep playing.
 
@@ -64,12 +64,6 @@ Library searches refresh on demand, with a one-minute cache. Choose an **action*
 
 Settings use the upstream keys, including `prefer_audio_quality`, `filter_ai_music`, `ai_blocklist` and `ai_blocklist_url`. Profile options include `auth_user`, `brand_account`, `sync_uploads`, `report_history` and `cookie_playback_fallback`. Uploads and cookie playback require the primary personal account. See [upstream configuration](https://github.com/sproft/ytmusic-free-provider#authentication-optional).
 
-## Local recordings
-
-K7 checks your own files first. Set `MUSIC_LIBRARY` to a dedicated folder, or use the `music` folder in K7’s Home Assistant app configuration. Albums can keep their `Artist/Album/06 Title.flac` layout. K7 verifies the artist, album, title and duration. A subscription entry alone supplies no local audio.
-
-You can also put files named by track ID at the root, such as `apple-1703895346.flac`, `spotify-<track-id>.mp3`, `deezer-<track-id>.m4a` or `youtube-<video-id>.flac`. K7 accepts WAV and Ogg too. It checks the duration and ignores symbolic links.
-
 ## Run locally
 
 Install Node.js 22.12+, FFmpeg, curl and Python 3.14. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
@@ -82,7 +76,7 @@ npm ci
 cp .env.example .env
 ```
 
-Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file path to keep remembered recordings after a restart. On first launch, K7 prints an invite link that requests Administrator access. Review the permissions before inviting it.
+Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file path to remember working source links after a restart. On first launch, K7 prints an invite link that requests Administrator access. Review the permissions before inviting it.
 
 Run `npm test` to check playback and commands offline. After building, `node --test test/ytm.integration.mjs` checks the Python stream and trimming with local synthetic audio. `python test/provider-library.py` tests library edits with a mock account. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
 

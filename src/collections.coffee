@@ -104,10 +104,9 @@ artistTracks = (songs,country) ->
     prior = distinct.find (other) ->
       other.catalogUrl is track.catalogUrl or (other.title is track.title and other.artist is track.artist and other.explicitness is song.trackExplicitness and
         Math.abs(other.duration-track.duration) <= 1)
-    if prior
-      (prior.alternates ?= []).push track unless prior.catalogUrl is track.catalogUrl
-    else if distinct.length < 10
-      distinct.push {...track,explicitness:song.trackExplicitness}
+    continue if prior
+    distinct.push {...track,explicitness:song.trackExplicitness}
+    break if distinct.length is 10
   distinct
 trackLink = (url) -> try identifyExternalLink url
 script = (html, pattern) ->

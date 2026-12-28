@@ -293,7 +293,7 @@ test('one CLI attempt on direct failure and no switch after a partial track',asy
 
 import {frames as pcmFrames} from '../dist/audio.js';
 import {FRAME_BYTES} from '../dist/mixer.js';
-test('only initial digital zeros are shortened, never a quiet onset, pause or local file',async()=>{
+test('only initial digital zeros on YouTube are shortened, preserving quiet onsets and pauses',async()=>{
   const silent=Buffer.alloc(FRAME_BYTES);
   const quiet=Buffer.from(silent);
   quiet.writeInt16LE(1,FRAME_BYTES-2);
@@ -305,8 +305,8 @@ test('only initial digital zeros are shortened, never a quiet onset, pause or lo
   const first=frames=>Array.fromAsync(pcmFrames(frames,1,{sourcePage:lips.url},60));
   assert.deepEqual(await first([...Array(49).fill(silent),...music]),music);
   assert.deepEqual(await first([...Array(64).fill(silent),...music]),[...Array(4).fill(silent),...music]);
-  const local=[silent,silent,silent,...music];
-  assert.deepEqual(await trim(local,'file:///song.wav'),local);
+  const intro=[silent,silent,silent,...music];
+  assert.deepEqual(await trim(intro,'https://soundcloud.com/artist/song'),intro);
 });
 
 test('a prediction only reads the intro, playback continues at the exact next byte', async t=>{

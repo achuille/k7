@@ -88,7 +88,7 @@ test('each public playlist item can independently leave the original provider',a
     if(item.video===song.video)return Readable.from(['provider']);
     throw Error('blocked');
   });
-  const audio=new PublicAudio('stub',null,null,provider);
+  const audio=new PublicAudio('stub',provider);
   audio.recordings=async()=>[];
   audio.catalogs=[async item=>[{...item,url:'other'}]];
   audio.openResolved=(url,signal,describe)=>{

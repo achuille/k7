@@ -10,7 +10,6 @@ coverage/
 *.local
 *.local.json
 catalog.json
-music/
 discord_token
 options.json
 .DS_Store

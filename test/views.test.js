@@ -128,6 +128,63 @@ test('repeated playback notifications do not edit an unchanged card or suppress 
   assert.equal(edits[2].files,undefined);
 });
 
+test('one album needs one artwork upload per Discord message, including brief gaps between tracks',async t=>{
+  const s=example(),p=s.panel,edits=[];
+  const art='https://example.invalid/record.jpg';
+  const data=Buffer.from('GIF89a');
+  p.message.edit=async payload=>{edits.push(payload);return p.message;};
+  const load=t.mock.method(p,'loadCover',track=>{
+    p.coverRequest=new AbortController();
+    p.cover={data,source:track.cover,name:'k7-'+track.id+'.gif'};
+  });
+  t.after(()=>{clearTimeout(p.timer); clearTimeout(p.tick);});
+  for(let n=1;n<=12;n++){
+    s.current=undefined;
+    p.update();
+    s.current={id:'t'+n,name:'Track '+n,cover:art};
+    p.update(true);
+    await p.render();
+  }
+  assert.equal(edits.length,12);
+  assert.equal(edits.filter(e=>e.files).length,1);
+  assert.equal(load.mock.callCount(),1);
+  assert.ok(edits.every(e=>e.embeds[0].thumbnail.url==='attachment://k7-t1.gif'));
+  assert.equal(p.payload(true).files.length,1);
+  s.current={id:'other',name:'New record',cover:art+'?different'};
+  p.update(true);
+  await p.render();
+  assert.equal(edits.at(-1).files[0].name,'k7-other.gif');
+  s.current={id:'missing',name:'No artwork'};
+  s.player.state.status='paused';
+  p.update(true);
+  await p.render();
+  assert.equal(edits.at(-1).embeds[0].thumbnail,undefined);
+  assert.deepEqual(edits.at(-1).attachments,[]);
+});
+
+test('a replacement message without attachment permission falls back to one text-only player',async t=>{
+  const s=example(),p=s.panel,posts=[];
+  t.after(()=>{clearTimeout(p.timer);clearTimeout(p.tick);});
+  const source='https://example.invalid/same-art.jpg';
+  p.uploaded={source,data:Buffer.from('GIF89a'),name:'k7-before.gif'};
+  s.current.cover=source;
+  p.message.delete=async()=>{};
+  p.channel.send=async payload=>{
+    posts.push(payload);
+    if(payload.files)throw Object.assign(Error('no attachments'),{code:50013});
+    return {id:'replacement'};
+  };
+  t.mock.method(p,'loadCover',()=>assert.fail('should not render art again'));
+  p.bump(true);
+  await p.render();
+  await p.render();
+  assert.equal(posts.length,2);
+  assert.equal(posts[0].files.length,1);
+  assert.equal(posts[1].files,undefined);
+  assert.equal(posts[1].embeds[0].thumbnail,undefined);
+  assert.equal(p.message.id,'replacement');
+});
+
 test('the live player offers albums directly and a temporary wait does not look permanent',()=>{
   const s=example(),p=s.panel;
   const actions=()=>p.payload().components.flatMap(row=>row.components);

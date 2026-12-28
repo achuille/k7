@@ -4,6 +4,7 @@ import {Mixer} from './mixer.js'
 import {openAudio, crossfade} from './audio.js'
 import {QUEUE_LIMIT} from './collections.js'
 import {within, searchResumeAt} from './discovery.js'
+import {cancelRequests} from './requests.js'
 
 HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration']
 held = (entry) -> Boolean entry?.batch?.held
@@ -53,8 +54,33 @@ export class MusicSession
           Object.assign resource.metadata,problemCode:'K7_SHORT',problem:failureText.get('K7_SHORT')
         return @finish resource.metadata, (if drained and previous isnt 'buffering' then 'finished' else 'recording')
       return unless status is 'playing'
+      return if @emptyRoom and @pauseForAbsence()
       @firstAudioAt ?= performance.now()
       @prime()
+
+  pauseForAbsence: ->
+    return false unless @current and @player.state.status is 'playing'
+    @pausedForAbsence = @current if @player.pause()
+  waitForAudience: ->
+    @idleTimer ?= setTimeout((=>
+      @idleTimer = undefined
+      if @hasAudience() then @audienceChanged() else @close()
+    ),120000).unref()
+  audienceChanged: ->
+    return if @closed
+    @emptyRoom = not @hasAudience()
+    if @emptyRoom
+      clearTimeout @retryTimer
+      @pauseForAbsence()
+      @waitForAudience()
+    else
+      clearTimeout @idleTimer
+      @idleTimer = undefined
+      resume = @current and @current is @pausedForAbsence
+      @pausedForAbsence = undefined
+      @player.unpause() if resume
+      @advance() unless @current
+    @changed()
 
   # One deadline across all steps of a handshake, even if Discord keeps changing states.
   watchVoice: =>
@@ -163,7 +189,9 @@ export class MusicSession
     @queueChanged()
   enqueue: (track, notify, next = false) -> @enqueueMany [track], notify, next
   moveNext: (id) -> @remove id, true
-  clearQueue: -> Boolean(@queue.splice(0).length) and @queueChanged()
+  clearQueue: ->
+    pending = cancelRequests this
+    (@queue.splice(0).length > 0 or pending) and @queueChanged()
   queueChanged: ->
     @failure = undefined unless @queue.length
     @queue.sort activeFirst if @queue.some held
@@ -203,11 +231,13 @@ export class MusicSession
 
   advance: ->
     return if @closed or @current
-    clearTimeout @idleTimer
     clearTimeout @retryTimer
+    return @waitForAudience() if @emptyRoom
+    clearTimeout @idleTimer
+    @idleTimer = undefined
     if not @queue.length or held @queue[0]
       @scheduleRetry()
-      @idleTimer = setTimeout((=> @close() unless @hasAudience()), 120000) unless @hasAudience()
+      @waitForAudience() unless @hasAudience()
       return
     track = @queue.shift()
     track.problem = track.problemCode = track.retryAt = track.issue = undefined
@@ -220,7 +250,7 @@ export class MusicSession
       await @waitForVoice signal unless @connection.state.status is Voice.Ready
       return if signal.aborted or @current isnt track
       @player.play resource
-      await entersState @player, 'playing', deadline unless @player.state.status is 'playing'
+      await entersState @player, 'playing', deadline if @player.state.status is 'buffering'
     catch
       return if signal.aborted or @current isnt track
       track.problem = if @connection.state.status is Voice.Ready then 'Playback timed out' else 'Voice connection failed'
@@ -288,7 +318,7 @@ export class MusicSession
           @queue.sort activeFirst
           @takeIntro() if @prepared?.metadata.batch is batch
       else batch.failures = 0
-    Object.assign this, current: undefined, failure: problem
+    Object.assign this, current: undefined, pausedForAbsence:undefined, failure: problem
     @controller.abort()
     if seamless then @advance()
     else
@@ -302,7 +332,8 @@ export class MusicSession
   skip: -> @finish @current, 'skipped'
   close: =>
     return if @closed
-    Object.assign this, closed: true, current: undefined
+    Object.assign this, closed: true, current: undefined, pausedForAbsence:undefined
+    cancelRequests this
     clearTimeout @voiceTimer
     clearTimeout @rejoinTimer
     clearTimeout @idleTimer

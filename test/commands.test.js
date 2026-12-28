@@ -60,8 +60,31 @@ async function offlineBot(t) {
     guilds:{cache:new Map()},generateInvite:()=> 'offline',
     application:{id:'test',client:{rest:{get:async()=>[]}},commands:{create:async()=>{}}}
   });
-  return offline = {sessions,handleCommand};
+  return offline = {client,sessions,handleCommand};
 }
+
+test('a late voice event for a previous room cannot close a new session',async t=>{
+  const {client,sessions}=await offlineBot(t);
+  const {Events}=await import('discord.js');
+  const previous=client.user;
+  client.user={id:'bot'};
+  t.after(()=>{client.user=previous});
+  const guild={id:'server'};
+  const calls=[];
+  sessions.set(guild.id,{channelId:'new',close:()=>calls.push('closed'),audienceChanged:()=>calls.push('audience')});
+  const event=(id,from,to)=>client.emit(Events.VoiceStateUpdate,{guild,id,channelId:from},{guild,id,channelId:to});
+  event('bot','old',null);
+  event('listener','other',null);
+  event('listener','new','new');
+  assert.deepEqual(calls,[]);
+  event('listener','new',null);
+  event('listener',null,'new');
+  assert.deepEqual(calls,['audience','audience']);
+  event('bot','new','elsewhere');
+  assert.equal(calls.at(-1),'closed');
+  event('bot','new',null);
+  assert.equal(calls.filter(c=>c==='closed').length,2);
+});
 
 test('play takes the title first and never queues a default or a recent track', async t => {
   const [query, position] = commands.get('play').options;

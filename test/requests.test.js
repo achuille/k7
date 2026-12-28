@@ -81,3 +81,38 @@ test('slow link captions never hold up a later queue operation', async()=>{
   } finally {caption.resolve('Track one')}
   assert.deepEqual(await Promise.all([first,second]),['Track one',2]);
 });
+
+test('a lookup ignoring cancellation cannot hold the next request or enqueue its late answer',async t=>{
+  const session={}, seen=[];
+  const gate=Promise.withResolvers();
+  let signal;
+  const first=inRequestOrder(session,s=>{signal=s;return gate.promise},v=>seen.push(v),40);
+  const second=inRequestOrder(session,()=>2,v=>seen.push(v));
+  const failure=assert.rejects(first,{name:'TimeoutError'});
+  const fallback=setTimeout(()=>gate.resolve(1),450);
+  t.after(()=>clearTimeout(fallback));
+  await Promise.all([failure,second]);
+  assert.ok(signal.aborted);
+  gate.resolve(1);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(seen,[2]);
+  assert.equal(session.pendingMusic,undefined);
+});
+
+test('clearing while a request is loading cancels the entire pending batch and accepts new requests',async()=>{
+  const {MusicSession}=await import('../dist/session.js');
+  const s=Object.assign(Object.create(MusicSession.prototype),{queue:[],queueChanged:()=>true});
+  const gate=Promise.withResolvers(),seen=[];
+  const add=lookup=>inRequestOrder(s,lookup,v=>seen.push(v));
+  const a=assert.rejects(add(()=>gate.promise),{name:'AbortError'});
+  const b=assert.rejects(add(()=>2),{name:'AbortError'});
+  await new Promise(resolve=>setImmediate(resolve));
+  try{
+    assert.ok(s.clearQueue());
+    await add(()=>3);
+    await Promise.all([a,b]);
+    assert.equal(s.clearQueue(),false);
+  }finally{gate.resolve(1)}
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(seen,[3]);
+});

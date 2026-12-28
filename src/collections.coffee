@@ -1,11 +1,14 @@
 import {readFileSync} from 'node:fs'
+import {albumText} from './albums.js'
 import {songInfo} from './youtube.js'
-import {librarySearch,searchCatalog,cachedSong,otherCatalog,equivalent} from './catalog-search.js'
+import {librarySearch,searchCatalog,cachedSong,otherCatalog,pendingEdition,equivalent} from './catalog-search.js'
 export {librarySearch}
 import {LRUCache} from 'lru-cache'
+import {sharedMetadata} from './metadata.js'
 import {bandcampPage, run} from './bandcamp.js'
 import {fetchJson, isHttps, within} from './discovery.js'
 cache = new LRUCache max: 24, ttl: 90000
+details = new LRUCache max: 250, ttl: 60000
 export QUEUE_LIMIT = 200
 
 export identifyExternalLink = (input) ->
@@ -74,7 +77,7 @@ export collectionRequest = (input) ->
     return {provider:'deezer',kind:match[1],value:match[2],url}
   list = searchParams.get 'list'
   if /^[\w-]{2,100}$/.test(list or '') and /^(?:(?:www|music|m)\.)?youtube\.com\/(playlist|watch)$/.test(key)
-    return {provider: 'extractor', value: "https://www.youtube.com/playlist?list=#{list}"} if prefix or key.endsWith('/playlist')
+    return {provider: 'extractor', value: "https://www.youtube.com/playlist?list=#{list}"} if prefix or key.endsWith('/playlist') or not searchParams.has('v')
   throw Error 'Use a supported album or playlist link.' if prefix
 
 fetchHtml = (url, signal, redirect = 'manual') ->
@@ -176,7 +179,7 @@ load = ({provider, kind, value, country, url}, signal) ->
       artist = provider is 'apple artist'
       limit = if artist then 30 else QUEUE_LIMIT + 1
       rows = await apple 'lookup', {id: value, country, entity: 'song', limit}, signal
-      songs = rows.filter (t) -> t.kind is 'song'
+      songs = rows.filter (t) -> t.kind is 'song' and t.artistName and t.trackName
       return {name:rows[0]?.artistName, tracks:artistTracks(songs,country)} if artist
       songs.sort (a, b) -> a.discNumber - b.discNumber or a.trackNumber - b.trackNumber
       tracks = for t in songs[...limit]
@@ -191,8 +194,12 @@ load = ({provider, kind, value, country, url}, signal) ->
 
 loadCollection = (request,signal) ->
   key = JSON.stringify request
+  signal.throwIfAborted()
   return hit if hit = cache.get key
+  sharedMetadata key,signal,(scope) -> readCollection request,key,scope
+readCollection = (request,key,signal) ->
   {name, artist, tracks, total} = await load request, signal
+  signal.throwIfAborted()
   throw Error 'No public tracks found.' unless tracks?.length
   throw Error 'Collection exceeds the 200-track limit.' if tracks.length > QUEUE_LIMIT or Number(total) > QUEUE_LIMIT
   kind = request.kind or request.provider.split(' ').at(-1)
@@ -200,8 +207,24 @@ loadCollection = (request,signal) ->
     t.album = name for t in tracks
     artist ?= tracks[0].artist
   result = {kind,artist,name: name or 'Collection', tracks, url: request.url or request.value, total: Number(total) or tracks.length}
-  cache.set key, result
+  if kind is 'album' and result.total > tracks.length
+    cache.set key,result,{ttl:10000}
+  else cache.set key,result
   result
+
+# Accept a complete listing only if the existing songs are a subsequence
+# of the same edition. Never splice individual tracks across catalogs.
+completeEdition = (partial,full) ->
+  return false unless full.total is partial.total and full.tracks.length is partial.total
+  key = (text) -> text and (albumText(text) or text)
+  return false unless key(full.artist) is key(partial.artist) and key(full.name) is key(partial.name)
+  index = 0
+  for track in full.tracks
+    expected = partial.tracks[index]
+    continue unless key(track.artist) is key(expected.artist) and key(track.title) is key(expected.title)
+    continue if track.duration and expected.duration and Math.abs(track.duration-expected.duration)>3
+    return true if ++index is partial.tracks.length
+  false
 
 export resolveCollection = (request, signal = AbortSignal.timeout(12000), preferred) ->
   if request.provider.endsWith ' search'
@@ -213,21 +236,46 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000), prefer
     primary = collectionRequest match.url
   else
     primary = request
-    alternate = otherCatalog request.url
-    return loadCollection(primary,signal) unless alternate
+  counterpart = (scope) ->
+    return known if known = otherCatalog primary.url
+    return pendingEdition(primary.url,scope) unless match
+    # The first response can arrive while the second search is still running.
+    more = await searchCatalog kind, request.value, scope, true
+    more.find((hit) -> equivalent match,hit)?.url
   try
-    return await loadCollection primary,within(3500,signal)
+    deadline = if match or otherCatalog(primary.url) then within(3500,signal) else signal
+    result = await loadCollection primary,deadline
   catch err
     signal.throwIfAborted()
     throw err if /200-track limit/.test err.message
-    if match
-      hits = await searchCatalog kind, request.value, signal, true
-      alternate = hits.find((hit) -> equivalent match,hit)?.url
+    alternate = await counterpart signal
+    signal.throwIfAborted()
     throw err unless alternate
-    loadCollection collectionRequest(alternate),signal
+    return loadCollection collectionRequest(alternate),signal
+  return result unless result.kind is 'album' and result.tracks.length < result.total
+  try
+    check = within 1400,signal
+    if alternate = await counterpart check
+      full = await loadCollection collectionRequest(alternate),check
+      return full if completeEdition result,full
+  catch then signal.throwIfAborted()
+  result
 
-export catalogSong = ({service, country, id, url}, signal) ->
-  return {...cached} if cached = cachedSong url
+lookupDetails = (key,signal,lookup) ->
+  signal.throwIfAborted()
+  return {...cached} if cached = details.get key
+  result = await sharedMetadata key,signal,(scope) ->
+    data = await lookup scope
+    scope.throwIfAborted()
+    details.set key,data if data?.name and data.title
+    data
+  {...result} if result
+
+export catalogSong = (link, signal = AbortSignal.timeout(6500)) ->
+  signal.throwIfAborted()
+  return {...cached} if cached = cachedSong link.url
+  lookupDetails "song:#{link.url}",signal,(scope) -> readSong link,scope
+readSong = ({service, country, id, url}, signal) ->
   if service is 'Deezer'
     track = await fetchJson "https://api.deezer.com/track/#{id}",signal
     return unless String(track.id) is id and track.title and track.artist?.name and track.duration
@@ -240,12 +288,14 @@ export catalogSong = ({service, country, id, url}, signal) ->
   song = rows?.find (row) -> String(row.trackId) is id
   appleItem(song, url) if song?.trackName and song.artistName
 
-export pageTitle = ({service, url}, signal = AbortSignal.timeout(1800)) ->
+export pageTitle = (link, signal = AbortSignal.timeout(1800)) ->
+  url = link.url.replace 'https://music.youtube.com/', 'https://www.youtube.com/'
+  lookupDetails "caption:#{url}",signal,(scope) -> readCaption {...link,url},scope
+readCaption = ({service, url}, signal) ->
   if service is 'Bandcamp'
     {artist, current:{title}} = await bandcampPage url, signal
     return {artist,title,name:[artist,title].filter(Boolean).join(' — ')} if title
   endpoint = {YouTube:'www.youtube.com', 'YouTube Music':'www.youtube.com', SoundCloud:'soundcloud.com', Vimeo:'vimeo.com/api'}[service]
   return unless endpoint
-  url = url.replace 'https://music.youtube.com/', 'https://www.youtube.com/'
   {title, author_name} = await fetchJson new URL("https://#{endpoint}/oembed?#{new URLSearchParams({url, format: 'json'})}"), signal
-  songInfo({title,artist:author_name},url) if title
+  songInfo({title,artist:author_name},url) if typeof title is 'string' and title.trim()

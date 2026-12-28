@@ -1,4 +1,5 @@
 import {LRUCache} from 'lru-cache'
+import {sharedMetadata} from './metadata.js'
 import {fetchJson, normalize, plainTitle, primaryArtist, recordingMatch, within} from './discovery.js'
 
 # Search artists' own pages. The page supplies the length, checked before playback.
@@ -14,7 +15,8 @@ api = (text,filter,signal) ->
 # Releases missing from the two main catalogs. Only an artist's own page is accepted.
 ALBUM = /^https:\/\/([a-z\d-]+)\.bandcamp\.com\/album\/[\w%-]{1,180}$/
 export bandcampAlbums = (term,signal) ->
-  (await api term,'a',signal).flatMap ({band_name,name,item_url_path},rank) ->
+  rows = await sharedMetadata "albums:#{term.toLowerCase()}",signal,(scope) -> api term,'a',scope
+  rows.flatMap ({band_name,name,item_url_path},rank) ->
     site = ALBUM.exec(item_url_path or '')?[1]
     owner = squash band_name
     # The listener has to name the artist, since any page can reuse an album title.

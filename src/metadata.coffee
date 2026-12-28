@@ -1,0 +1,38 @@
+import {addAbortListener} from 'node:events'
+
+# Some clients keep waiting after an abort. Release the caller even if the
+# underlying promise settles late, and always remove the abort listener.
+export interruptible = (signal,work,onAbort) ->
+  return work() unless signal
+  signal.throwIfAborted()
+  cancelled = Promise.withResolvers()
+  listener = addAbortListener signal, ->
+    cancelled.reject signal.reason
+    onAbort?()
+  try
+    # Observe the operation now, even when cancellation and rejection coincide.
+    action = new Promise (resolve) -> resolve work()
+    return await Promise.race [cancelled.promise,action]
+  finally listener[Symbol.dispose]()
+
+# Share only public metadata. Each listener keeps an independent deadline.
+# Never store voice state, live media streams or a rejected result here.
+pending = new Map()
+export sharedMetadata = (key,signal,load) ->
+  signal?.throwIfAborted()
+  unless job = pending.get key
+    job = {users:0,controller:new AbortController()}
+    pending.set key,job
+    job.result = Promise.resolve().then(->
+      job.controller.signal.throwIfAborted()
+      load job.controller.signal
+    ).finally ->
+      pending.delete key if pending.get(key) is job
+  job.users++
+  # Detach synchronously so an immediate retry cannot inherit a cancelled
+  # job. Successful and failed jobs remove themselves above on settlement.
+  release = ->
+    if --job.users is 0 and pending.get(key) is job
+      pending.delete key
+      job.controller.abort()
+  await interruptible signal,(-> job.result),release

@@ -23,7 +23,7 @@ export class VoicePanel
     request = @coverRequest = new AbortController()
     data = await discFor(track,AbortSignal.any([request.signal,AbortSignal.timeout(10500)])).catch(->)
     return if request.signal.aborted or not data or @session.current isnt track
-    @cover = {data,name:"k7-#{track.id}.gif"}
+    @cover = {data,name:"k7-#{track.id}.gif",source:track.cover}
     @update()
   loadLinks: (issue) ->
     return unless issue?.artist and issue.title and issue.duration and not issue.links
@@ -35,9 +35,12 @@ export class VoicePanel
     [@bumpTimer,@returnTimer].forEach(clearTimeout) if closed
     if closed or @entry isnt current
       @coverRequest?.abort()
-      @coverRequest = @cover = undefined
+      @coverRequest = @coverFailed = undefined
+      # Discord keeps attachments on edits. A short gap between songs may
+      # clear the current entry while the same message still carries the GIF.
+      @cover = if not closed and current?.cover and @uploaded?.source is current.cover then @uploaded
       @entry = current
-    @loadCover current if not closed and current and not @coverRequest and player.state.status is 'playing'
+    @loadCover current if not closed and current and not (@cover or @coverRequest or @coverFailed) and player.state.status is 'playing'
     return @dirty = true if @running
     clearTimeout @timer if immediate
     @timer = setTimeout(@render,(if immediate or not @message then 0 else 150)) if immediate or not @timer
@@ -78,7 +81,9 @@ export class VoicePanel
       previous?.delete().catch(->) if replace
     catch err
       return if session.closed
-      if cover and @cover is cover and err.code in [40005,50013,50035] then @cover = undefined
+      if cover and @cover is cover and err.code in [40005,50013,50035]
+        @cover = undefined
+        @coverFailed = true
       else if err.code is 10008 and not replace then @message = undefined
       else
         console.warn 'K7 panel unavailable.',err.code or err.name

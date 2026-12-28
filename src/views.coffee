@@ -31,6 +31,7 @@ export playerCard = (panel) ->
   retryText = retryLabel(panel.session,queue[0]) if held and not t and not pendingMusic
   [state,color] = switch
     when joining then ['Connecting',0x5865f2]
+    when panel.session.emptyRoom then ['Waiting for listeners',0xf3b754]
     when paused then ['Paused',0xf3b754]
     when playing then [(if rebuffering then 'Buffering' else 'Now playing'),0xff501e]
     when t or pendingMusic then [(if t and not t.resolving then 'Loading' else 'Searching'),0x5865f2]

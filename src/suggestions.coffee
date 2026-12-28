@@ -1,6 +1,6 @@
 import {LRUCache} from 'lru-cache'
 import {scheduler} from 'node:timers/promises'
-import {identifyExternalLink,librarySearch} from './collections.js'
+import {collectionRequest,identifyExternalLink,librarySearch,pageTitle} from './collections.js'
 import {songMatches,cachedSong,searchCatalog} from './catalog-search.js'
 import {albumText,rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
@@ -100,7 +100,24 @@ export exactChoice = (q) ->
   [top] = await mixedChoices q
   if top?.album then (top.value if top.exact) else exactSong q,top?.value
 
+linkChoice = (input) ->
+  try
+    list = collectionRequest(input)?.value
+    if list?.startsWith('https://www.youtube.com/playlist?list=')
+      return [] if list.length>100
+      link = {service:'YouTube',url:list}
+    else
+      link = identifyExternalLink input
+      return [] unless link.service in ['YouTube','YouTube Music']
+  catch then return []
+  caption = await pageTitle(link,AbortSignal.timeout(650)).catch(->)
+  label = if list then 'Playlist' else link.service
+  title = if caption and caption.artist is caption.title then caption.title else caption?.name
+  name = title?.replace(/[\r\n\t]+/g,' ') or new URL(link.url).searchParams.get(if list then 'list' else 'v')
+  [{name:clip("#{label} · #{name}",100),value:link.url}]
+
 export suggestions = (guild,value,current = (-> true),mixed=false) ->
+  return linkChoice(value.trim()) if mixed and /^(?:playlist\s+)?https?:/i.test(value.trim())
   q = clip value.trim(),100
   if (m = /^(album|artiste?)\s+(.+)$/i.exec(q)) and not http.test(m[2])
     kind = m[1].toLowerCase().replace(/e$/,'')
@@ -136,7 +153,8 @@ export suggestions = (guild,value,current = (-> true),mixed=false) ->
 export autocomplete = (i,q,next,resolver) ->
   key = listener i
   latest.set key,turn = Symbol()
-  if q.length>=2 and not http.test(q) and not /^(album|playlist|artiste?)\s/i.test(q)
+  input = q.replace /^(album|playlist|artiste?)\s+/i,''
+  if q.length>=2 and input and not http.test(input)
     await scheduler.wait 120
   else await scheduler.yield()
   choices = []
@@ -153,6 +171,6 @@ export autocomplete = (i,q,next,resolver) ->
   shownSongs.delete key
   if song = exactSong q,choices[0]?.value
     shownSongs.set key,{query:q,url:song}
-  unless choices[0]?.album
-    try resolver?.resolve (if http.test(q) then identifyExternalLink(q).url else choices[0]?.value),true
+  if not http.test(q) and not choices[0]?.album and selections.has(choices[0]?.value)
+    try resolver?.resolve choices[0].value,true
   i.respond ({name,value:(if next then 'play next '+value else value)} for {name,value} in choices when not next or value.length<=90)

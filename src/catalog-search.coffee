@@ -1,6 +1,7 @@
 import {albumText, albumInfo, rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
 import {LRUCache} from 'lru-cache'
+import {interruptible,sharedMetadata} from './metadata.js'
 import {fetchJson, normalize, fitsQuery, within, asksForClip, rankSongs, MAX_SECONDS} from './discovery.js'
 
 # Retain only catalog metadata and cover art. Construct listening links from validated IDs.
@@ -10,6 +11,13 @@ tracks = new LRUCache max:500,ttl:60000
 export cachedSong = (url) -> tracks.get url
 editions = new LRUCache max:400,ttl:120000
 export otherCatalog = (url) -> editions.get url
+export pendingEdition = (url,signal) ->
+  return unless url
+  # A click carries just a URL, even while the other store is still answering.
+  for job from pending.values() when job.kind is 'album' and job.rows.some((row) -> row.url is url)
+    await interruptible signal, -> job.done
+    return otherCatalog url
+  return
 export equivalent = (a,b) ->
   return false unless a.key is b.key and a.apple isnt b.apple
   return false if a.count and b.count and a.count isnt b.count
@@ -25,6 +33,9 @@ rememberEditions = (hits,ttl) ->
 EDITION_WORDS = /\s+(?:deluxe|expanded|remaster(?:ed)?|anniversary|edition|version)\b/gi
 appleFields = {artist:'musicArtist',album:'album',track:'song'}
 lookup = (kind,term,apple,signal) ->
+  key = JSON.stringify ['search',kind,term.toLowerCase(),apple]
+  sharedMetadata key,signal,(scope) -> queryStore kind,term,apple,scope
+queryStore = (kind,term,apple,signal) ->
   if apple
     params = new URLSearchParams {term,country:'fr',entity:appleFields[kind],limit:20}
     {results} = await fetchJson new URL("https://itunes.apple.com/search?#{params}"),signal
@@ -81,7 +92,7 @@ ranked = (kind,term,rows) ->
 export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
   signal?.throwIfAborted()
   query = if kind is 'album' then albumText(term) else normalize(term)
-  key = "#{kind}:#{query}"
+  key = fullKey = "#{kind}:#{query}"
   return [] unless query and appleFields[kind]
   if hits = cache.get key
     return hits
@@ -98,7 +109,7 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
         seed = rankAlbums term,prior
         break if seed.length
     return seed if pending.size>=16
-    job = {rows:[],seed,grace:90,ready:Promise.withResolvers()}
+    job = {kind,rows:[],seed,grace:90,ready:Promise.withResolvers()}
     scope = AbortSignal.timeout 2200
     tasks = [true,false].map (apple) ->
       rows = await lookup kind,term,apple,scope
@@ -120,13 +131,18 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
           job.rows.push (await bandcampAlbums(term,scope).catch(-> []))...
       pending.delete key
       hits = ranked kind,term,job.rows
+      complete = results.every((r) -> r.status is 'fulfilled')
+      # Full searches broaden only on a miss. The same positive response
+      # from both stores is safe to reuse, unlike an older prefix suggestion.
+      target = if quick and complete and hits.length and not pending.has(fullKey) then fullKey else key
       # An edition that no store lists falls back to the usual one.
       job.seed = rankAlbums plain,job.rows if kind is 'album' and not hits.length and not seed.length and (plain = term.replace EDITION_WORDS,'') isnt term
       hits = job.seed unless hits.length
+      job.hits = hits
       if hits.length
-        ttl = if results.every((r) -> r.status is 'fulfilled') then 120000 else 10000
+        ttl = if complete then 120000 else 10000
         rememberEditions hits,ttl if kind is 'album'
-        cache.set key,hits,{ttl}
+        cache.set target,hits,{ttl}
       job.ready.resolve()
     pending.set key,job
   job.ready.resolve() if job.seed[0]?.score>=170
@@ -139,6 +155,7 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
     unless deadline.aborted
       timer = setTimeout timeout.resolve,job.grace unless waitForBoth
       await Promise.race [job.done,timeout.promise]
+    return job.hits if job.hits
     hits = ranked kind,term,job.rows
     if hits.length then hits else job.seed
   finally

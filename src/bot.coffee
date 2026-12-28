@@ -2,6 +2,7 @@ import { prepareDecoder } from './audio.js'
 import { ChannelType, Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js'
 import { joinVoiceChannel } from '@discordjs/voice'
 import { songMatches } from './catalog-search.js'
+import { within } from './discovery.js'
 import { PublicAudio } from './external.js'
 import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest, resolveCollection, catalogSong, pageTitle } from './collections.js'
 import { MusicSession } from './session.js'
@@ -29,7 +30,8 @@ missingVoicePermission = 'K7 needs permission to join and speak.'
 queueFull = 'Queue full. Remove a few tracks in Queue and try again.'
 requestExpired = 'Playback stopped. Use /play to start again.'
 friendlyError = (err,kind) ->
-  return 'Search is taking too long. Try again in a moment.' if err?.name in ['AbortError','TimeoutError']
+  return 'Request cancelled.' if err?.name is 'AbortError'
+  return 'Search is taking too long. Try again in a moment.' if err?.name is 'TimeoutError'
   switch err?.message
     when wrongChannel,missingVoicePermission,queueFull,requestExpired,'Paste a public playlist link.','Enter a song or artist (up to 200 characters).'
       err.message
@@ -38,6 +40,7 @@ friendlyError = (err,kind) ->
     when 'Album not found.' then 'Couldn’t find that album. Try the album name and artist or paste its link.'
     when 'Artist not found.' then 'Couldn’t find that artist. Check the name or paste a link.'
     when 'No public tracks found.','Collection unavailable.' then 'Couldn’t open that collection. Try another public link.'
+    when 'Invalid Music Assistant link.' then 'Paste a Music Assistant track or playlist link.'
     when 'Use a supported album or playlist link.','Use a link to one YouTube video.','Enter an HTTPS track link or a song title.','Use a YouTube, SoundCloud, Bandcamp, Vimeo, Spotify, Deezer or Apple Music track link.'
       'K7 can’t open that link. Try searching by name.'
     else
@@ -47,14 +50,15 @@ makeTrack = (text) ->
   external = identifyExternalLink text
   pinned = findCatalogTrack external,catalog
   audio.fromLink (if pinned then identifyExternalLink(pinned.permalink) else external),pinned or selectedSong(external.url)
-lookup = (q,preferred) ->
+lookup = (q,preferred,requestSignal) ->
+  requestSignal.throwIfAborted()
   if request = collectionRequest(q)
-    collection = await resolveCollection request,undefined,preferred
+    collection = await resolveCollection request,requestSignal,preferred
     tracks = for item,index in collection.tracks
       if item.artist and item.catalogUrl then audio.fromCatalog item,(collection if collection.kind is 'album'),index
       else {...makeTrack(item.url or item.name[...200]),name:item.name,catalogUrl:collection.url,duration:item.duration}
     return {collection,tracks}
-  signal = AbortSignal.timeout 6500
+  signal = within 6500,requestSignal
   if url q
     track = makeTrack q
   else
@@ -72,6 +76,7 @@ connect = ({guild,channel:output},channel) ->
   if (s = sessions.get guild.id) and not s.closed
     if s.channelId is channel.id
       s.panel.follow output
+      s.audienceChanged() if s.emptyRoom
       return s
     throw Error(wrongChannel) if s.current or s.queue.length or s.pendingMusic or s.hasAudience()
     s.close()
@@ -107,11 +112,11 @@ play = (i,modalNext,albumInput=false) ->
     s = connect i,voice.channel
     prepareDecoder() unless s.current
     s.panel.show()
-    findTracks = ->
+    findTracks = (signal) ->
       preferred = suggestedAlbum i,q
-      return lookup(q,preferred) if /^album /i.test(q)
+      return lookup(q,preferred,signal) if /^album /i.test(q)
       selected = preferred or suggestedSong(i,q) or await exactChoice(q)
-      lookup selected or q
+      lookup (selected or q),undefined,signal
     message = await inRequestOrder s,findTracks,({collection,tracks}) ->
       throw Error(requestExpired) if s.closed or voiceOf(i)?.channelId isnt s.channelId
       prefix = s.playLabel(next)+' · '
@@ -148,9 +153,9 @@ export handleCommand = (i) ->
   unless panelAction = i.customId?.startsWith('k7:') and (i.isMessageComponent() or i.isModalSubmit())
     return unless command = commands.get(action = cmd)
     if i.isAutocomplete()
-      {query,next} = parsePlayRequest i.options.getFocused(),true
+      try {query,next} = parsePlayRequest i.options.getFocused(),true
+      catch then return i.respond([])
       warm = cmd is 'play' and query.length>=3 and channel and not s?.current
-      prepareDecoder() if warm
       return autocomplete i,(if cmd is 'play' then query else "#{cmd} #{query}"),next,(audio.youtube if warm)
     return unless i.isChatInputCommand()
     return reply(i,'Server unavailable.') unless guild?.available
@@ -220,8 +225,9 @@ client.on Events.InteractionCreate,(i) -> handleCommand(i).catch (err) ->
   i[if i.deferred then 'editReply' else 'reply']('Command failed. Try again.').catch(->)
 client.on Events.VoiceStateUpdate,(before,after) ->
   return unless before.channelId isnt after.channelId and s = sessions.get after.guild.id
-  return s.close() if after.id is client.user.id and after.channelId isnt s.channelId
-  s.advance() if not s.current and s.channelId in [before.channelId,after.channelId]
+  return unless s.channelId in [before.channelId,after.channelId]
+  return s.close() if after.id is client.user.id and before.channelId is s.channelId
+  s.audienceChanged()
 client.on Events.Raw,({t,d}) ->
   s.voiceStatus.observe d.status if t is 'VOICE_CHANNEL_STATUS_UPDATE' and (s = sessions.get(d.guild_id))?.channelId is d.id
 client.on Events.GuildDelete,(guild) -> sessions.get(guild.id)?.close()

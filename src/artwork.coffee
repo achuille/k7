@@ -7,11 +7,15 @@ import {Agent,request} from 'undici'
 export renderDisc = (image, signal, youtube = false) ->
   size = if youtube then 'min(iw,ih)*if(between(a,1.30,1.36),0.75,1)' else 'min(iw,ih)'
   radius = 'hypot(X-79.5,Y-79.5)'
-  metal = for channel, i in ['r', 'g', 'b']
-    light = "170+45*cos(PI*ld(0))+38*cos(5*atan2(Y-80,X-80)+#{2*i})"
-    "#{channel}='st(0,#{radius});if(between(ld(0),16,74),#{channel}(X,Y),#{light})'"
-  filters = ["crop='#{size}':out_w,scale=150:150,format=gbrap,pad=160:160:5:5",
-    "geq=#{metal.join(':')}:a='255*between(#{radius},10,79)'"
+  # Preserve the cover art between an orange hub and a dark vinyl rim.
+  rim = for channel, i in ['r', 'g', 'b']
+    vinyl = [22,19,32][i]
+    hub = [255,84,41][i]
+    gold = [255,218,101][i]
+    edge = "if(between(ld(0),75,76),#{gold},#{vinyl}+24*pow(cos(atan2(Y-80,X-80)+0.7),10))"
+    "#{channel}='st(0,#{radius});if(lt(ld(0),14),#{hub},if(lt(ld(0),70),#{channel}(X,Y),#{edge}))'"
+  filters = ["crop='#{size}':out_w,scale=140:140,format=gbrap,pad=160:160:10:10",
+    "geq=#{rim.join(':')}:a='255*between(#{radius},7,79)'"
     'loop=47:1:0,setpts=N*0.08/TB,rotate=2*PI*n/48:c=none'
     'split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer']
   args = ['-n', '12', 'ffmpeg', '-v', 'error', '-threads', '1', '-filter_complex_threads', '1', '-protocol_whitelist', 'pipe',

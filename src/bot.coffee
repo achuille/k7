@@ -284,6 +284,9 @@ client.once Events.ClientReady,(ready) ->
     console.warn 'Command sync failed',code(err)
     setTimeout(sync,60000).unref()
   sync()
+  if ready.application.emojis
+    ready.application.emojis.fetch().then ((items) -> console.log 'K7 icons',items.filter((item) -> item.name.startsWith('k7_')).size),
+      (err) -> console.warn 'Using standard controls',code(err)
   if process.env.K7_YTM_WARM
     provider.call({op:'ready'}).then (version) -> console.log 'YouTube Music ready',version
     .catch -> console.warn 'YouTube Music unavailable'

@@ -81,7 +81,10 @@ export class VoicePanel
       previous?.delete().catch(->) if replace
     catch err
       return if session.closed
-      if cover and @cover is cover and err.code in [40005,50013,50035]
+      # An application emoji may have been deleted since startup.
+      if err.code is 50035 and not @plain and payload?.components.some((row) -> row.components.some((b) -> b.emoji?.id))
+        @plain = true
+      else if cover and @cover is cover and err.code in [40005,50013,50035]
         @cover = undefined
         @coverFailed = true
       else if err.code is 10008 and not replace then @message = undefined

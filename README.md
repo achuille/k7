@@ -1,8 +1,10 @@
+![K7, a black cat wearing orange headphones](brand/banner.png)
+
 # K7
 
 A self-hosted Discord music bot with a shared queue, automatic crossfades and volume leveling.
 
-![Jane Remover playing in K7 with Aphex Twin, Ninajirachi and underscores in the queue](docs/player.gif)
+![Illustrated preview of the player with a rotating record, a paw on the progress bar and seven controls](docs/player.gif)
 
 ## Play
 
@@ -80,10 +82,14 @@ Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file p
 
 Run `npm test` to check playback and commands offline. After building, `node --test test/ytm.integration.mjs` checks the Python stream and trimming with local synthetic audio. `python test/provider-library.py` tests library edits with a mock account. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
 
+## Player artwork
+
+To use the cat and headphones on your own bot, set the avatar and app icon to [icon.png](icon.png). The [profile banner](brand/banner.png) and [app cover](brand/cover.png) have separate crops.
+
+Upload the [button and status icons](brand/emoji) as application emojis in the Discord Developer Portal. Keep each filename without `.png`, including the `k7_` prefix. Restart K7 to load them. Missing icons fall back to standard controls. K7 never changes your Discord profile on startup.
+
 ## Home Assistant OS
 
 On amd64, copy a clean checkout into [`/local_apps/k7`](https://contributors.home-assistant.io/apps/first-app/), refresh the app store and install K7. Set `discord_token` in the app configuration, then start the app.
 
 K7 checks PyPI daily for a newer yt-dlp and switches after it starts correctly. Turn off `update_extractor` to keep the bundled version.
-
-[Twemoji](https://github.com/jdecked/twemoji) by Twitter and contributors · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · resized for the preview.

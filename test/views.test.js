@@ -204,3 +204,50 @@ test('the live player offers albums directly and a temporary wait does not look 
   assert.notEqual(p.payload().embeds[0].author.name,'Trying again soon');
   assert.match(queueCard(s,'queue',0,'other').embeds[0].description,/automatic retry/);
 });
+
+function brand(panel) {
+  const keys=['pause','skip','stop','play','add','next','queue','album','paw','cat','history','wave','waiting','retry','shuffle','clear','previous','forward','remove'];
+  const cache=keys.map((key,i)=>({name:'k7_'+key,id:String(1000000000000000000n+BigInt(i))}));
+  panel.channel.client={application:{emojis:{cache}}};
+  return key=>cache.find(e=>e.name==='k7_'+key);
+}
+
+test('the themed player keeps labels, actions and track links, with distinct playback states',()=>{
+  const s=example(),p=s.panel,plain=p.payload(),emoji=brand(p);
+  const card=p.payload(), buttons=c=>c.components.flatMap(r=>r.components);
+  assert.deepEqual(buttons(card).map(b=>[b.custom_id,b.label]),buttons(plain).map(b=>[b.custom_id,b.label]));
+  assert.deepEqual(buttons(card).map(b=>b.emoji),['pause','skip','stop','add','album','next','queue'].map(emoji));
+  assert.equal(card.embeds[0].color,0xff5429);
+  assert.equal(card.embeds[0].url,s.current.sourcePage);
+  assert.ok(card.embeds[0].description.includes('<:k7_paw:'+emoji('paw').id+'>'));
+  assert.ok(card.embeds[0].author.icon_url.includes(emoji('wave').id));
+  s.player.state.rebuffering=true;
+  assert.ok(p.payload().embeds[0].author.icon_url.includes(emoji('waiting').id));
+  s.player.state.status='paused';
+  assert.deepEqual(buttons(p.payload())[0].emoji,emoji('play'));
+  assert.equal(p.payload().embeds[0].color,0xfff9e6);
+  assert.equal(queueCard(s).embeds[0].color,0xffda65);
+  assert.ok(queueCard(s,'history').embeds[0].author.icon_url.includes(emoji('history').id));
+  assert.deepEqual(queueCard(s).components[0].components[0].emoji,emoji('cat'));
+});
+
+test('a removed emoji falls back to native controls without losing the attached disc',async t=>{
+  const s=example(),p=s.panel,posts=[];
+  t.after(()=>{clearTimeout(p.timer);clearTimeout(p.tick);});
+  brand(p);
+  s.player.state.status='paused';
+  p.entry=s.current;
+  p.cover={data:Buffer.from('GIF89a'),name:'art.gif'};
+  p.message.edit=async data=>{
+    posts.push(data);
+    if(data.components[0].components[0].emoji.id)throw Object.assign(Error('unknown emoji'),{code:50035});
+    return p.message;
+  };
+  await p.render();
+  await p.render();
+  assert.equal(posts.length,2);
+  assert.equal(posts[1].components[0].components[0].emoji.name,'▶️');
+  assert.equal(posts[1].embeds[0].author.icon_url,undefined);
+  assert.equal(posts[1].files[0].name,'art.gif');
+  assert.doesNotMatch(posts[1].embeds[0].description,/k7_paw/);
+});

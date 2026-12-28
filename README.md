@@ -15,7 +15,7 @@ Try `/play Jane Remover Revengeseekerz` and choose **Album**. If the song and al
 | `/play` | Ninajirachi iPod Touch |
 | `/album` | underscores Wallsocket |
 | `/artist` | Kraftwerk |
-| `/playlist` | A public Spotify, Apple Music, YouTube or SoundCloud link |
+| `/playlist` | A playlist name or a public Spotify, Apple Music, YouTube or SoundCloud link |
 
 To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
@@ -25,7 +25,9 @@ Album and artist searches check Apple Music and Deezer in parallel. Use an artis
 
 Apple Music and Deezer links supply track lists and metadata. Albums keep disc and track order. Artist links import up to ten distinct songs, keeping alternate single and album IDs for the same recording.
 
-K7 resolves each recording separately. It matches whole albums on YouTube Music first, then tries other verified uploads, the artist’s Bandcamp page and SoundCloud. Every copy must have the same artist, title, version and length. DRM-protected streams are skipped.
+K7 chooses a source for each recording. One album or playlist can use local files, YouTube Music, other matching uploads, Bandcamp and SoundCloud. K7 checks the artist, title, edition and running time. A greyed-out public entry with enough metadata can still be found elsewhere. Private items, podcast episodes and timed cuts keep their original source.
+
+During playback K7 checks and buffers the next two tracks. Moving, clearing or skipping entries updates the buffers. If the first response cannot be decoded, K7 tries another copy. If all sources fail, the remaining tracks keep playing.
 
 Once a recording has played in full, K7 remembers its page and skips the search next time. If YouTube refuses searches, K7 pauses them and asks the other sources first.
 
@@ -37,7 +39,7 @@ When the last listener leaves, K7 pauses for up to two minutes before disconnect
 
 ## YouTube Music
 
-Use `/ytm` to search YouTube Music directly. Choose a **type**, type a name or link into **query**, then select a result. **Item** lets you pick a track from a collection, an artist’s release, a radio suggestion, a podcast episode or a recommendation. With no item selected, K7 queues the album, playlist, radio or artist’s top ten. For a podcast, discography or recommendation shelf it opens the first result. **Position** works like `/play`. The usual 200-track limit applies.
+Use `/play`, `/album`, `/artist` or `/playlist` as usual. Source selection is automatic. For radio, podcasts, a discography or your library, choose the optional **type** on `/play` and select a result in **query**. **Item** lets you pick a track from a collection, an artist’s release, a radio suggestion, a podcast episode or a recommendation. With no item selected, K7 queues the album, playlist, radio or artist’s top ten. For a podcast, discography or recommendation shelf it opens the first result. **Position** works like `/play`. The usual 200-track limit applies.
 
 K7 runs [YouTube Music Free 1.7.1](https://github.com/sproft/ytmusic-free-provider/tree/4eda74e389523801e3f621aa2c691eda912a64c6) inside the app. Its Python code and [MIT license](provider/ytmusic_free/LICENSE) are in `provider/ytmusic_free`. K7 supplies the host interface, in-memory cache, Discord queue and FFmpeg decoder. No Music Assistant server or watcher is required. The provider uses unofficial APIs and its maintainers warn about account restrictions and breakage.
 
@@ -56,9 +58,9 @@ Public requests run anonymously. To enable personal features, place a private `y
 }
 ```
 
-Profiles are scoped to a Discord user ID. Add named profiles alongside `default` and choose **profile** before searching. Library, uploads, recommendations and `/ytm-library` use `default` when omitted. Other searches use the anonymous provider unless you specify a profile. Suggestions and library edits are private. Anything you queue is shared with the voice channel and appears on the player.
+Profiles are scoped to a Discord user ID. Add named profiles alongside `default` and choose **profile** before searching. Library, uploads, recommendations and library actions use `default` when omitted. Other searches use the anonymous provider unless you specify a profile. Suggestions and library edits are private. Anything you queue is shared with the voice channel and appears on the player.
 
-Library searches refresh on demand, with a one-minute cache. Use `/ytm-library` to add or remove a suggestion, or like or dislike a song. Leave **query** empty to act on the current provider song. Saved cuts are stored per profile in Home Assistant or at `K7_YTM_TRIMS` locally. YouTube itself saves the full song.
+Library searches refresh on demand, with a one-minute cache. Choose an **action** on `/play` before searching to add or remove a suggestion, or like or dislike a song. Enter `current` to act on the current YouTube Music selection. Saved cuts are stored per profile in Home Assistant or at `K7_YTM_TRIMS` locally. YouTube itself saves the full song.
 
 Settings use the upstream keys, including `prefer_audio_quality`, `filter_ai_music`, `ai_blocklist` and `ai_blocklist_url`. Profile options include `auth_user`, `brand_account`, `sync_uploads`, `report_history` and `cookie_playback_fallback`. Uploads and cookie playback require the primary personal account. See [upstream configuration](https://github.com/sproft/ytmusic-free-provider#authentication-optional).
 
@@ -66,7 +68,7 @@ Settings use the upstream keys, including `prefer_audio_quality`, `filter_ai_mus
 
 K7 checks your own files first. Set `MUSIC_LIBRARY` to a dedicated folder, or use the `music` folder in K7’s Home Assistant app configuration. Albums can keep their `Artist/Album/06 Title.flac` layout. K7 verifies the artist, album, title and duration. A subscription entry alone supplies no local audio.
 
-You can also put files named by track ID at the root, such as `apple-1703895346.flac`, `spotify-<track-id>.mp3` or `deezer-<track-id>.m4a`. K7 accepts WAV and Ogg too. It checks the duration and ignores symbolic links.
+You can also put files named by track ID at the root, such as `apple-1703895346.flac`, `spotify-<track-id>.mp3`, `deezer-<track-id>.m4a` or `youtube-<video-id>.flac`. K7 accepts WAV and Ogg too. It checks the duration and ignores symbolic links.
 
 ## Run locally
 

@@ -1,5 +1,5 @@
 import { provider } from './provider.js'
-import { editLibrary, lookupYtm, suggestYtm, youtubeRequest, lookupLink, ytmTrack } from './ytm.js'
+import { editLibrary, lookupYtm, searchYtm, suggestYtm, youtubeRequest, lookupLink, ytmTrack } from './ytm.js'
 import { prepareDecoder } from './audio.js'
 import { ChannelType, Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js'
 import { joinVoiceChannel } from '@discordjs/voice'
@@ -20,7 +20,7 @@ code = (err) -> err?.code ? err?.name
 delete process.env[key] for key in ['DISCORD_TOKEN','SOUNDCLOUD_CLIENT_ID','SOUNDCLOUD_CLIENT_SECRET']
 throw Error 'Missing DISCORD_TOKEN.' unless token = DISCORD_TOKEN?.trim()
 catalog = buildCatalog MUSIC_CATALOG_FILE
-audio = new PublicAudio()
+audio = new PublicAudio(undefined,undefined,undefined,provider)
 export sessions = new Map()
 export client = new Client intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildVoiceStates],allowedMentions:{parse:[],repliedUser:false}
 voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
@@ -57,17 +57,28 @@ makeTrack = (text) ->
 lookup = (q,preferred,requestSignal) ->
   requestSignal.throwIfAborted()
   if request = youtubeRequest(q)
-    if request.kind is 'track' and not request.trim and findCatalogTrack(identifyExternalLink(q),catalog)
-      return {tracks:[makeTrack(q)]}
+    if request.kind is 'track' and not request.trim
+      link = identifyExternalLink q
+      return {tracks:[makeTrack(q)]} if findCatalogTrack(link,catalog)
+      if (choice = selectedSong link.url)?.artist and choice.title and choice.duration
+        return {tracks:[audio.fromCatalog {...choice,externalUrl:link.url,catalogUrl:link.url,direct:{url:link.url,duration:choice.duration}}]}
     try return await lookupLink request,within(8500,requestSignal),audio
     catch err
       requestSignal.throwIfAborted()
       throw err if request.trim or err.message is 'Collection exceeds the 200-track limit.'
       # Keep the existing public resolver available during a provider outage.
+  if match = /^playlist\s+(?!https?:)(.+)$/i.exec q
+    return searchYtm 'playlist',match[1],requestSignal,audio
   if request = collectionRequest(q)
-    collection = await resolveCollection request,requestSignal,preferred
+    try collection = await resolveCollection request,requestSignal,preferred
+    catch err
+      requestSignal.throwIfAborted()
+      throw err if preferred or not request.provider.endsWith(' search') or /200-track limit/.test(err.message)
+      return searchYtm request.provider.split(' ')[0],request.value,requestSignal,audio
     tracks = for item,index in collection.tracks
       if item.artist and item.catalogUrl then audio.fromCatalog item,(collection if collection.kind is 'album'),index
+      else if item.url and item.artist and item.title and item.duration
+        audio.fromCatalog {...item,catalogUrl:item.url,externalUrl:item.url,direct:{url:item.url,duration:item.duration}}
       else {...makeTrack(item.url or item.name[...200]),name:item.name,catalogUrl:collection.url,duration:item.duration}
     return {collection,tracks}
   signal = within 6500,requestSignal
@@ -76,12 +87,14 @@ lookup = (q,preferred,requestSignal) ->
   else
     try track = await audio.pick(q,signal)
     catch err
-      throw err unless err.message is 'No matching official recording.'
-      [hit] = await songMatches q,signal,true
-      throw err unless hit
+      requestSignal.throwIfAborted()
+      throw err unless err.message is 'No matching official recording.' or err.code is 'K7_SEARCH' or signal.aborted
+      [hit] = await songMatches(q,within(2000,requestSignal),true).catch(-> [])
+      unless hit
+        return searchYtm 'track',q,requestSignal,audio
       track = makeTrack hit.url
   if track.external?.id
-    song = await catalogSong(track.external,signal) or throw Error 'Track unavailable.'
+    song = await catalogSong(track.external,within(4500,requestSignal)) or throw Error 'Track unavailable.'
     track = audio.fromCatalog song
   {tracks:[track]}
 connect = ({guild,channel:output},channel) ->
@@ -107,9 +120,10 @@ reply = (i,text,ack) ->
   result = await (if ack then i.editReply(text) else i.reply(text))
   panel.bump() if (panel = sessions.get(i.guildId)?.panel) and i.channelId is panel.channel.id
   result
+browse = (i) -> i.commandName is 'play' and ['type','item','profile','action'].some (k) -> i.options.getString?(k)
 play = (i,modalNext,albumInput=false) ->
   {guild,user,commandName:cmd,options} = i
-  ytm = cmd is 'ytm'
+  ytm = not modalNext? and browse(i)
   ack = i.deferReply().then (-> true),(-> false)
   try
     unless ytm
@@ -128,7 +142,7 @@ play = (i,modalNext,albumInput=false) ->
     prepareDecoder() unless s.current
     s.panel.show()
     findTracks = (signal) ->
-      return lookupYtm(i,signal) if ytm
+      return lookupYtm(i,signal,audio) if ytm
       preferred = suggestedAlbum i,q
       return lookup(q,preferred,signal) if /^album /i.test(q)
       selected = preferred or suggestedSong(i,q) or await exactChoice(q)
@@ -169,7 +183,7 @@ export handleCommand = (i) ->
   unless panelAction = i.customId?.startsWith('k7:') and (i.isMessageComponent() or i.isModalSubmit())
     return unless command = commands.get(action = cmd)
     if i.isAutocomplete()
-      if cmd in ['ytm','ytm-library']
+      if browse(i) or cmd is 'play' and i.options.getFocused(true)?.name is 'item'
         return i.respond await suggestYtm(i).catch(-> [])
       try {query,next} = parsePlayRequest i.options.getFocused(),true
       catch then return i.respond([])
@@ -177,7 +191,7 @@ export handleCommand = (i) ->
       return autocomplete i,(if cmd is 'play' then query else "#{cmd} #{query}"),next,(audio.youtube if warm)
     return unless i.isChatInputCommand()
     return reply(i,'Server unavailable.') unless guild?.available
-    if cmd is 'ytm-library'
+    if cmd is 'play' and i.options.getString('action')
       await i.deferReply flags:64
       current = s?.current if channel and s?.channelId is channel.id
       try message = await editLibrary i,current
@@ -235,7 +249,7 @@ export handleCommand = (i) ->
       if entry.ytm
         {ctx,item} = entry.ytm
         return i.reply('Only the requester can replay this profile item.') if ctx.profile and ctx.owner isnt i.user.id
-        replay = ytmTrack ctx,item
+        replay = ytmTrack ctx,item,audio
       else replay = makeTrack(link(entry) or entry.name)
       ok = s.enqueue {...replay,name:entry.name,requestedBy:i.user.id}
       panel.show 'player',0,null,(if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.')

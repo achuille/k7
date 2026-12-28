@@ -306,7 +306,7 @@ test('/play shows the matching album and accepts both the typed name and the cho
   assert.equal(pick.mock.callCount(),0);
 });
 
-test('Discord /ytm and /play send exact provider selections through the shared queue',async t=>{
+test('Discord /play sends typed and pasted provider selections through the shared queue',async t=>{
   const {sessions,handleCommand}=await offlineBot(t);
   const {ChannelType}=await import('discord.js');
   const {provider}=await import('../dist/provider.js');
@@ -319,15 +319,62 @@ test('Discord /ytm and /play send exact provider selections through the shared q
   const song={kind:'track',key:'abcdefghijk',video:'abcdefghijk',name:'Original'};
   const calls=t.mock.method(provider,'call',async r=>r.op==='get'?{...song,start:15,end:90,key:song.key+'@15-90'}:[song]);
   const values={type:'track',query:'sample'};
-  const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'ytm',
+  const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'play',
     options:{getString:n=>values[n]||null,getFocused:()=>({name:'query',value:values.query})},
     isAutocomplete:()=>false,isChatInputCommand:()=>true,deferReply:async()=>{},editReply:m=>m};
   const [choice]=await handleCommand({...base,isAutocomplete:()=>true,respond:c=>c});
   values.query=choice.value;
   assert.match(await handleCommand(base),/Original/);
   assert.equal(queue.shift().ytm.item.key,song.key);
+  delete values.type;
   values.query='https://youtu.be/abcdefghijk @15-90';
   assert.match(await handleCommand({...base,commandName:'play'}),/Original/);
   assert.deepEqual(queue.shift().window,{start:15,end:90});
   assert.equal(calls.mock.callCount(),2);
+});
+
+test('migration removes both standalone commands and leaves context menus in place',async()=>{
+  let entries=[{name:'ytm',type:1,id:'a'},{name:'ytm-library',type:1,id:'b'},{name:'ytm',type:2,id:'c'}];
+  const app={id:'test',client:{rest:{get:async()=>structuredClone(entries)}},commands:{
+    delete:async id=>{entries=entries.filter(e=>e.id!==id);}
+  }};
+  assert.equal(await syncCommands(app,[]),2);
+  assert.deepEqual(entries.map(c=>c.id),['c']);
+  assert.equal(await syncCommands(app,[]),0);
+});
+
+test('plain /play, /album and /playlist use the provider after a native miss without a mode',async t=>{
+  const {sessions,handleCommand}=await offlineBot(t);
+  const {ChannelType}=await import('discord.js');
+  const {provider}=await import('../dist/provider.js');
+  const {PublicAudio}=await import('../dist/external.js');
+  const {Readable}=await import('node:stream');
+  const {text}=await import('node:stream/consumers');
+  const channel={type:ChannelType.GuildVoice,id:'voice'};
+  const guild={id:'mixed',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
+  const queue=[];
+  sessions.set(guild.id,{channelId:channel.id,queue,current:{name:'Current'},
+    panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
+    playLabel:()=> 'Queued',enqueueMany:items=>queue.push(...items)});
+  const entry={id:193572,title:'Reference',artist:{name:'Demo'},duration:127};
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);
+    if(url.pathname==='/track/193572')return Response.json(entry);
+    if(url.pathname==='/album/994433')return Response.json({title:'Test',artist:entry.artist,nb_tracks:1,tracks:{data:[entry]}});
+    return Response.json({contents:[]});
+  });
+  const row={kind:'track',key:'abcdefghijk',video:'abcdefghijk',name:'Demo — Reference',artist:'Demo',title:'Reference',duration:127};
+  t.mock.method(PublicAudio.prototype,'recordings',async()=>[]);
+  t.mock.method(provider,'call',async r=>r.op==='get'?{kind:'playlist',key:'PLabc',name:'List'}:[row]);
+  const streams=t.mock.method(provider,'stream',(_,r)=>Readable.from([r.video]));
+  for(const [commandName,value] of [['play','https://www.deezer.com/track/193572'],
+    ['album','https://www.deezer.com/album/994433'],['playlist','https://music.youtube.com/playlist?list=PLabc']]){
+    const message=await handleCommand({guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',
+      commandName,options:{getString:n=>n===(commandName==='playlist'?'link':'query')?value:null},
+      isAutocomplete:()=>false,isChatInputCommand:()=>true,deferReply:async()=>{},editReply:m=>m});
+    assert.match(message,/Reference/);
+    const track=queue.shift();
+    assert.equal(await text(track.openSource(t.signal)),'abcdefghijk');
+  }
+  assert.equal(streams.mock.callCount(),3);
 });

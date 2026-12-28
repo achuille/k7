@@ -2,7 +2,7 @@ import {readFileSync, writeFileSync, renameSync} from 'node:fs'
 import {LRUCache} from 'lru-cache'
 
 # Remember which public page supplied a full recording. Never store signed audio URLs.
-PAGE = /^https:\/\/(?:www\.youtube\.com\/watch\?v=[\w-]{11}|soundcloud\.com\/[\w-]{1,180}\/[\w-]{1,180}|[a-z\d-]+\.bandcamp\.com\/track\/[\w%-]{1,180})$/
+PAGE = /^https:\/\/(?:(?:www|music)\.youtube\.com\/watch\?v=[\w-]{11}|soundcloud\.com\/[\w-]{1,180}\/[\w-]{1,180}|[a-z\d-]+\.bandcamp\.com\/track\/[\w%-]{1,180})$/
 export class RecordingMemory
   constructor: (@file) ->
     @entries = new LRUCache max:5000

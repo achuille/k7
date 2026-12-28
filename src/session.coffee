@@ -25,6 +25,7 @@ RETRY_MS = 45000
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
+    @intros = new Map()
     @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0}
     @connection.on Voice.Destroyed, @close
     @connection.on 'stateChange', (before,after) =>
@@ -123,18 +124,24 @@ export class MusicSession
       signal.throwIfAborted()
       @connection.once Voice.Ready,ready
       signal.addEventListener 'abort',cancel,once:true
+  # Only the head can participate in a crossfade. The second intro is
+  # independently decoded and survives promotion or failure of its predecessor.
+  releaseIntro: (entry,consume=false) ->
+    return unless intro = @intros.get entry
+    @intros.delete entry
+    clearTimeout intro.deadline
+    @prepared = undefined if @prepared is intro
+    if consume then intro else intro.controller.abort()
   takeIntro: (track) ->
-    clearTimeout @primeTimer
-    [intro,@prepared] = [@prepared,undefined]
-    return intro if track and intro?.metadata is track
-    intro?.controller.abort()
+    if track then return @releaseIntro track,true
+    @releaseIntro entry for entry from @intros.keys()
+    return
   load: (entry) ->
     onFailure = (failed,err) =>
-      if @prepared is failed
-        # A failed preload must not trigger the same lookup on the next 20 ms tick.
-        current = @player.state.resource
-        current.primedFor = entry if current
-        @takeIntro()
+      if @intros.get(entry) is failed
+        # The foreground gets a fresh attempt. Don't spin every mixer tick.
+        @player.state.resource?.failedIntros?.add entry
+        @releaseIntro entry
       else if @controller is failed.controller
         entry.problemCode = err?.code
         entry.problem = failureText.get(err?.code) or 'Audio source unavailable'
@@ -150,22 +157,26 @@ export class MusicSession
     resource
   active: (resource) -> resource is @player.state.resource and not resource.controller.signal.aborted
   prime: ->
-    next = @queue[0]
-    return if next and @prepared?.metadata is next
-    @takeIntro() if @prepared
-    return if held next
-    {status, resource} = @player.state
-    return unless next and @current and not @closed and status is 'playing'
-    if next.warmed
-      return if resource.primedFor is next
-      return unless resource.complete or (@current.duration or Infinity) * 1000 - resource.playbackDuration <= 15000
-      resource.primedFor = next
-    next.warmed = true
-    intro = @prepared = @load next
-    @primeTimer = setTimeout((=> @takeIntro() if @prepared is intro and not (intro.playbackDuration or intro.downloaded and intro.playStream.readableLength)),30000).unref()
+    upcoming = @queue[...2].filter (entry) -> not held entry
+    # A partially mixed intro cannot move back in the queue.
+    if @prepared and @prepared.metadata isnt upcoming[0]
+      @releaseIntro @prepared.metadata
+    @releaseIntro entry for entry from @intros.keys() when entry not in upcoming
+    return unless @current and not @closed and @player.state.status is 'playing'
+    failed = @player.state.resource.failedIntros ?= new WeakSet()
+    for entry in upcoming when not (@intros.has(entry) or failed.has(entry))
+      @prefetch entry
+    @prepared = @intros.get upcoming[0]
+  prefetch: (entry) ->
+    intro = @load entry
+    @intros.set entry,intro
+    intro.deadline = setTimeout (=>
+      return unless @intros.get(entry) is intro
+      @releaseIntro entry unless intro.playbackDuration or intro.playStream.readableLength
+    ),27000
+    intro.deadline.unref()
   mix: (resource, frame) ->
     return frame unless @active(resource) and (next = @queue[0])
-    @prime() unless @prepared or resource.primedFor is next
     left = resource.playStream.readableLength+1
     intro = @prepared
     return frame unless resource.complete and left <= 100 and intro?.metadata is next
@@ -208,7 +219,7 @@ export class MusicSession
     occupied = @queue.length - Math.min(QUEUE_LIMIT, @queue.filter(held).length)
     return false if occupied + tracks.length > QUEUE_LIMIT
     if tracks.length > 1
-      catalog = collection?.kind is 'album' or tracks.every (t) -> t.externalUrl or (t.artist and t.title and t.catalogUrl)
+      catalog = Boolean(collection) or tracks.every (t) -> t.externalUrl or (t.artist and t.title and t.catalogUrl)
       batch = {failures:0,catalog}
     entries = tracks.map (track) =>
       entry = {...track,batch,notify,id:crypto.randomUUID()}
@@ -285,7 +296,7 @@ export class MusicSession
     track.retryAt = undefined
     unless batch.automatic or track.problemCode in ['K7_MATCH','K7_DURATION']
       track.retryAt = Date.now()+RETRY_MS
-    Object.assign track,batch:retry,id:crypto.randomUUID(),warmed:false
+    Object.assign track,batch:retry,id:crypto.randomUUID()
     @queue.push track
     # Give another request a turn during a run of failures, preserving both lists.
     if batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry

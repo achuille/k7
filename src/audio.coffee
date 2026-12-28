@@ -34,7 +34,9 @@ feed = (source, child, remaining) ->
 decode = (resource) ->
   {metadata: track, controller: {signal}} = resource
   bytes = 0
-  for attempt in [0..1]
+  rejected = new Set()
+  for attempt in [0..4]
+    prior = rejected.size
     start = bytes / 192000
     resource.downloaded = false
     resource.retried = true if attempt
@@ -47,7 +49,7 @@ decode = (resource) ->
       standby = undefined if child is standby
       abort = addAbortListener signal, -> child.kill 'SIGKILL'
       completed = once(child, 'close').then (([code]) -> code is 0), -> false
-      source = await track.openSource signal, track.describe, attempt is 1 and not bytes
+      source = await track.openSource signal, track.describe, attempt > 0 and not bytes, rejected
       signal.throwIfAborted()
       feed source.once('end', -> resource.downloaded = true),child,160 * 1024 * 1024
       # Use the normal truncated-stream recovery at the exact decoded position.
@@ -65,7 +67,10 @@ decode = (resource) ->
       return if played > start and await completed and expected - played <= tolerance
       throw Object.assign Error('Invalid audio.'),code:(if played then 'K7_SHORT' else 'K7_DECODE')
     catch error
-      throw error if attempt or signal.aborted or error.code in ['K7_MATCH','K7_SEARCH']
+      # A first packet can be an undecodable response. Only extend retries
+      # when the resolver can exclude a new candidate before any PCM played.
+      exhausted = attempt >= 4 or (attempt and (bytes or rejected.size is prior))
+      throw error if exhausted or signal.aborted or error.code in ['K7_MATCH','K7_SEARCH']
     finally
       resource.interruptStall = undefined
       source?.destroy()

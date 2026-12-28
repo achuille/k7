@@ -26,22 +26,23 @@ queryName = (q) ->
   q.trim()
 
 export class PublicAudio
-  constructor: (@binary='yt-dlp', @library=process.env.MUSIC_LIBRARY, memory=process.env.K7_MEMORY) ->
+  constructor: (@binary='yt-dlp', @library=process.env.MUSIC_LIBRARY, memory=process.env.K7_MEMORY, @provider) ->
     @replays = new ReplayCache()
     @memory = new RecordingMemory memory
     @catalogs = []
     return unless @binary is 'yt-dlp'
     @youtube = new YouTubeResolver()
     @catalogs = [bandcampMatches,soundcloudMatches]
+    @catalogs.unshift(@providerMatches) if @provider
   track: (key,details,open) ->
     source = null
-    openSource = (signal,describe,retry=false) =>
-      return @openResolved(source,signal,describe) if source and not retry
+    openSource = (signal,describe,retry=false,rejected) =>
+      return @openResolved(source,signal,describe) if source and not retry and (not rejected or rejected.size)
       @replays.delete(source or key) if retry
       capture = (data) ->
         source = data.sourcePage or source
         describe? data
-      open signal,capture,retry
+      open signal,capture,retry,rejected
     {resolving:true,...details,openSource}
   fromLink: (external,selection) ->
     {url,service} = external
@@ -62,24 +63,38 @@ export class PublicAudio
   fromSearch: (q,alternatives=[],item,album,index) ->
     name = queryName q
     details = if item then {...item,resolving:false} else {name}
-    @track item?.catalogUrl or name,details,(signal,info,retry) =>
+    @track item?.catalogUrl or name,details,(signal,info,retry,rejected) =>
       describe = if item then (d) -> info {...d,artist:item.artist,title:item.title,name:item.name} else info
       return asStream(@search(name,signal,info,retry),signal) unless item or alternatives.length
-      return asStream @openItem([name,alternatives...],item,album,index,signal,describe,retry),signal if item
+      return asStream @openItem([name,alternatives...],item,album,index,signal,describe,retry,rejected),signal if item
       open = (query) => (scope,report) => @search query,scope,report,retry
       asStream @openFirst(([open(query)] for query in [name,alternatives...]),signal,describe),signal
   openFirst: (sources,signal,describe) -> yield from playMatch await raceAudio(signal,sources),describe
+  # Independent of the native YouTube search. A hit is a candidate only
+  # after the same recording and edition checks as the other catalogs.
+  providerMatches: (item,signal) =>
+    query = "#{item.artist} #{item.title}".slice 0,200
+    rows = await @provider.call {op:'search',mode:'track',query},within(4500,signal)
+    found = []
+    for row in rows when row.kind is 'track' and /^[\w-]{11}$/.test(row.video) and row.artist and row.title
+      song = {...row,provider:'music',ytm:row,url:"https://music.youtube.com/watch?v=#{row.video}"}
+      tier = recordingMatch item,song
+      found.push {...song,tier} if tier >= 2
+    found.sort (a,b) -> b.tier-a.tier
   # Verify the published length before any audio reaches the queue.
   openSong: (song,signal,info) ->
+    if song.ytm
+      info? {sourcePage:song.url,duration:song.duration,resolving:false}
+      return @provider.stream {},song.ytm,signal
     @openResolved song.url,signal,(data) ->
       throw Object.assign(Error(unavailable),code:'K7_DURATION') unless data.duration>0 and Math.abs(song.duration-data.duration)<=(song.tolerance or 2)
       info? data
-  otherCopies: (item) ->
+  otherCopies: (item,excluded=new Set) ->
     @catalogs.map (matches) => [((scope,report) =>
-      found = await matches item,scope
+      found = (await matches item,scope).filter (song) -> not excluded.has song.url
       throw Object.assign(Error('No matching album recording.'),code:'K7_MATCH') unless found.length
       @openFirst found[...2].map((song) => [((inner,tell) => @openSong song,inner,tell),4000]),scope,report
-    ),3000]
+    ),1600]
   # Rank every verified copy of one catalog entry, asking another query only when needed.
   recordings: (item,queries,signal) ->
     found = new Map
@@ -97,10 +112,12 @@ export class PublicAudio
     songs = [...found.values()]
     throw Object.assign(Error('Search paused.'),code:'K7_SEARCH') if not songs.length and searchLimited()
     songs
-  openItem: (queries,item,album,index,signal,describe,retry) ->
-    if @library
+  openItem: (queries,item,album,index,signal,describe,retry,rejected=new Set) ->
+    if @library and not rejected.has('local')
       local = await localRecording @library,item,signal
-      return yield from local if local
+      if local
+        rejected.add 'local'
+        return yield from local
     key = item.catalogUrl
     known = @memory.get key
     if retry and known
@@ -108,26 +125,45 @@ export class PublicAudio
       known = null
     matched = await releaseTrack(album,index,signal) if album and not (retry or known)
     pending = null
-    tried = new Set [known?.url,matched?.url].filter(Boolean)
+    # The pasted or selected page is preferred, never the only option.
+    # A provider stream and a native transport may share a video ID.
+    directPage = if item.direct?.ytm
+      {url:"https://www.youtube.com/watch?v=#{item.direct.ytm.video}",duration:item.duration}
+    primary = [item.direct,known,matched,directPage].filter(Boolean)
+    if @provider
+      for candidate in primary.slice()
+        if match = /^https:\/\/(www|music)\.youtube\.com\/watch\?v=([\w-]{11})$/.exec candidate.url
+          [,host,video] = match
+          if host is 'www'
+            # The album supplied a verified ID. A search outage shouldn't
+            # prevent the Python provider from trying that exact recording.
+            primary.push {url:"https://music.youtube.com/watch?v=#{video}",duration:candidate.duration,ytm:{kind:'track',key:video,video}}
+          else if not candidate.ytm
+            primary[primary.indexOf(candidate)] = {...candidate,ytm:{kind:'track',key:video,video}}
+    tried = new Set rejected
+    sources = []
+    for song in primary when not tried.has(song.url)
+      tried.add song.url
+      do (song) => sources.push [((scope,report) => @openSong song,scope,report),1400]
     sameItem = {...item,albumArtist:album?.artist}
     nth = (n) => (scope,report) =>
       songs = (await (pending ?= @recordings sameItem,queries,signal)).filter (t) -> not tried.has t.url
       # Another cut of the same recording is the last resort.
       exact = songs.filter (t) -> t.tier isnt 0.5
       songs = exact if exact.length or n < 2
-      at = if exact.length then n else 0
-      song = songs[if retry and songs.length > 1 then (at+1) % songs.length else at]
+      at = if exact.length then n else n-2
+      song = songs[at]
       throw Object.assign(Error('No matching album recording.'),code:'K7_MATCH') unless song and at < songs.length
       @openSong song,scope,report
-    sources = [known,matched].filter(Boolean).map (song) => [((scope,report) => @openSong song,scope,report),1400]
-    youtube = [[nth(0),3000],[nth(1),3000]]
-    other = @otherCopies sameItem
+    youtube = [[nth(0),1700],[nth(1),1500]]
+    other = @otherCopies sameItem,tried
     # Ask the reachable catalog first while the other one is refusing searches.
     sources.push (if searchLimited() then [other...,youtube...] else [youtube...,other...])...
-    sources.push [nth(2)]
+    sources.push [nth(2),1500],[nth(3),1500],[nth(4)]
     played = null
     yield from @openFirst sources,signal,(data) ->
       played = data
+      rejected.add data.sourcePage if data.sourcePage
       describe data
     @memory.remember key,{url:played.sourcePage,duration:played.duration} if played?.sourcePage
   pick: (query,signal) ->
@@ -137,6 +173,8 @@ export class PublicAudio
     songs = await Promise.race [full,early.then((hits) -> hits or full)]
     signal.throwIfAborted()
     throw Error(unavailable) unless best = songs[0]
+    if @provider and best.artist and best.title and best.duration and not isClip best
+      return @fromCatalog {...songInfo(best),artwork:best.artwork,catalogUrl:best.url,externalUrl:best.url,direct:best}
     @track best.url,{...songInfo(best),artwork:best.artwork,externalUrl:best.url},(scope,info,retry) => asStream @search(q,scope,info,retry,songs),scope
   candidates: (q,signal,item) ->
     clip = asksForClip q

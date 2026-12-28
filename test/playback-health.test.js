@@ -295,3 +295,81 @@ test('connection repair is bounded and cancelled by a recovery, stop or server r
     s.close();
   }
 });
+
+test('two upcoming tracks are decoded early, a failed first intro cannot block the next one', {timeout:5000}, async t=>{
+  const s=start(t),attempts=[],ready=Promise.withResolvers();
+  const blocked={name:'Unavailable',openSource(){
+    throw Object.assign(Error(),{code:'K7_MATCH'});
+  }};
+  const make=name=>{
+    const track=tone(name,1.4);
+    return {...track,openSource:signal=>{
+      attempts.push([name,s.current.name]);
+      if(name==='Third') ready.resolve();
+      return track.openSource(signal);
+    }};
+  };
+  s.enqueueMany([make('One'),blocked,make('Third'),make('Fourth')],undefined,false,{kind:'album'});
+  await ready.promise;
+  const third=s.intros.get(s.queue[1]);
+  if(!third.playStream.readableLength) await once(third.playStream,'readable',{signal:t.signal});
+  assert.equal(s.current.name,'One');
+  assert.deepEqual(attempts,[['One','One'],['Third','One']]);
+  const next=once(s.player,'playing',{signal:t.signal});
+  s.skip();
+  await next;
+  assert.equal(s.current.name,'Third');
+  assert.equal(s.player.state.resource,third);
+  assert.equal(attempts.filter(([name])=>name==='Third').length,1);
+  assert.equal(s.queue.at(-1).name,'Unavailable');
+  assert.ok(s.queue.at(-1).batch.held);
+  const fourth=s.intros.get(s.queue[0]);
+  s.clearQueue();
+  assert.ok(fourth.controller.signal.aborted);
+  assert.equal(s.intros.size,0);
+});
+
+test('one album plays verified recordings from different sources in order, even after bad bytes', {timeout:8500},async t=>{
+  const {PublicAudio}=await import('../dist/external.js');
+  const payload=wav(0.7);
+  const opens=[];
+  const provider={
+    call:async({query})=>{
+      const title=query.slice('Test Artist '.length);
+      return [{kind:'track',artist:'Test Artist',title:title+' (Remix)',duration:0.7,video:'remix123456'},
+        {kind:'track',artist:'Test Artist',title,duration:0.7,video:'track123456'}];
+    },
+    stream(_,row){
+      opens.push(row.title);
+      if(row.title==='Two')return Readable.from([payload]);
+      throw Error('unavailable');
+    }
+  };
+  const audio=new PublicAudio('stub',null,null,provider);
+  const names=['One','Two','Three','Missing','Five'];
+  const songs=names.map((title,n)=>({title,artist:'Test Artist',name:title,duration:0.7,catalogUrl:'https://www.deezer.com/track/'+(n+1)}));
+  const copy=(item,site)=>({...item,url:site+item.title});
+  audio.recordings=async item=>[copy(item,'native/'),copy(item,'upload/')];
+  audio.catalogs=[audio.providerMatches,async item=>[copy(item,'bandcamp/')],async item=>[copy(item,'soundcloud/')]];
+  audio.openResolved=(url,signal,describe)=>{
+    opens.push(url);
+    describe({sourcePage:url,duration:0.7});
+    if(['native/One','bandcamp/Three','soundcloud/Five'].includes(url))return Readable.from([payload]);
+    if(['native/Five','upload/Five'].includes(url))return Readable.from([Buffer.from('corrupt response')]);
+    throw Error('unavailable');
+  };
+  const s=start(t);
+  const started=[];
+  const done=Promise.withResolvers();
+  s.player.on('playing',(_,{resource})=>started.push([resource.metadata.name,resource.metadata.sourcePage]));
+  s.changed=()=>{if(!s.current&&s.queue.length===1&&s.queue[0].batch.held)done.resolve();};
+  s.enqueueMany(songs.map(item=>audio.fromCatalog(item)),undefined,false,{kind:'album'});
+  await done.promise;
+  assert.deepEqual(started,[['One','native/One'],['Two','https://music.youtube.com/watch?v=track123456'],
+    ['Three','bandcamp/Three'],['Five','soundcloud/Five']]);
+  assert.equal(s.queue[0].name,'Missing');
+  assert.ok(!opens.some(name=>name.includes('Remix')));
+  assert.equal(opens.filter(name=>name==='native/Five').length,1);
+  assert.equal(opens.filter(name=>name==='upload/Five').length,1);
+  assert.equal(s.stats.finished,4);
+});

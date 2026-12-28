@@ -23,6 +23,24 @@ class InvalidTrim(ValueError):
 
 
 class Provider(ytm.YoutubeMusicFreeProvider):
+    async def _attach_album_years(self, tracks):
+        # Discord never displays these years. Avoid a separate metadata
+        # request per album on the playback and autocomplete paths.
+        pass
+
+    def _collection_track(self, row, position):
+        # Preserve the slot of an unavailable public song when its identity
+        # is intact. This synthetic ID must never reach the stream endpoint.
+        if self._authenticated or not row.get('title') or not row.get('artists'):
+            raise ytm.InvalidDataError('No public recording metadata')
+        if re.fullmatch(r'\[?(?:private|deleted) video\]?', row['title'], re.I):
+            raise ytm.InvalidDataError('Unidentified recording')
+        tagged = dict(row, videoId=f'catalog-only-{position}', isAvailable=False)
+        track = self._parse_track(tagged, position)
+        if not track.duration:
+            raise ytm.InvalidDataError('No recording length')
+        return track
+
     def _warn_library_error(self, context, err):
         # MA logs failed ratings and returns None even when the write failed.
         # Discord needs an explicit failure instead of a false confirmation.
@@ -79,6 +97,8 @@ def item(obj):
     name = f'{artists} — {title}' if artists else title
     data = dict(kind=kind, key=key, title=title, artist=artists, name=name,
                 duration=getattr(obj, 'duration', None))
+    if kind == 'track' and key.startswith('catalog-only-'):
+        return dict(data, catalogOnly=True)
     if kind in TRACKS:
         video, start, end = ytm._split_track_id(ytm._split_episode_id(key)[1])
         if not re.fullmatch(r'[\w-]{11}', video, re.ASCII):
@@ -223,7 +243,7 @@ async def serve(accounts, req, credit):
             emit(seq, result=await dispatch(p, req))
             return
         obj = req['item']
-        if obj['kind'] not in TRACKS:
+        if obj['kind'] not in TRACKS or obj.get('catalogOnly'):
             raise ValueError
         details = await p.get_stream_details(obj['key'], MediaType(obj['kind']))
         async with aclosing(p.get_audio_stream(details)) as stream:

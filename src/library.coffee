@@ -6,6 +6,8 @@ import {MAX_SECONDS} from './discovery.js'
 
 # A catalog ID takes precedence over a name or folder match.
 recordingKey = (url) ->
+  if match = /^https:\/\/(?:music|www)\.youtube\.com\/watch\?v=([\w-]{11})$/.exec url
+    return "youtube-#{match[1]}"
   if match = /^https:\/\/music\.apple\.com\/[a-z]{2}\/(?:song\/(?:[^/]+\/)?|album\/[^?]+\?i=)(\d+)$/.exec url
     return "apple-#{match[1]}"
   if match = /^https:\/\/open\.spotify\.com\/track\/([a-zA-Z0-9]{22})$/.exec url

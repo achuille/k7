@@ -4,13 +4,28 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'provider'))
 from worker import Provider, dispatch
 
 
 class Library(unittest.IsolatedAsyncioTestCase):
+    async def test_unavailable_rows_keep_their_places(self):
+        p = Provider('test', None, {})
+        p._ytmusic = Mock()
+        tracks = [dict(title=name, artists=[dict(name='Demo')], duration_seconds=180,
+                       videoId=key, isAvailable=bool(key)) for name, key in
+                  [('One', 'abcdefghijk'), ('Two', None), ('Three', 'abcdefghijl')]]
+        p._ytmusic.get_playlist.return_value = dict(tracks=tracks)
+        p._add_playable_greyed_out = AsyncMock(side_effect=RuntimeError())
+        p._fetch_album_obj = AsyncMock(return_value=dict(title='Demo', tracks=tracks))
+        for kind in ('album', 'playlist'):
+            rows = await dispatch(p, dict(op='children', mode=kind, item=dict(key='PLtest', kind=kind)))
+            self.assertEqual([row['title'] for row in rows], ['One', 'Two', 'Three'])
+            self.assertTrue(rows[1]['catalogOnly'])
+            self.assertNotIn('video', rows[1])
+
     async def test_saved_cut_and_ratings(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, K7_YTM_TRIMS=folder+'/db'):
             p = Provider('test', None, {})

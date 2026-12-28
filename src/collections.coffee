@@ -143,6 +143,11 @@ extractTrack = (t) ->
   return [] if not t or /^(private|premium_only|subscriber_only)$/.test(t.availability) or /^\[(private|deleted) video\]$/i.test(t.title)
   if link = trackLink(t.webpage_url) or trackLink(t.url)
     name = t.title or new URL(link.url).pathname.split('/').pop().replaceAll('-', ' ') or link.service
+    artist = t.artist or t.uploader or t.channel
+    title = t.track or t.title
+    duration = Number(t.duration)
+    if artist and title and duration > 0 and not link.id
+      return {url:link.url,name,artist,title,duration}
     return {url: link.url, name}
   if t.uploader and t.title then {name: "#{t.uploader} — #{t.title}"} else []
 
@@ -168,7 +173,7 @@ load = ({provider, kind, value, country, url}, signal) ->
     when 'bandcamp'
       {artist, current, trackinfo} = await bandcampPage value, signal
       tracks = for {title, title_link, duration} from trackinfo or [] when title and /^\/track\/[\w%-]+$/.test(title_link)
-        {name: title, url: new URL(title_link, value).href, duration:(duration if Number.isFinite(duration) and duration > 0)}
+        {name: title, title, artist, url: new URL(title_link, value).href, duration:(duration if Number.isFinite(duration) and duration > 0)}
       {name: current?.title, artist, tracks}
     when 'extractor'
       args = ['--ignore-config', '--flat-playlist', '--dump-single-json', '--playlist-end', String(QUEUE_LIMIT + 1), '--', value]

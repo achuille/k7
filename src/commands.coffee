@@ -4,7 +4,7 @@ defs = [
   ['play', 'Play a track, album, artist or playlist', 'Song, album, artist or link · e.g. Ninajirachi iPod Touch'],
   ['album', 'Play an album in order', 'Album name or link · e.g. underscores Wallsocket'],
   ['artist', 'Play up to ten top songs', 'Artist name or link · e.g. Kraftwerk'],
-  ['playlist', 'Play a public playlist', 'Spotify, Apple Music, YouTube or SoundCloud playlist link'],
+  ['playlist', 'Play a public playlist', 'Playlist name or a Spotify, Apple Music, YouTube or SoundCloud link'],
   ['skip', 'Skip the current song'], ['stop', 'Stop playback and clear the queue'],
   ['join', 'Bring the player to your voice channel'], ['pause', 'Pause playback'],
   ['resume', 'Resume playback'], ['queue', 'Show the queue'],
@@ -28,13 +28,14 @@ export syncCommands = (app,specs=commands.values()) ->
   desired = Array.from specs,(s) -> s.toJSON?() ? s
   changes = desired.filter (data) -> not current.has signature(data)
   await app.commands.create {...data,integration_types:data.integration_types ? [0]} for data in changes
-  # Retire only K7's old slash command. Leave context menus and other commands alone.
-  retired = (c) -> c.name is 'diagnostic' and (c.type ? 1) is 1
-  return changes.length if desired.some(retired) or not old.some(retired)
-  await app.commands.delete c.id for c in old when retired c
+  # Retire only former K7 slash commands, never matching context menus.
+  retired = (c) -> c.name in ['diagnostic','ytm','ytm-library'] and (c.type ? 1) is 1 and not desired.some((d) -> d.name is c.name and (d.type ? 1) is 1)
+  obsolete = old.filter retired
+  return changes.length unless obsolete.length
+  await app.commands.delete c.id for c in obsolete
   remaining = await app.client.rest.get route
   throw Error('Retired command still registered.') if remaining.some retired
-  changes.length + 1
+  changes.length + obsolete.length
 
 choices = (items) -> {name,value} for name,value of items
 modes =
@@ -53,19 +54,11 @@ modes =
   'Uploaded songs':'uploads'
   'Recommendations':'home'
 field = (name,description,extra={}) -> {name,description,type:Option.String,...extra}
-profile = field 'profile','Your configured YouTube Music profile name',max_length:32
-query = field 'query','Search, paste a YouTube link or pick a suggestion',autocomplete:true,max_length:2048
-register = (name,description,options) -> commands.set name,{name,description,type:1,contexts:[0],integration_types:[0],options}
-register 'ytm','Play from YouTube Music',[
-  field 'type','What to look for',required:true,choices:choices(modes)
-  query
+# Optional browsing and personal actions live on the existing player.
+# Plain requests always use the full recording resolver.
+commands.get('play').options.push(
+  field 'type','Browse a specific kind of result',choices:choices(modes)
   field 'item','Pick one song, release, episode or recommendation',autocomplete:true,max_length:200
-  position
-  profile
-]
-register 'ytm-library','Update your own YouTube Music library',[
-  field 'action','Change to make',required:true,choices:choices({'Add':'add','Remove':'remove','Like':'like','Dislike':'dislike'})
-  field 'type','Defaults to song',choices:choices({'Song':'track','Album':'album','Artist':'artist','Playlist':'playlist'})
-  {...query,description:'Select a suggestion or leave empty for the current song'}
-  profile
-]
+  field 'profile','Your configured YouTube Music profile name',max_length:32
+  field 'action','Edit your library instead of playing the selection',choices:choices({'Add':'add','Remove':'remove','Like':'like','Dislike':'dislike'})
+)

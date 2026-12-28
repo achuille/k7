@@ -7,16 +7,18 @@ import {parsePlayRequest} from '../dist/requests.js';
 
 const song={name:'One',kind:'track',key:'abcdefghijk',video:'abcdefghijk',duration:120};
 const other={...song,name:'Two',key:'12345678901',video:'12345678901'};
-const interaction=(values,focus='query',user='me',commandName='ytm')=>({
+const interaction=(values,focus='query',user='me',commandName='play')=>({
   commandName,user:{id:user},options:{
     getString:n=>values[n]??null,getFocused:()=>({name:focus,value:values[focus]||''})}
 });
 
 test('YouTube commands register with the right mode and preserve video vs playlist intent',()=>{
-  const modes=commands.get('ytm').options[0].choices;
+  assert.equal(commands.has('ytm'),false);
+  assert.equal(commands.has('ytm-library'),false);
+  const modes=commands.get('play').options.find(o=>o.name==='type').choices;
   assert.equal(modes.length,14);
   assert.ok(modes.some(c=>c.value==='releases'));
-  assert.equal(commands.get('ytm-library').options[0].choices[3].value,'dislike');
+  assert.equal(commands.get('play').options.find(o=>o.name==='action').choices[3].value,'dislike');
   const mixed='https://music.youtube.com/watch?v=abcdefghijk&list=PLabc';
   assert.equal(youtubeRequest(mixed).key,song.key);
   assert.equal(youtubeRequest('playlist '+mixed).key,'PLabc');
@@ -60,7 +62,7 @@ test('podcasts, radio and discography expand in provider order and respect queue
 test('a library change needs a deliberate selection and only acts on the callerâ€™s profile',async t=>{
   const calls=t.mock.method(provider,'call',async req=>req.op==='search'?[song]:true);
   const values={type:'track',query:'One',action:'like'};
-  const i=interaction(values,'query','listener','ytm-library');
+  const i=interaction(values,'query','listener','play');
   await assert.rejects(editLibrary(i),/fresh/);
   assert.equal(calls.mock.callCount(),0);
   values.query=(await suggestYtm(i))[0].value;
@@ -72,4 +74,28 @@ test('a library change needs a deliberate selection and only acts on the callerâ
   track.report(30340,false,true);
   assert.equal(calls.mock.calls.at(-1).arguments[0].seconds,30);
   assert.equal(ytmTrack({},song).report,undefined);
+});
+
+test('each public playlist item can independently leave the original provider',async t=>{
+  const {PublicAudio}=await import('../dist/external.js');
+  const {Readable}=await import('node:stream');
+  const {text}=await import('node:stream/consumers');
+  const {lookupLink}=await import('../dist/ytm.js');
+  const songs=[song,other].map(row=>({...row,artist:'Artist',title:row.name}));
+  songs.splice(1,0,{kind:'track',key:'catalog-only-2',catalogOnly:true,artist:'Artist',title:'Unavailable',name:'Unavailable',duration:120});
+  t.mock.method(provider,'call',async r=>r.op==='get'?{kind:'playlist',key:'PL',name:'Collection'}:songs);
+  t.mock.method(provider,'stream',(_,item)=>{
+    if(item.video===song.video)return Readable.from(['provider']);
+    throw Error('blocked');
+  });
+  const audio=new PublicAudio('stub',null,null,provider);
+  audio.recordings=async()=>[];
+  audio.catalogs=[async item=>[{...item,url:'other'}]];
+  audio.openResolved=(url,signal,describe)=>{
+    if(url!=='other')throw Error('refused');
+    describe({sourcePage:url,duration:120});
+    return Readable.from(['alternative']);
+  };
+  const {tracks}=await lookupLink({kind:'playlist',key:'PL'},t.signal,audio);
+  assert.deepEqual(await Promise.all(tracks.map(track=>text(track.openSource(t.signal)))),['provider','alternative','alternative']);
 });

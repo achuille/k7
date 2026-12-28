@@ -3188,7 +3188,10 @@ class YoutubeMusicFreeProvider(MusicProvider):
         tracks = []
         for track_number, track_obj in enumerate(album_obj["tracks"], 1):
             with suppress(InvalidDataError, KeyError, TypeError):
-                track = parse(track_obj, track_number=track_number)
+                if not is_upload and not track_obj.get("videoId"):
+                    track = self._collection_track(track_obj, track_number)
+                else:
+                    track = parse(track_obj, track_number=track_number)
                 # Free here: the album this track came from is already in hand,
                 # year and all, so there is nothing to look up.
                 track.album = self._get_item_mapping(
@@ -3782,7 +3785,9 @@ class YoutubeMusicFreeProvider(MusicProvider):
             # One place per listed entry, None where YouTube Music cannot play it.
             listed: list[Track | None] = [None] * len(parse_items)
             for index, track_obj in enumerate(parse_items):
-                if not track_obj.get("isAvailable", True):
+                if not track_obj.get("isAvailable", True) or not track_obj.get("videoId"):
+                    with suppress(InvalidDataError, KeyError, TypeError):
+                        listed[index] = self._collection_track(track_obj, index + 1)
                     continue
                 with suppress(InvalidDataError, KeyError, TypeError):
                     parse_obj = (
@@ -3829,7 +3834,9 @@ class YoutubeMusicFreeProvider(MusicProvider):
                 or _is_radio_playlist_id(prov_playlist_id)
                 or playlist_obj.get("privacy") == "PRIVATE"
             ):
-                await self._add_playable_greyed_out(prov_playlist_id, parse_items, listed)
+                # A failed video lookup must not discard the known song metadata.
+                with suppress(Exception):
+                    await self._add_playable_greyed_out(prov_playlist_id, parse_items, listed)
                 result = [track for track in listed if track]
             # Music Assistant 2.11 sorts a playlist by position.
             for index, track in enumerate(result, 1):

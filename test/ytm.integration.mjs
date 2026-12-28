@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+import {ProviderClient} from '../dist/provider.js';
+import {openAudio} from '../dist/audio.js';
+
+test('the real provider delivers parallel streams through FFmpeg and honors a trim',async t=>{
+  const client=new ProviderClient(fileURLToPath(new URL('provider-fixture.py',import.meta.url)));
+  t.after(()=>client.close());
+  assert.equal(await client.call({op:'ready'}),'1.7.1');
+  const item={kind:'track',key:'abcdefghijk@1-3'};
+  const ctx={profile:''};
+  const paused=client.stream(ctx,item,t.signal);
+  paused.on('error',()=>{});
+  const controller=new AbortController();
+  const resource=openAudio({window:{start:1,end:3},duration:2,
+    openSource:signal=>client.stream(ctx,item,signal)},controller,()=>{});
+  const frames=[];
+  for await (const frame of resource.playStream) frames.push(frame);
+  assert.equal(frames.length,100);
+  assert.ok(frames[0].some(Boolean));
+  assert.ok(frames.at(-1).every(v=>!v));
+  paused.destroy();
+  await new Promise(resolve=>paused.once('close',resolve));
+  assert.equal(client.jobs.size,0);
+  await assert.rejects(client.call({op:'ready',owner:'unknown',profile:'default'}),/profile/);
+});

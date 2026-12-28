@@ -19,7 +19,7 @@ Try `/play Jane Remover Revengeseekerz` and choose **Album**. If the song and al
 
 To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
 
-Paste a YouTube Music link into `/play` to see its title. If the link includes a video and a playlist, `/play` selects the video and `/playlist` selects the list. K7 also recognizes public track and playlist links from [YouTube Music Free for Music Assistant](https://github.com/sproft/ytmusic-free-provider). This uses the provider’s link format and public YouTube metadata. Playback still uses K7’s own player.
+Paste a YouTube Music link into `/play` to see its title. If the link includes a video and a playlist, `/play` selects the video and `/playlist` selects the list. K7 also opens public `ytmusic_free://` track and playlist links. Append `@0:15-1:30` to a video link to play a cut. Use `@90-` to skip the intro or `@-2m` to stop after two minutes. History keeps the cut.
 
 Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. K7 keeps the displayed song metadata for one minute. If a selected album is unavailable or incomplete, K7 checks the other catalog for the same edition. It keeps the original list if the known tracks don’t match in order.
 
@@ -35,6 +35,33 @@ When the active queue finishes and someone is listening, K7 retries temporary fa
 
 When the last listener leaves, K7 pauses for up to two minutes before disconnecting. Come back in time and playback resumes where it stopped. A manual pause stays in effect. **Clear** and **Stop** also cancel pending requests in that server.
 
+## YouTube Music
+
+Use `/ytm` to search YouTube Music directly. Choose a **type**, type a name or link into **query**, then select a result. **Item** lets you pick a track from a collection, an artist’s release, a radio suggestion, a podcast episode or a recommendation. With no item selected, K7 queues the album, playlist, radio or artist’s top ten. For a podcast, discography or recommendation shelf it opens the first result. **Position** works like `/play`. The usual 200-track limit applies.
+
+K7 runs [YouTube Music Free 1.7.1](https://github.com/sproft/ytmusic-free-provider/tree/4eda74e389523801e3f621aa2c691eda912a64c6) inside the app. Its Python code and [MIT license](provider/ytmusic_free/LICENSE) are in `provider/ytmusic_free`. K7 supplies the host interface, in-memory cache, Discord queue and FFmpeg decoder. No Music Assistant server or watcher is required. The provider uses unofficial APIs and its maintainers warn about account restrictions and breakage.
+
+### Optional profiles
+
+Public requests run anonymously. To enable personal features, place a private `ytmusic.json` in the K7 app configuration folder (inside the container, `/config/ytmusic.json`) or set `K7_YTM_CONFIG` to its path. Restart K7 after changes. Keep this file out of Git and Discord. A cookie grants access to the account. Use only a profile you control.
+
+```json
+{
+  "settings": {"language":"fr", "location":"FR", "prefer_official_audio":true},
+  "accounts": {
+    "YOUR_DISCORD_USER_ID": {
+      "default": {"cookie_header":"YOUR_PRIVATE_COOKIE_HEADER", "sync_uploads":false, "report_history":false}
+    }
+  }
+}
+```
+
+Profiles are scoped to a Discord user ID. Add named profiles alongside `default` and choose **profile** before searching. Library, uploads, recommendations and `/ytm-library` use `default` when omitted. Other searches use the anonymous provider unless you specify a profile. Suggestions and library edits are private. Anything you queue is shared with the voice channel and appears on the player.
+
+Library searches refresh on demand, with a one-minute cache. Use `/ytm-library` to add or remove a suggestion, or like or dislike a song. Leave **query** empty to act on the current provider song. Saved cuts are stored per profile in Home Assistant or at `K7_YTM_TRIMS` locally. YouTube itself saves the full song.
+
+Settings use the upstream keys, including `prefer_audio_quality`, `filter_ai_music`, `ai_blocklist` and `ai_blocklist_url`. Profile options include `auth_user`, `brand_account`, `sync_uploads`, `report_history` and `cookie_playback_fallback`. Uploads and cookie playback require the primary personal account. See [upstream configuration](https://github.com/sproft/ytmusic-free-provider#authentication-optional).
+
 ## Local recordings
 
 K7 checks your own files first. Set `MUSIC_LIBRARY` to a dedicated folder, or use the `music` folder in K7’s Home Assistant app configuration. Albums can keep their `Artist/Album/06 Title.flac` layout. K7 verifies the artist, album, title and duration. A subscription entry alone supplies no local audio.
@@ -43,16 +70,19 @@ You can also put files named by track ID at the root, such as `apple-1703895346.
 
 ## Run locally
 
-Install Node.js 22.12+, FFmpeg, curl and [yt-dlp](https://github.com/yt-dlp/yt-dlp). Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
+Install Node.js 22.12+, FFmpeg, curl and Python 3.14. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
 
 ```sh
+python3.14 -m venv .venv
+source .venv/bin/activate
+pip install -r provider/requirements.txt
 npm ci
 cp .env.example .env
 ```
 
 Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file path to keep remembered recordings after a restart. On first launch, K7 prints an invite link that requests Administrator access. Review the permissions before inviting it.
 
-Run `npm test` to check playback and commands offline. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
+Run `npm test` to check playback and commands offline. After building, `node --test test/ytm.integration.mjs` checks the Python stream and trimming with local synthetic audio. `python test/provider-library.py` tests library edits with a mock account. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
 
 ## Home Assistant OS
 

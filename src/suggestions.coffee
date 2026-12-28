@@ -117,6 +117,7 @@ linkChoice = (input) ->
   [{name:clip("#{label} · #{name}",100),value:link.url}]
 
 export suggestions = (guild,value,current = (-> true),mixed=false) ->
+  return [] if /@[\dhms:]*-[\dhms:]*$/i.test(value.trim()) and http.test(value.trim())
   return linkChoice(value.trim()) if mixed and /^(?:playlist\s+)?https?:/i.test(value.trim())
   q = clip value.trim(),100
   if (m = /^(album|artiste?)\s+(.+)$/i.exec(q)) and not http.test(m[2])

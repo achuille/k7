@@ -7,7 +7,7 @@ linkedQuery = (text) ->
   item = item[1...-1] if /^<(?:https:\/\/|ytmusic_free(?:--|:))[^<>\s]+>$/i.test item
   if /^ytmusic_free(?:--|:)/i.test item
     resource = item.replace /^ytmusic_free(?:--[\da-z][\w-]{0,63})?:\/\//i,''
-    if match = /^track\/([\w-]{11})$/i.exec resource
+    if match = /^track\/([\w-]{11}(?:@\d{0,6}-\d{0,6})?)$/i.exec resource
       item = "https://music.youtube.com/watch?v=#{match[1]}"
     else if match = /^playlist\/([\w-]{2,102})$/i.exec resource
       id = match[1].replace /^VL/,''

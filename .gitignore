@@ -17,3 +17,6 @@ options.json
 .vscode/
 .idea/
 __pycache__/
+
+ytmusic.json
+.venv/

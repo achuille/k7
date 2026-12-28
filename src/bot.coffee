@@ -1,3 +1,5 @@
+import { provider } from './provider.js'
+import { editLibrary, lookupYtm, suggestYtm, youtubeRequest, lookupLink, ytmTrack } from './ytm.js'
 import { prepareDecoder } from './audio.js'
 import { ChannelType, Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js'
 import { joinVoiceChannel } from '@discordjs/voice'
@@ -33,6 +35,8 @@ friendlyError = (err,kind) ->
   return 'Request cancelled.' if err?.name is 'AbortError'
   return 'Search is taking too long. Try again in a moment.' if err?.name is 'TimeoutError'
   switch err?.message
+    when 'Check your YouTube Music profile.', 'No YouTube Music results.', 'Select a fresh YouTube Music suggestion.', 'Invalid YouTube trim.'
+      err.message
     when wrongChannel,missingVoicePermission,queueFull,requestExpired,'Paste a public playlist link.','Enter a song or artist (up to 200 characters).'
       err.message
     when 'Collection exceeds the 200-track limit.' then 'Choose a playlist or album with up to 200 tracks.'
@@ -52,6 +56,14 @@ makeTrack = (text) ->
   audio.fromLink (if pinned then identifyExternalLink(pinned.permalink) else external),pinned or selectedSong(external.url)
 lookup = (q,preferred,requestSignal) ->
   requestSignal.throwIfAborted()
+  if request = youtubeRequest(q)
+    if request.kind is 'track' and not request.trim and findCatalogTrack(identifyExternalLink(q),catalog)
+      return {tracks:[makeTrack(q)]}
+    try return await lookupLink request,within(8500,requestSignal),audio
+    catch err
+      requestSignal.throwIfAborted()
+      throw err if request.trim or err.message is 'Collection exceeds the 200-track limit.'
+      # Keep the existing public resolver available during a provider outage.
   if request = collectionRequest(q)
     collection = await resolveCollection request,requestSignal,preferred
     tracks = for item,index in collection.tracks
@@ -97,22 +109,26 @@ reply = (i,text,ack) ->
   result
 play = (i,modalNext,albumInput=false) ->
   {guild,user,commandName:cmd,options} = i
+  ytm = cmd is 'ytm'
   ack = i.deferReply().then (-> true),(-> false)
   try
-    text = if modalNext? then i.fields.getTextInputValue('query') else options.getString(if cmd is 'playlist' then 'link' else 'query')
-    return reply(i,'Enter a song, album, artist or link.',ack) unless text?.trim()
-    req = parsePlayRequest text,not modalNext?
+    unless ytm
+      text = if modalNext? then i.fields.getTextInputValue('query') else options.getString(if cmd is 'playlist' then 'link' else 'query')
+      return reply(i,'Enter a song, album, artist or link.',ack) unless text?.trim()
+      req = parsePlayRequest text,not modalNext?
     voice = voiceOf(i)
     voice = await guild.voiceStates.fetch(user.id,force:true).catch(->) unless voice?.channel
     return reply(i,joinFirst,ack) unless voice?.channel?.type is ChannelType.GuildVoice
-    q = if modalNext? or cmd is 'play' then req.query else "#{cmd} #{req.query}"
+    unless ytm
+      q = if modalNext? or cmd is 'play' then req.query else "#{cmd} #{req.query}"
     q = "album #{q}" if albumInput and not /^album\s/i.test(q)
     pos = options?.getString('position')
-    next = if pos then pos is 'next' else req.next or modalNext
+    next = if pos then pos is 'next' else req?.next or modalNext
     s = connect i,voice.channel
     prepareDecoder() unless s.current
     s.panel.show()
     findTracks = (signal) ->
+      return lookupYtm(i,signal) if ytm
       preferred = suggestedAlbum i,q
       return lookup(q,preferred,signal) if /^album /i.test(q)
       selected = preferred or suggestedSong(i,q) or await exactChoice(q)
@@ -132,7 +148,7 @@ play = (i,modalNext,albumInput=false) ->
       if entry?.resolving and caption = await pageTitle(first.external).catch(->)
         entry.describe({...caption,resolving:false}) if entry.resolving and not s.closed
       prefix+trackLabel(entry or first)
-    remember guild.id,q unless url q
+    remember guild.id,q unless ytm or url q
     reply i,message,ack
   catch err then reply i,friendlyError(err,cmd),ack
 controls =
@@ -153,12 +169,20 @@ export handleCommand = (i) ->
   unless panelAction = i.customId?.startsWith('k7:') and (i.isMessageComponent() or i.isModalSubmit())
     return unless command = commands.get(action = cmd)
     if i.isAutocomplete()
+      if cmd in ['ytm','ytm-library']
+        return i.respond await suggestYtm(i).catch(-> [])
       try {query,next} = parsePlayRequest i.options.getFocused(),true
       catch then return i.respond([])
       warm = cmd is 'play' and query.length>=3 and channel and not s?.current
       return autocomplete i,(if cmd is 'play' then query else "#{cmd} #{query}"),next,(audio.youtube if warm)
     return unless i.isChatInputCommand()
     return reply(i,'Server unavailable.') unless guild?.available
+    if cmd is 'ytm-library'
+      await i.deferReply flags:64
+      current = s?.current if channel and s?.channelId is channel.id
+      try message = await editLibrary i,current
+      catch err then message = friendlyError(err,cmd)
+      return i.editReply message
     return play(i) if command.options.length
     return reply(i,joinFirst) unless channel?.type is ChannelType.GuildVoice
     return reply(i,wrongChannel) if s and s.channelId isnt channel.id
@@ -208,7 +232,12 @@ export handleCommand = (i) ->
       entry = s.history.find (t) -> t.id is target
       return i.reply('Track expired.') unless entry
       label = s.playLabel()
-      ok = s.enqueue {...makeTrack(link(entry) or entry.name),name:entry.name,requestedBy:i.user.id}
+      if entry.ytm
+        {ctx,item} = entry.ytm
+        return i.reply('Only the requester can replay this profile item.') if ctx.profile and ctx.owner isnt i.user.id
+        replay = ytmTrack ctx,item
+      else replay = makeTrack(link(entry) or entry.name)
+      ok = s.enqueue {...replay,name:entry.name,requestedBy:i.user.id}
       panel.show 'player',0,null,(if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.')
     when 'toggle','pause','resume','skip','clear','shuffle'
       return i.deferUpdate() if panelAction and action is 'clear' and panel.selection isnt 'confirm'
@@ -241,8 +270,12 @@ client.once Events.ClientReady,(ready) ->
     console.warn 'Command sync failed',code(err)
     setTimeout(sync,60000).unref()
   sync()
+  if process.env.K7_YTM_WARM
+    provider.call({op:'ready'}).then (version) -> console.log 'YouTube Music ready',version
+    .catch -> console.warn 'YouTube Music unavailable'
 shutdown = ->
   s.close() for s from sessions.values()
+  provider.close()
   audio.youtube.close()
   audio.memory.save()
   client.destroy()

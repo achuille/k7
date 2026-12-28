@@ -1,0 +1,274 @@
+"""K7's local provider host. Only JSON frames on stdout, no listening socket."""
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import sys
+import sqlite3
+from contextlib import aclosing
+from pathlib import Path
+
+import aiohttp
+import ytmusic_free as ytm
+from music_assistant_models.enums import MediaType
+
+TYPES = ('track', 'album', 'artist', 'playlist', 'podcast')
+TRACKS = ('track', 'podcast_episode')
+
+
+class InvalidTrim(ValueError):
+    pass
+
+
+class Provider(ytm.YoutubeMusicFreeProvider):
+    def _warn_library_error(self, context, err):
+        # MA logs failed ratings and returns None even when the write failed.
+        # Discord needs an explicit failure instead of a false confirmation.
+        if context.startswith('set_favorite '):
+            raise err
+        super()._warn_library_error(context, err)
+
+    async def _purge_legacy_auth_file(self):
+        # K7 has never owned Music Assistant's legacy auth file.
+        pass
+
+
+class Accounts:
+    def __init__(self, session):
+        self.session = session
+        self.instances = {}
+        path = Path(os.getenv('K7_YTM_CONFIG', '/config/ytmusic.json'))
+        self.config = json.loads(path.read_text()) if path.is_file() else {}
+
+    async def load(self, owner, profile):
+        options = dict(self.config.get('settings', {}))
+        # A global setting must never sign public requests in.
+        options.update(auth_type='none', cookie_header='')
+        if profile:
+            entry = self.config.get('accounts', {}).get(owner, {}).get(profile)
+            if not entry or not entry.get('cookie_header'):
+                raise PermissionError
+            options.update(entry, auth_type='cookie')
+        p = Provider('ytmusic_free--' + str(len(self.instances)), self.session, options)
+        p.profile_key = json.dumps([owner, profile])
+        await p.handle_async_init()
+        if profile and not p._authenticated:
+            raise PermissionError
+        return p
+
+    async def get(self, req):
+        profile = req.get('profile', '')
+        key = (req['owner'] if profile else '', profile)
+        if key not in self.instances:
+            self.instances[key] = asyncio.create_task(self.load(*key))
+        task = self.instances[key]
+        try:
+            return await asyncio.shield(task)
+        except Exception:
+            if self.instances.get(key) is task:
+                self.instances.pop(key)
+            raise
+
+
+def item(obj):
+    kind, key = obj.media_type.value, obj.item_id
+    artists = ', '.join(a.name for a in getattr(obj, 'artists', []) if a.name)
+    title = ' '.join(filter(None, [obj.name, getattr(obj, 'version', None)]))
+    name = f'{artists} — {title}' if artists else title
+    data = dict(kind=kind, key=key, title=title, artist=artists, name=name,
+                duration=getattr(obj, 'duration', None))
+    if kind in TRACKS:
+        video, start, end = ytm._split_track_id(ytm._split_episode_id(key)[1])
+        if not re.fullmatch(r'[\w-]{11}', video, re.ASCII):
+            raise ValueError
+        data.update(video=video, start=start, end=end)
+    return data
+
+
+def library_trims(p, video=None, key=None):
+    """YouTube saves only the bare video id. Keep explicit saved cuts per profile."""
+    path = os.getenv('K7_YTM_TRIMS')
+    if not path:
+        return {}
+    db = sqlite3.connect(path)
+    try:
+        with db:
+            db.execute('CREATE TABLE IF NOT EXISTS cuts (profile, video, item, PRIMARY KEY(profile,video))')
+            if video:
+                if key and '@' in key:
+                    db.execute('INSERT OR REPLACE INTO cuts VALUES (?,?,?)', (p.profile_key, video, key))
+                else:
+                    db.execute('DELETE FROM cuts WHERE profile=? AND video=?', (p.profile_key, video))
+                return {}
+            return dict(db.execute('SELECT video,item FROM cuts WHERE profile=?', (p.profile_key,)))
+    finally:
+        db.close()
+
+
+async def library(p, mode):
+    cached = await p.mass.cache.get(mode)
+    if cached is not None:
+        return cached
+    if mode == 'home':
+        rows = [dict(kind='shelf', key=row.item_id, name=row.name) for row in await p.recommendations()]
+    elif mode == 'uploads':
+        rows = [item(t) for t in await p.get_playlist_tracks(ytm.UPLOADS_PLAYLIST_ID)]
+    else:
+        kind = mode.removeprefix('library_')
+        if kind not in TYPES:
+            raise ValueError
+        cuts = library_trims(p) if kind == 'track' else {}
+        rows = []
+        async for obj in getattr(p, 'get_library_' + kind + 's')():
+            if key := cuts.get(obj.item_id):
+                _, start, end = ytm._split_track_id(key)
+                obj = p._apply_trim(obj, key, start, end)
+            rows.append(item(obj))
+    await p.mass.cache.set(mode, rows, expiration=60)
+    return rows
+
+
+async def search(p, mode, query):
+    if mode.startswith('library_') or mode in ('uploads', 'home'):
+        if not p._authenticated:
+            raise PermissionError
+        rows = await library(p, mode)
+        return [r for r in rows if query.casefold() in r['name'].casefold()][:25]
+    if not query:
+        return []
+    kind = {'radio': 'track', 'releases': 'artist'}.get(mode, mode)
+    if kind not in TYPES:
+        raise ValueError
+    results = await p.search(query, [MediaType(kind)], limit=20)
+    match = p._parse_youtube_url(query)
+    first = match[0] if match else kind
+    buckets = dict.fromkeys((first, kind))
+    return [item(t) for name in buckets for t in getattr(results, name + 's')]
+
+
+async def children(p, mode, obj):
+    key, kind = obj['key'], obj['kind']
+    if kind == 'shelf':
+        rows = await p.get_recommendation_items(key)
+    elif kind == 'artist':
+        rows = (await p.get_artist_albums(key) if mode == 'releases'
+                else (await p.get_artist_toptracks(key))[:10])
+    elif kind == 'album':
+        rows = await p.get_album_tracks(key)
+    elif kind == 'playlist':
+        rows = await p.get_playlist_tracks(key)
+    elif kind == 'podcast':
+        rows = [t async for t in p.get_podcast_episodes(key)]
+    elif mode == 'radio' and kind == 'track':
+        rows = await p.get_similar_tracks(key, limit=25)
+    else:
+        return []
+    return [item(t) for t in rows if t.media_type.value in (*TYPES, 'podcast_episode')]
+
+
+async def dispatch(p, req):
+    op, mode = req['op'], req.get('mode')
+    if op == 'ready':
+        return ytm.__version__
+    if op == 'search':
+        return await search(p, mode, req['query'])
+    if op == 'children':
+        return await children(p, mode, req['item'])
+    obj = req['item']
+    key, kind = obj['key'], obj['kind']
+    if op == 'get' and kind in (*TYPES, 'podcast_episode'):
+        if kind == 'track' and obj.get('trim'):
+            _, start, end = ytm._split_trim_spec('v ' + obj['trim'])
+            if start is None and end is None:
+                raise InvalidTrim
+            key = ytm._encode_track_id(key, start, end)
+        return item(await getattr(p, 'get_' + kind)(key))
+    if op == 'played':
+        await p.on_played(MediaType(kind), key, req['complete'], req['seconds'],
+                          is_playing=req['playing'])
+        return True
+    if not p._authenticated or kind not in TYPES[:4]:
+        raise PermissionError
+    await p._ensure_uploads_known(MediaType(kind))
+    if p._is_upload_item(key, MediaType(kind)):
+        return False
+    if op in ('like', 'dislike') and kind == 'track':
+        await p.set_favorite(key, MediaType.TRACK, op == 'like')
+        result = True
+    elif op == 'add':
+        result = await p.library_add(await getattr(p, 'get_' + kind)(key))
+    elif op == 'remove':
+        result = await p.library_remove(key, MediaType(kind))
+    else:
+        raise ValueError
+    if result:
+        if kind == 'track':
+            video, _, _ = ytm._split_track_id(key)
+            library_trims(p, video, key if op in ('like', 'add') else None)
+        await p.mass.cache.clear()
+    return result
+
+
+def emit(seq, **fields):
+    print(json.dumps(dict(seq=seq, **fields), separators=(',', ':')), flush=True)
+
+
+async def serve(accounts, req, credit):
+    seq = req['seq']
+    try:
+        p = await accounts.get(req)
+        if req['op'] != 'stream':
+            emit(seq, result=await dispatch(p, req))
+            return
+        obj = req['item']
+        if obj['kind'] not in TRACKS:
+            raise ValueError
+        details = await p.get_stream_details(obj['key'], MediaType(obj['kind']))
+        async with aclosing(p.get_audio_stream(details)) as stream:
+            async for chunk in stream:
+                # A consumer that pauses must not block other guilds or searches.
+                await credit.wait()
+                credit.clear()
+                emit(seq, chunk=base64.b64encode(chunk).decode('ascii'))
+        emit(seq, result=True)
+    except InvalidTrim:
+        emit(seq, error='trim')
+    except PermissionError:
+        emit(seq, error='account')
+    except Exception as exc:
+        # Never pass exception messages, request headers or CDN links to Discord.
+        emit(seq, error=type(exc).__name__)
+
+
+async def main():
+    logging.disable(logging.CRITICAL)
+    reader = asyncio.StreamReader()
+    loop = asyncio.get_running_loop()
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    jobs = {}
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=35)) as session:
+        accounts = Accounts(session)
+        async for line in reader:
+            req = json.loads(line)
+            seq = req['seq']
+            if req['op'] in ('cancel', 'next'):
+                if seq in jobs:
+                    task, credit = jobs[seq]
+                    task.cancel() if req['op'] == 'cancel' else credit.set()
+                continue
+            if len(jobs) >= 32:
+                emit(seq, error='busy')
+                continue
+            credit = asyncio.Event()
+            credit.set()
+            task = asyncio.create_task(serve(accounts, req, credit))
+            jobs[seq] = task, credit
+            task.add_done_callback(lambda _, n=seq: jobs.pop(n, None))
+        for task, _ in jobs.values():
+            task.cancel()
+
+
+if __name__ == '__main__':
+    asyncio.run(main())

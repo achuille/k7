@@ -11,11 +11,11 @@ silence = Buffer.alloc FRAME_BYTES
 standby = undefined
 ready = -> standby and not standby.killed and standby.exitCode is null and standby.signalCode is null
 
-decoder = (seconds) ->
+decoder = (seconds, limit = MAX_SECONDS) ->
   seek = if seconds then ['-ss', String(seconds)] else []
   spawn 'ffmpeg', [
     '-v', 'error', '-nostdin', '-threads', '1', '-protocol_whitelist', 'pipe', '-format_whitelist', FORMATS, '-probesize', '4096', '-analyzeduration', '20000', '-i', 'pipe:0'
-    ...seek, '-map', '0:a:0', '-t', String(MAX_SECONDS), '-threads', '1', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'
+    ...seek, '-map', '0:a:0', '-t', String(limit), '-threads', '1', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'
   ], stdio: ['pipe', 'pipe', 'ignore']
 
 export prepareDecoder = ->
@@ -41,7 +41,9 @@ decode = (resource) ->
     child = source = abort = undefined
     signal.throwIfAborted()
     try
-      child = if not start and ready() then standby else decoder(start)
+      offset = track.window?.start or 0
+      limit = if track.window?.end then Math.min(MAX_SECONDS,track.window.end-offset) else MAX_SECONDS
+      child = if not start and not track.window and ready() then standby else decoder(offset+start,limit-start)
       standby = undefined if child is standby
       abort = addAbortListener signal, -> child.kill 'SIGKILL'
       completed = once(child, 'close').then (([code]) -> code is 0), -> false
@@ -96,7 +98,7 @@ export frames = (source, prebuffer = 1, track, trim = 30) ->
 
 export openAudio = (track, controller, onFailure, {trim = 30} = {}) ->
   resource = {playbackDuration: 0, metadata: track, complete: false, controller}
-  pcm = levelFrames frames(decode(resource), 25, track, trim), resource
+  pcm = levelFrames frames(decode(resource), 25, track, (if track.window then 0 else trim)), resource
   stream = resource.playStream = Readable.from pcm, signal: controller.signal, highWaterMark: 300
   stream.on('error', (err) -> onFailure resource,err unless controller.signal.aborted).read 0
   resource

@@ -41,6 +41,8 @@ export class Mixer extends AudioPlayer
         frame = stream.read() if finished or not @state.rebuffering or stream.readableLength >= 30
         if frame
           resource.playbackDuration += 20
+          if resource.playbackDuration % 30000 is 0
+            resource.metadata?.report? resource.playbackDuration,false,true
           misses = 0
           @emit 'buffer', @state.rebuffering = false if @state.rebuffering
           @encoder ?= createEncoder()

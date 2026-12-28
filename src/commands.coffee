@@ -35,3 +35,37 @@ export syncCommands = (app,specs=commands.values()) ->
   remaining = await app.client.rest.get route
   throw Error('Retired command still registered.') if remaining.some retired
   changes.length + 1
+
+choices = (items) -> {name,value} for name,value of items
+modes =
+  'Song or video':'track'
+  'Album':'album'
+  'Artist · top songs':'artist'
+  'Playlist or mix':'playlist'
+  'Song radio':'radio'
+  'Artist · albums, singles and EPs':'releases'
+  'Podcast':'podcast'
+  'Library · songs':'library_track'
+  'Library · albums':'library_album'
+  'Library · artists':'library_artist'
+  'Library · playlists':'library_playlist'
+  'Library · podcasts':'library_podcast'
+  'Uploaded songs':'uploads'
+  'Recommendations':'home'
+field = (name,description,extra={}) -> {name,description,type:Option.String,...extra}
+profile = field 'profile','Your configured YouTube Music profile name',max_length:32
+query = field 'query','Search, paste a YouTube link or pick a suggestion',autocomplete:true,max_length:2048
+register = (name,description,options) -> commands.set name,{name,description,type:1,contexts:[0],integration_types:[0],options}
+register 'ytm','Play from YouTube Music',[
+  field 'type','What to look for',required:true,choices:choices(modes)
+  query
+  field 'item','Pick one song, release, episode or recommendation',autocomplete:true,max_length:200
+  position
+  profile
+]
+register 'ytm-library','Update your own YouTube Music library',[
+  field 'action','Change to make',required:true,choices:choices({'Add':'add','Remove':'remove','Like':'like','Dislike':'dislike'})
+  field 'type','Defaults to song',choices:choices({'Song':'track','Album':'album','Artist':'artist','Playlist':'playlist'})
+  {...query,description:'Select a suggestion or leave empty for the current song'}
+  profile
+]

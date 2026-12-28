@@ -4,3 +4,11 @@
 !src/
 !src/*.js
 !src/*.coffee
+
+!provider/
+!provider/*.py
+!provider/requirements.txt
+!provider/ytmusic_free/
+!provider/ytmusic_free/*.py
+!provider/ytmusic_free/LICENSE
+provider/**/__pycache__/

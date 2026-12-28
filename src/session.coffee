@@ -6,7 +6,7 @@ import {QUEUE_LIMIT} from './collections.js'
 import {within, searchResumeAt} from './discovery.js'
 import {cancelRequests} from './requests.js'
 
-HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration']
+HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration', 'ytm']
 held = (entry) -> Boolean entry?.batch?.held
 activeFirst = (a,b) -> held(a) - held(b)
 retryAt = (entry) ->
@@ -43,6 +43,8 @@ export class MusicSession
       @changed()
     @player.on 'stateChange', ({resource, status: previous}, {status}) =>
       @changed()
+      if status is 'paused' and previous is 'playing'
+        resource?.metadata?.report? resource.playbackDuration,false,false
       if status is 'idle'
         return unless @current and resource?.metadata is @current
         # FFmpeg can finish several seconds ahead of the actual Opus output.
@@ -52,7 +54,7 @@ export class MusicSession
           Object.assign resource.metadata,problemCode:'K7_STALL',problem:failureText.get('K7_STALL')
         else if not drained
           Object.assign resource.metadata,problemCode:'K7_SHORT',problem:failureText.get('K7_SHORT')
-        return @finish resource.metadata, (if drained and previous isnt 'buffering' then 'finished' else 'recording')
+        return @finish resource.metadata, (if drained and previous isnt 'buffering' then 'finished' else 'recording'),false,resource
       return unless status is 'playing'
       return if @emptyRoom and @pauseForAbsence()
       @firstAudioAt ?= performance.now()
@@ -289,8 +291,9 @@ export class MusicSession
     if batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry
       @queue.sort (a,b) -> activeFirst(a,b) or (a.batch is batch) - (b.batch is batch)
       @takeIntro() if @prepared and @prepared.metadata isnt @queue[0]
-  finish: (track, outcome, seamless = false) ->
+  finish: (track, outcome, seamless = false, resource = @player?.state?.resource) ->
     return unless track and track is @current
+    track.report? resource.playbackDuration,outcome is 'finished',false if resource?.metadata is track and resource.playbackDuration
     failed = outcome in ['recording','voice']
     if failed
       @stats.failed++
@@ -332,6 +335,7 @@ export class MusicSession
   skip: -> @finish @current, 'skipped'
   close: =>
     return if @closed
+    @current?.report? resource.playbackDuration,false,false if (resource = @player?.state?.resource)?.playbackDuration
     Object.assign this, closed: true, current: undefined, pausedForAbsence:undefined
     cancelRequests this
     clearTimeout @voiceTimer

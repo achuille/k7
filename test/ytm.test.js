@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {commands} from '../dist/commands.js';
+import {provider} from '../dist/provider.js';
+import {editLibrary,lookupYtm,suggestYtm,youtubeRequest,ytmTrack} from '../dist/ytm.js';
+import {parsePlayRequest} from '../dist/requests.js';
+
+const song={name:'One',kind:'track',key:'abcdefghijk',video:'abcdefghijk',duration:120};
+const other={...song,name:'Two',key:'12345678901',video:'12345678901'};
+const interaction=(values,focus='query',user='me',commandName='ytm')=>({
+  commandName,user:{id:user},options:{
+    getString:n=>values[n]??null,getFocused:()=>({name:focus,value:values[focus]||''})}
+});
+
+test('YouTube commands register with the right mode and preserve video vs playlist intent',()=>{
+  const modes=commands.get('ytm').options[0].choices;
+  assert.equal(modes.length,14);
+  assert.ok(modes.some(c=>c.value==='releases'));
+  assert.equal(commands.get('ytm-library').options[0].choices[3].value,'dislike');
+  const mixed='https://music.youtube.com/watch?v=abcdefghijk&list=PLabc';
+  assert.equal(youtubeRequest(mixed).key,song.key);
+  assert.equal(youtubeRequest('playlist '+mixed).key,'PLabc');
+  assert.equal(youtubeRequest('https://youtu.be/abcdefghijk @-2:30').trim,'@-2:30');
+  assert.equal(youtubeRequest(parsePlayRequest('ytmusic_free://track/abcdefghijk@15-90').query).trim,'@15-90');
+  assert.equal(youtubeRequest('https://www.deezer.com/track/1'),undefined);
+  assert.throws(()=>youtubeRequest('https://www.youtube.com.example/watch?v=abcdefghijk'));
+});
+
+test('autocomplete pins one release and one track without a second search',async t=>{
+  const root={name:'Same album',kind:'album',key:'album2'};
+  const calls=t.mock.method(provider,'call',async r=>{
+    if(r.op==='search')return [{...root,key:'album1'},root];
+    assert.equal(r.item.key,'album2');
+    return [song,other];
+  });
+  const values={query:'Same album',type:'album'};
+  values.query=(await suggestYtm(interaction(values)))[1].value;
+  values.item=(await suggestYtm(interaction(values,'item')))[1].value;
+  const {tracks}=await lookupYtm(interaction(values),t.signal);
+  assert.equal(tracks[0].name,'Two');
+  assert.equal(calls.mock.callCount(),2);
+  await assert.rejects(lookupYtm(interaction(values,'query','someone'),t.signal),/fresh/);
+  await assert.rejects(lookupYtm(interaction({...values,profile:'second'}),t.signal),/fresh/);
+});
+
+test('podcasts, radio and discography expand in provider order and respect queue limits',async t=>{
+  t.mock.method(provider,'call',async req=>{
+    if(req.op==='search')return [req.mode==='radio'?song:{kind:req.mode==='releases'?'artist':req.mode,name:'Root',key:'root'}];
+    if(req.item.kind==='artist')return [{kind:'album',name:'A',key:'album'}];
+    if(req.item.kind==='playlist')return Array(201).fill(song);
+    return [other,song];
+  });
+  const go=type=>lookupYtm(interaction({type,query:'find'}),t.signal);
+  assert.deepEqual((await go('radio')).tracks.map(t=>t.name),['Two','One']);
+  assert.deepEqual((await go('releases')).tracks.map(t=>t.name),['Two','One']);
+  assert.deepEqual((await go('podcast')).tracks.map(t=>t.name),['Two']);
+  await assert.rejects(go('playlist'),/200-track/);
+});
+
+test('a library change needs a deliberate selection and only acts on the caller’s profile',async t=>{
+  const calls=t.mock.method(provider,'call',async req=>req.op==='search'?[song]:true);
+  const values={type:'track',query:'One',action:'like'};
+  const i=interaction(values,'query','listener','ytm-library');
+  await assert.rejects(editLibrary(i),/fresh/);
+  assert.equal(calls.mock.callCount(),0);
+  values.query=(await suggestYtm(i))[0].value;
+  assert.match(await editLibrary(i),/Liked/);
+  assert.deepEqual(calls.mock.calls.at(-1).arguments[0],{owner:'listener',profile:'default',mode:'track',op:'like',item:song});
+  values.query=null;
+  await assert.rejects(editLibrary(i,ytmTrack({owner:'somebody',profile:'default'},song)),/fresh/);
+  const track=ytmTrack({owner:'listener',profile:'default'},song);
+  track.report(30340,false,true);
+  assert.equal(calls.mock.calls.at(-1).arguments[0].seconds,30);
+  assert.equal(ytmTrack({},song).report,undefined);
+});

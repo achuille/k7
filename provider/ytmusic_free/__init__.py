@@ -92,9 +92,7 @@ from music_assistant_models.media_items import (
 )
 from music_assistant_models.streamdetails import StreamDetails
 
-from music_assistant.controllers.cache import use_cache
-from music_assistant.helpers.util import infer_album_type, install_package, parse_title_and_version
-from music_assistant.models.music_provider import MusicProvider
+from host import MusicProvider, infer_album_type, install_package, parse_title_and_version, use_cache
 
 from .playback_cookies import (
     apply_signed_in_options,

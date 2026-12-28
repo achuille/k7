@@ -305,3 +305,29 @@ test('/play shows the matching album and accepts both the typed name and the cho
   assert.ok(requests.every(host=>host.startsWith('itunes.apple.com/')||host.startsWith('api.deezer.com/')));
   assert.equal(pick.mock.callCount(),0);
 });
+
+test('Discord /ytm and /play send exact provider selections through the shared queue',async t=>{
+  const {sessions,handleCommand}=await offlineBot(t);
+  const {ChannelType}=await import('discord.js');
+  const {provider}=await import('../dist/provider.js');
+  const channel={type:ChannelType.GuildVoice,id:'voice'};
+  const guild={id:'ytm',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
+  const queue=[];
+  sessions.set(guild.id,{channelId:channel.id,queue,current:{name:'Current'},
+    panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
+    playLabel:()=> 'Queued',enqueueMany:items=>queue.push(...items)});
+  const song={kind:'track',key:'abcdefghijk',video:'abcdefghijk',name:'Original'};
+  const calls=t.mock.method(provider,'call',async r=>r.op==='get'?{...song,start:15,end:90,key:song.key+'@15-90'}:[song]);
+  const values={type:'track',query:'sample'};
+  const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'ytm',
+    options:{getString:n=>values[n]||null,getFocused:()=>({name:'query',value:values.query})},
+    isAutocomplete:()=>false,isChatInputCommand:()=>true,deferReply:async()=>{},editReply:m=>m};
+  const [choice]=await handleCommand({...base,isAutocomplete:()=>true,respond:c=>c});
+  values.query=choice.value;
+  assert.match(await handleCommand(base),/Original/);
+  assert.equal(queue.shift().ytm.item.key,song.key);
+  values.query='https://youtu.be/abcdefghijk @15-90';
+  assert.match(await handleCommand({...base,commandName:'play'}),/Original/);
+  assert.deepEqual(queue.shift().window,{start:15,end:90});
+  assert.equal(calls.mock.callCount(),2);
+});

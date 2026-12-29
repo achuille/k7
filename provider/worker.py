@@ -247,10 +247,11 @@ async def serve(accounts, req, credit):
             raise ValueError
         details = await p.get_stream_details(obj['key'], MediaType(obj['kind']))
         async with aclosing(p.get_audio_stream(details)) as stream:
-            async for chunk in stream:
-                # A consumer that pauses must not block other guilds or searches.
-                await credit.wait()
+            # Wait before reading. The next chunk may start a new 1 MiB range.
+            while await credit.wait():
                 credit.clear()
+                if (chunk := await anext(stream, None)) is None:
+                    break
                 emit(seq, chunk=chunk)
         emit(seq, result=True)
     except InvalidTrim:
@@ -274,22 +275,21 @@ async def main():
         accounts = Accounts(session)
         async for line in reader:
             req = json.loads(line)
-            seq = req['seq']
-            if req['op'] in ('cancel', 'next'):
+            seq, op = req['seq'], req['op']
+            if op == 'cancel':
+                if job := jobs.pop(seq, None):
+                    job[0].cancel()
+            elif op == 'next':
                 if seq in jobs:
-                    if req['op'] == 'cancel':
-                        jobs.pop(seq)[0].cancel()
-                    else:
-                        jobs[seq][1].set()
-                continue
-            if len(jobs) >= 32:
+                    jobs[seq][1].set()
+            elif len(jobs) >= 32:
                 emit(seq, error='busy')
-                continue
-            credit = asyncio.Event()
-            credit.set()
-            task = asyncio.create_task(serve(accounts, req, credit))
-            jobs[seq] = task, credit
-            task.add_done_callback(lambda _, n=seq: jobs.pop(n, None))
+            else:
+                credit = asyncio.Event()
+                credit.set()
+                task = asyncio.create_task(serve(accounts, req, credit))
+                jobs[seq] = task, credit
+                task.add_done_callback(lambda _, n=seq: jobs.pop(n, None))
         for task, _ in jobs.values():
             task.cancel()
 

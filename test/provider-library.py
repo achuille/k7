@@ -12,10 +12,44 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'provider'))
 from host import Cache
-from worker import Accounts, Provider, dispatch, search
+from worker import Accounts, Provider, dispatch, search, serve
 
 
 class Library(unittest.IsolatedAsyncioTestCase):
+    async def test_paused_stream_never_starts_an_extra_range(self):
+        requests, sent = [], []
+        delivered, closed, credit = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def chunks(_):
+            try:
+                for n in range(3):
+                    requests.append(n)
+                    yield bytes([n])
+            finally:
+                closed.set()
+
+        def emitted(seq, chunk):
+            sent.append(chunk)
+            delivered.set()
+
+        p = SimpleNamespace(get_audio_stream=chunks, get_stream_details=AsyncMock())
+        accounts = SimpleNamespace(get=AsyncMock(return_value=p))
+        req = dict(seq=1, op='stream', item=dict(kind='track', key='abcdefghijk'))
+        with patch('worker.emit', side_effect=emitted):
+            task = asyncio.create_task(serve(accounts, req, credit))
+            try:
+                for n in range(2):
+                    credit.set()
+                    await asyncio.wait_for(delivered.wait(), 1)
+                    delivered.clear()
+                    self.assertEqual(sent[-1], bytes([n]))
+                    self.assertEqual(requests, list(range(n + 1)))
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                self.assertTrue(closed.is_set())
+
     async def test_parallel_filters_share_one_library_per_profile(self):
         async def home(label):
             await asyncio.sleep(.01)

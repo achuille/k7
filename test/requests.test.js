@@ -93,6 +93,22 @@ test('a lookup ignoring cancellation cannot hold the next request or enqueue its
   assert.equal(session.pendingMusic,undefined);
 });
 
+test('finished searches release deadlines even while an earlier request is still pending',async()=>{
+  const session={}, seen=[], signals=[];
+  const gate=Promise.withResolvers();
+  const first=inRequestOrder(session,()=>gate.promise,v=>seen.push(v));
+  const rest=Array.from({length:32},(_,n)=>inRequestOrder(session,signal=>{
+    signals.push(signal);
+    return n;
+  },v=>seen.push(v),25));
+  await new Promise(resolve=>setTimeout(resolve,55));
+  gate.resolve(-1);
+  await Promise.all([first,...rest]);
+  assert.deepEqual(seen,Array.from({length:33},(_,i)=>i-1));
+  assert.ok(signals.every(signal=>!signal.aborted));
+  assert.equal(session.pendingMusic,undefined);
+});
+
 test('clearing while a request is loading cancels the entire pending batch and accepts new requests',async()=>{
   const {MusicSession}=await import('../dist/session.js');
   const s=Object.assign(Object.create(MusicSession.prototype),{queue:[],queueChanged:()=>true});

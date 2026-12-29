@@ -1,6 +1,11 @@
 import {interruptible} from './metadata.js'
 import {scheduler} from 'node:timers/promises'
 
+lookupWithin = (job,ms,lookup) ->
+  timer = setTimeout (-> job.abort new DOMException('Search timed out.','TimeoutError')),ms
+  try await interruptible job.signal, -> lookup job.signal
+  finally clearTimeout timer
+
 # Answer superseded interactions promptly, even if a catalog ignores cancellation.
 turns = new Map()
 export promptKey = ({guildId,user,commandName}) -> "#{guildId}:#{user.id}:#{commandName}"
@@ -9,16 +14,14 @@ export complete = (i,uncached,lookup) ->
   previous = turns.get key
   previous?.abort()
   turns.set key,turn = new AbortController()
-  {signal} = turn
-  deadline = setTimeout (-> turn.abort()),2300
   try
-    if uncached? then await scheduler.wait (if previous or uncached.length<5 then 120 else 45),{signal}
-    else await scheduler.yield()
-    await interruptible signal, -> lookup signal
+    await lookupWithin turn,2300,(signal) ->
+      if uncached? then await scheduler.wait (if previous or uncached.length<5 then 120 else 45),{signal}
+      else await scheduler.yield()
+      signal.throwIfAborted()
+      lookup signal
   catch then [] if turns.get(key) is turn
-  finally
-    clearTimeout deadline
-    turns.delete key if turns.get(key) is turn
+  finally turns.delete key if turns.get(key) is turn
 
 # Accept Music Assistant's public item identifiers and the bare links people
 # paste into Discord. Only map known formats to the existing HTTPS parser.
@@ -45,25 +48,25 @@ export parsePlayRequest = (text,slash=false) ->
   next = /^(play\s+)?next\s+(.+)$/is.exec query
   if next and (bare or next[1]) then {query:linkedQuery(next[2].trim()),next:true} else {query:linkedQuery(query),next:false}
 export cancelRequests = (session) ->
-  return false unless session.pendingMusic
-  controller = session.requestController
-  session.requestController = session.pendingMusic = undefined
-  controller?.abort()
+  return false unless batch = session.pendingMusic
+  session.pendingMusic = undefined
+  reason = new DOMException 'Playback stopped.','AbortError'
+  job.abort reason for job from batch.jobs
   true
 
 export inRequestOrder = (session,lookup,commit,timeout=12000) ->
   refresh = -> session.panel?.update() unless session.current or session.closed
-  controller = session.requestController ?= new AbortController()
-  signal = AbortSignal.any [controller.signal,AbortSignal.timeout(timeout)]
-  task = Promise.resolve().then -> interruptible signal, -> lookup signal
-  turn = Promise.allSettled [session.pendingMusic,task]
+  batch = session.pendingMusic ?= {jobs:new Set()}
+  batch.jobs.add job = new AbortController()
+  task = Promise.resolve().then -> lookupWithin job,timeout,lookup
+  turn = Promise.allSettled [batch.done,task]
   # Carry only completion to the next request, never a chain of album results.
-  order = session.pendingMusic = turn.then(->)
+  batch.done = turn.then(->)
   refresh()
   [,result] = await turn
-  if session.pendingMusic is order
-    session.requestController = session.pendingMusic = undefined
+  batch.jobs.delete job
+  session.pendingMusic = undefined if session.pendingMusic is batch and not batch.jobs.size
   refresh()
-  controller.signal.throwIfAborted()
+  job.signal.throwIfAborted()
   throw result.reason if result.status is 'rejected'
   commit result.value

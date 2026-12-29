@@ -4,7 +4,7 @@ import {songInfo} from './youtube.js'
 import {librarySearch,searchCatalog,cachedSong,otherCatalog,pendingEdition,equivalent} from './catalog-search.js'
 export {librarySearch}
 import {LRUCache} from 'lru-cache'
-import {sharedMetadata} from './metadata.js'
+import {fetchHtml,sharedMetadata} from './metadata.js'
 import {bandcampPage, run} from './bandcamp.js'
 import {fetchJson, isHttps, within} from './discovery.js'
 cache = new LRUCache max: 24, ttl: 90000
@@ -79,15 +79,6 @@ export collectionRequest = (input) ->
   if /^[\w-]{2,100}$/.test(list or '') and /^(?:(?:www|music|m)\.)?youtube\.com\/(playlist|watch)$/.test(key)
     return {provider: 'extractor', value: "https://www.youtube.com/playlist?list=#{list}"} if prefix or key.endsWith('/playlist') or not searchParams.has('v')
   throw Error 'Use a supported album or playlist link.' if prefix
-
-fetchHtml = (url, signal, redirect = 'manual') ->
-  res = await fetch url, {signal, redirect}
-  return res.text() if res.ok
-  await res.body?.cancel()
-  if redirect is 'manual' and res.status in [301, 302, 307, 308]
-    next = URL.parse res.headers.get('location'), url
-    return fetchHtml(next, signal, 'error') if next?.origin is 'https://music.apple.com' and next.pathname.includes('/playlist/')
-  throw Error 'Collection unavailable.'
 
 item = (artist, title, catalogUrl, ms, image) ->
   cover = image?.replace('{w}', '300').replace('{h}', '300').replace('{f}', 'jpg').replace('100x100bb', '300x300bb')

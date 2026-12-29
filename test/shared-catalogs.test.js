@@ -47,6 +47,46 @@ test('one interrupted Bandcamp fallback never discards the other listener or reu
   assert.equal(fetch.mock.callCount(),1);
 });
 
+test('a caption and playback share a public Bandcamp page with independent cancellation',async t=>{
+  const {bandcampPage}=await import('../dist/bandcamp.js');
+  const {pageTitle}=await import('../dist/collections.js');
+  const link={url:'https://synthetic.bandcamp.com/track/fixture',service:'Bandcamp'};
+  const start=Promise.withResolvers(),release=Promise.withResolvers();
+  const fetch=t.mock.method(globalThis,'fetch',async (input,{signal,redirect})=>{
+    assert.equal(String(input),link.url);
+    assert.equal(redirect,'error');
+    start.resolve();
+    await release.promise;
+    signal.throwIfAborted();
+    const data={artist:'One & Two',current:{title:'Track'}};
+    return new Response('<div data-tralbum="'+JSON.stringify(data).replaceAll('&','&amp;').replaceAll('"','&quot;')+'">');
+  });
+  const selected=new AbortController();
+  const caption=pageTitle(link,selected.signal);
+  await start.promise;
+  const other=bandcampPage(link.url,t.signal);
+  selected.abort();
+  await assert.rejects(caption,{name:'AbortError'});
+  release.resolve();
+  assert.equal((await other).artist,'One & Two');
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+test('an oversized Bandcamp page stops reading even without a content length',async t=>{
+  const {bandcampPage}=await import('../dist/bandcamp.js');
+  let cancelled=false,read=0;
+  t.mock.method(globalThis,'fetch',async ()=>new Response(new ReadableStream({
+    pull(controller){
+      if(++read>8)return controller.error(Error('unbounded reader'));
+      controller.enqueue(new Uint8Array(1024*1024));
+    },
+    cancel(){cancelled=true;}
+  })));
+  await assert.rejects(bandcampPage('https://synthetic.bandcamp.com/track/oversized',t.signal),/large/);
+  assert.ok(cancelled);
+  assert.ok(4<=read && read<=5);
+});
+
 test('the public provider search serves a typed query and several parallel fallback candidates',async t=>{
   const video='123456abcde';
   const call=t.mock.method(provider,'call',async()=>{

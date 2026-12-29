@@ -68,7 +68,7 @@ Settings use the upstream keys, including `prefer_audio_quality`, `filter_ai_mus
 
 ## Run locally
 
-Install Node.js 22.12+, FFmpeg, curl and Python 3.14. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
+Install Node.js 22.12+, FFmpeg and Python 3.14. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
 
 ```sh
 python3.14 -m venv .venv

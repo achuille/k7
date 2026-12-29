@@ -157,7 +157,7 @@ test('native player needs no worker, expires cached metadata and rejects unavail
 
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import {renderDisc} from '../dist/artwork.js';
+import {discFor,renderDisc} from '../dist/artwork.js';
 import {skipMessage} from '../dist/views.js';
 
 test('GIF encoder produces a looping disc with multiple frames',async t=>{
@@ -167,6 +167,42 @@ test('GIF encoder produces a looping disc with multiple frames',async t=>{
   const probe=execFileSync('ffprobe',['-v','error','-count_frames','-show_entries','stream=nb_read_frames,codec_name,width,height','-of','json','pipe:0'],{input:data});
   const [stream]=JSON.parse(probe).streams;
   assert.deepEqual([stream.codec_name,stream.width,stream.height,Number(stream.nb_read_frames)],['gif',160,160,48]);
+});
+
+test('only identical artwork URLs reuse a disc across rooms, never just a song name',async t=>{
+  const image=readFileSync(new URL('../icon.png',import.meta.url));
+  const seen=[];
+  t.mock.method(globalThis,'fetch',async (url,{redirect})=>{
+    assert.equal(redirect,'error');
+    seen.push(url.href);
+    return new Response(image,{headers:{'content-type':'image/png'}});
+  });
+  const [a,b]=['a','b'].map(id=>'https://is1-ssl.mzstatic.com/image/'+id+'.png');
+  const [first,second,again]=await Promise.all([
+    discFor({name:'Same title',artwork:a},t.signal),
+    discFor({name:'Same title',artwork:b},t.signal),
+    discFor({name:'Different song on that album',cover:a},t.signal)
+  ]);
+  assert.ok(first?.length && second?.length);
+  assert.deepEqual(seen,[a,b]);
+  assert.equal(first,again);
+});
+
+test('untrusted, oversized and non-image covers never reach the renderer',async t=>{
+  const cancelled=[];
+  const attempts=t.mock.method(globalThis,'fetch',async url=>{
+    const big=url.pathname==='/big';
+    const body=new ReadableStream({
+      start(controller){controller.enqueue(new Uint8Array(big?4*1024*1024+1:2))},
+      cancel(){cancelled.push(url.pathname)}
+    });
+    return new Response(body,{headers:{'content-type':big?'image/png':'text/html'}});
+  });
+  const track={name:'Cover',cover:'https://is1-ssl.mzstatic.com.example/test',artwork:'https://f4.bcbits.com/big'};
+  assert.equal(await discFor(track,t.signal),undefined);
+  assert.equal(await discFor({...track,artwork:'https://f4.bcbits.com/not-an-image'},t.signal),undefined);
+  assert.equal(attempts.mock.callCount(),2);
+  assert.deepEqual(cancelled,['/big','/not-an-image']);
 });
 
 test('the player follows text commands and skip names both recordings',async()=>{

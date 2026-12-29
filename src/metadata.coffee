@@ -1,5 +1,22 @@
 import {addAbortListener} from 'node:events'
 
+# Count decoded bytes, including chunked replies and compressed pages.
+export readBody = (response,maxMiB) ->
+  size = 0
+  chunks = for await chunk from response.body
+    throw Error 'Response too large.' if (size += chunk.length)>maxMiB*1024*1024
+    chunk
+  Buffer.concat chunks,size
+
+export fetchHtml = (url,signal,redirect='manual',limit=12) ->
+  res = await fetch url,{signal,redirect}
+  return (await readBody res,limit).toString() if res.ok
+  await res.body?.cancel()
+  if redirect is 'manual' and res.status in [301,302,307,308]
+    next = URL.parse res.headers.get('location'),url
+    return fetchHtml(next,signal,'error') if next?.origin is 'https://music.apple.com' and next.pathname.includes('/playlist/')
+  throw Error 'Collection unavailable.'
+
 # A short head start for a preferred catalog, without a timer left after every hit.
 export upTo = (ms,work) ->
   timeout = Promise.withResolvers()

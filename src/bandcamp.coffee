@@ -1,14 +1,15 @@
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {Readable} from 'node:stream'
-import {MAX_SECONDS} from './discovery.js'
+import {MAX_SECONDS,within} from './discovery.js'
+import {fetchHtml,sharedMetadata} from './metadata.js'
 execute = promisify execFile
 export run = (binary,args,options) -> execute binary,args,{killSignal:'SIGKILL',...options}
 entities = {'&quot;': '"', '&#39;': "'", '&amp;': '&'}
 
-export bandcampPage = (page, signal) ->
-  {stdout} = await run 'curl', ['-fsS', '--proto', '=https', '--max-time', '7', '--', page], {signal, maxBuffer: 3 * 1024 * 1024}
-  attr = /\bdata-tralbum="([^"]+)"/.exec(stdout)?[1] or throw Error 'Bandcamp player unavailable.'
+export bandcampPage = (page, signal) -> sharedMetadata "page:#{page}",signal,(scope) ->
+  html = await fetchHtml page,within(7000,scope),'error',3
+  attr = /\bdata-tralbum="([^"]+)"/.exec(html)?[1] or throw Error 'Bandcamp player unavailable.'
   JSON.parse attr.replace(/&quot;|&#39;|&amp;/g, (m) -> entities[m])
 
 export bandcampAudio = (page, signal, describe) ->

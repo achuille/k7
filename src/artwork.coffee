@@ -1,7 +1,7 @@
 import {run} from './bandcamp.js'
 import {LRUCache} from 'lru-cache'
 import {isHttps} from './discovery.js'
-import {Agent,request} from 'undici'
+import {readBody} from './metadata.js'
 
 # Paint the grooves once and share a palette across all 48 frames.
 export renderDisc = (image, signal, youtube = false) ->
@@ -24,26 +24,28 @@ export renderDisc = (image, signal, youtube = false) ->
   job.child.stdin.on('error', ->).end image
   (await job).stdout
 
-covers = new LRUCache max: 6
-images = new Agent maxResponseSize: 4 * 1024 * 1024
+covers = new LRUCache max:6,ttl:600000,ttlAutopurge:true
 allowed = /(^|\.)(googleusercontent\.com|mzstatic\.com|spotifycdn\.com|scdn\.co|ytimg\.com|sndcdn\.com|bcbits\.com|vimeocdn\.com)$/
-disc = ({cover, sourcePage, externalUrl, name, artwork}, signal) ->
-  key = cover or sourcePage or externalUrl or name
-  return cached if cached = covers.get key
+disc = ({cover, sourcePage, artwork}, signal) ->
+  signal.throwIfAborted()
   id = URL.parse(sourcePage)?.searchParams.get('v')
   for url in [cover, artwork, (id and "https://i.ytimg.com/vi/#{id}/hqdefault.jpg")] when url
     host = URL.parse url
     continue unless isHttps(host) and allowed.test(host.hostname)
+    return cached if cached = covers.get host.href
     try
-      {body,headers,statusCode} = await request host,{signal,dispatcher:images}
-      unless statusCode is 200 and headers['content-type']?.startsWith('image/')
-        await body.dump()
+      res = await fetch host,{signal,redirect:'error'}
+      unless res.status is 200 and res.headers.get('content-type')?.startsWith('image/')
+        await res.body?.cancel()
         continue
-      data = await renderDisc Buffer.from(await body.arrayBuffer()), signal, host.hostname.endsWith('ytimg.com')
-      covers.set key, data
+      data = await renderDisc await readBody(res,4), signal, host.hostname.endsWith('ytimg.com')
+      covers.set host.href, data
       return data
     catch then signal.throwIfAborted()
   return
 
 serial = Promise.resolve()
-export discFor = (track, signal) -> serial = serial.catch(->).then -> disc(track, signal)
+export discFor = (track,signal) ->
+  result = serial.then -> disc track,signal
+  serial = result.then (->),(->)
+  result

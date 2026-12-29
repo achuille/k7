@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.js",
     "test:soak": "npm run build && node test/playback-soak.mjs",
     "postinstall": "node src/install-voice-clock.js",
-    "build": "coffee --no-header -bc -o dist src/*.coffee && cp src/ha.js src/update.js src/ytm.js dist/",
+    "build": "coffee --no-header -bc -o dist src/*.coffee && cp src/ha.js src/update.js dist/",
     "prestart": "npm run build",
     "pretest": "npm run build"
   },

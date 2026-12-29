@@ -1,0 +1,151 @@
+import {LRUCache} from 'lru-cache'
+import {provider} from './provider.js'
+import {collectionRequest,identifyExternalLink,QUEUE_LIMIT} from './collections.js'
+import {MAX_SECONDS} from './discovery.js'
+import {sharedMetadata} from './metadata.js'
+import {complete} from './requests.js'
+import {clip,clock} from './views.js'
+
+choices = new LRUCache max:2500,ttl:600000
+listings = new LRUCache maxSize:3200,maxEntrySize:500,sizeCalculation:((rows) -> rows.length),ttl:30000
+personal = (mode) -> /^(library_|home$|uploads$)/.test mode
+playable = (row) -> row.kind in ['track','podcast_episode']
+missing = -> Error 'No YouTube Music results.'
+expired = -> Error 'Select a fresh YouTube Music suggestion.'
+matches = (rows,text) -> rows.filter (row) -> row.name.toLowerCase().includes text.toLowerCase()
+
+context = ({options,user}) ->
+  mode = options.getString('type') or 'track'
+  profile = options.getString('profile')?.trim() or if options.getString('action') or personal(mode) then 'default' else ''
+  {owner:user.id,profile,mode}
+
+scope = (i,ctx,parent) -> JSON.stringify [i.guildId,ctx,parent]
+selected = (i,ctx,value,parent) ->
+  return unless value?.startsWith 'ytm:'
+  hit = choices.get value
+  throw expired() unless i and hit?.scope is scope(i,ctx,parent)
+  hit.row
+
+# Public listings can serve several listeners. Never share a profile or radio mix.
+listKey = ({mode,profile},target) ->
+  return if profile or mode is 'radio' or not target
+  JSON.stringify ['ytm',mode,if typeof target is 'string' then target else [target.kind,target.key]]
+list = (ctx,target,signal) ->
+  signal?.throwIfAborted()
+  return [] unless target or personal(ctx.mode)
+  req = if typeof target is 'string' then {op:'search',query:target} else {op:'children',item:target}
+  load = (scope) -> provider.call {...ctx,...req},scope
+  return load signal unless key = listKey ctx,target
+  return rows if rows = listings.get key
+  sharedMetadata key,signal,(scope) ->
+    rows = await load scope
+    scope.throwIfAborted()
+    listings.set key,rows if rows.length
+    rows
+choose = (i,ctx,query,signal) ->
+  selected(i,ctx,query) or (await list(ctx,query,signal))[0] or throw missing()
+
+export suggestYtm = (i) ->
+  ctx = context i
+  {name,value} = i.options.getFocused true
+  if name is 'item'
+    parent = i.options.getString('query') or ''
+    target = selected i,ctx,parent
+  else target = value.trim()
+  # Opening a selected album is a deliberate action, independent of the filter text.
+  key = listKey ctx,target
+  uncached = value unless key and (target.key or listings.has key)
+  results = await complete i,uncached,(signal) ->
+    if name is 'item'
+      root = target or await choose i,ctx,parent,signal
+      rows = matches (await list(ctx,root,signal)),value
+    else rows = await list ctx,target,signal
+    signal.throwIfAborted()
+    for row in rows[...25]
+      token = 'ytm:'+crypto.randomUUID()
+      choices.set token,{scope:scope(i,ctx,parent),row}
+      duration = if row.duration then ' · '+clock(row.duration) else ''
+      {name:clip(row.name.replace(/\s+/g,' ')+duration,100),value:token}
+  results or []
+
+export ytmTrack = (ctx,item,audio) ->
+  {name,title,artist,duration,start,end,kind,video} = item
+  publicSong = audio and not ctx.profile and kind is 'track' and artist and title and duration>0
+  return {...audio.fromCatalog(item),ytm:{ctx,item}} if publicSong and item.catalogOnly
+  throw missing() unless playable(item) and /^[\w-]{11}$/.test video
+  sourcePage = "https://music.youtube.com/watch?v=#{video}"
+  track = {name,title,artist,duration,sourcePage,externalUrl:sourcePage,ytm:{ctx,item}}
+  if start? or end?
+    start ?= 0
+    throw Error 'Invalid YouTube trim.' if start>=MAX_SECONDS or end? and end<=start
+    track.window = {start,end}
+  # Only an uncut public song may substitute the same recording from another source.
+  if publicSong and not track.window
+    direct = {url:sourcePage,duration,ytm:item}
+    track.openSource = audio.fromCatalog({name,title,artist,duration,catalogUrl:sourcePage,direct}).openSource
+  else
+    track.openSource = (signal,describe,retry) ->
+      return audio.openResolved(sourcePage,signal) if retry and audio and not ctx.profile
+      provider.stream ctx,item,signal
+  if ctx.profile
+    track.report = (ms,complete,playing) ->
+      provider.call({...ctx,op:'played',item,seconds:Math.floor(ms/1000),complete,playing}).catch(->)
+  track
+
+expand = (ctx,root,signal,audio,pick) ->
+  if playable(root) and ctx.mode isnt 'radio'
+    throw missing() if pick
+    return {tracks:[ytmTrack(ctx,root,audio)]}
+  rows = await list ctx,root,signal
+  rows = matches rows,pick if pick
+  throw missing() unless rows.length
+  if pick or root.kind in ['podcast','shelf'] or ctx.mode is 'releases'
+    return expand {...ctx,mode:rows[0].kind},rows[0],signal,audio
+  throw Error 'Collection exceeds the 200-track limit.' if rows.length>QUEUE_LIMIT
+  tracks = rows.map (row) -> ytmTrack ctx,row,audio
+  {tracks,collection:{name:root.name,kind:root.kind,total:tracks.length}}
+
+export lookupYtm = (i,signal,audio) ->
+  ctx = context i
+  query = i.options.getString('query') or ''
+  pick = i.options.getString 'item'
+  if row = selected i,ctx,pick,query
+    return expand {...ctx,mode:row.kind},row,signal,audio
+  expand ctx,(await choose i,ctx,query,signal),signal,audio,pick
+
+actions = {add:'Added',remove:'Removed',like:'Liked',dislike:'Disliked'}
+export editLibrary = (i,current) ->
+  ctx = context i
+  op = i.options.getString 'action'
+  query = i.options.getString 'query'
+  # Never apply a write to the first fuzzy search hit.
+  if query and query isnt 'current'
+    item = selected i,ctx,query
+  else
+    throw expired() if current?.ytm?.ctx.profile and current.ytm.ctx.owner isnt ctx.owner
+    item = current?.ytm?.item
+  throw expired() unless Object.hasOwn(actions,op) and item?.kind is ctx.mode and not item.catalogOnly
+  throw expired() if op in ['like','dislike'] and item.kind isnt 'track'
+  return 'YouTube Music couldn’t update your library.' unless await provider.call {...ctx,op,item}
+  "YouTube Music · #{actions[op]} · #{clip(item.name,120)}"
+
+# Keep the normal host and ID checks before routing /play links.
+export youtubeRequest = (text) ->
+  parts = /^((?:playlist|album)\s+)?(https:\/\/\S+?)(?:\s*(@[\dhms:]*-[\dhms:]*))?$/i.exec text
+  return unless parts
+  [,prefix='',url,trim] = parts
+  if collection = collectionRequest(prefix+url)
+    return unless collection.provider is 'extractor' and collection.value.startsWith('https://www.youtube.com/')
+    return {kind:'playlist',key:new URL(collection.value).searchParams.get('list')}
+  link = identifyExternalLink url
+  return unless link.service.startsWith 'YouTube'
+  {kind:'track',key:new URL(link.url).searchParams.get('v'),trim}
+
+export lookupLink = (item,signal,audio) ->
+  ctx = {mode:item.kind,profile:''}
+  root = await provider.call {...ctx,op:'get',item},signal
+  expand ctx,root,signal,audio
+
+export searchYtm = (mode,query,signal,audio) ->
+  ctx = {mode,profile:''}
+  expand ctx,(await choose null,ctx,query,signal),signal,audio

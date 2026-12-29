@@ -99,3 +99,72 @@ test('each public playlist item can independently leave the original provider',a
   const {tracks}=await lookupLink({kind:'playlist',key:'PL'},t.signal,audio);
   assert.deepEqual(await Promise.all(tracks.map(track=>text(track.openSource(t.signal)))),['provider','alternative','alternative']);
 });
+
+test('a selection belongs to its server as well as its listener, profile and parent',async t=>{
+  const values={query:'Room library',type:'track',profile:'home'};
+  const i={...interaction(values),guildId:'first'};
+  t.mock.method(provider,'call',async r=>r.op==='search'?[song]:true);
+  values.query=(await suggestYtm(i))[0].value;
+  const otherRoom={...i,guildId:'second'};
+  await assert.rejects(lookupYtm(otherRoom,t.signal),/fresh/);
+  values.action='like';
+  await assert.rejects(editLibrary(otherRoom),/fresh/);
+  assert.match(await editLibrary(i),/Liked/);
+});
+
+test('public item filters reuse the same listing, private profiles and radio stay independent',async t=>{
+  const root={name:'Filtered album',kind:'album',key:'filter-root'};
+  const searches=[], children=[];
+  t.mock.method(provider,'call',async r=>{
+    if (r.op==='search') {
+      searches.push(r);
+      return [r.mode==='radio'?song:root];
+    }
+    children.push(r);
+    return r.owner==='alice' && r.profile?[other]:[song,other];
+  });
+  async function filter(owner,profile,type='album') {
+    const values={query:'Filtered album',type,profile};
+    values.query=(await suggestYtm(interaction(values,'query',owner)))[0].value;
+    const i=interaction(values,'item',owner);
+    const [first]=await suggestYtm(i);
+    values.item='Two';
+    const [pick]=await suggestYtm(i);
+    assert.ok(pick.name.startsWith('Two'));
+    values.item=pick.value;
+    assert.equal((await lookupYtm(i,t.signal)).tracks[0].name,'Two');
+    return first.name;
+  }
+  assert.match(await filter('alice',''),/^One/);
+  assert.match(await filter('bob',''),/^One/);
+  assert.equal(searches.length,1);
+  assert.equal(children.length,1);
+  assert.match(await filter('alice','default'),/^Two/);
+  assert.match(await filter('bob','default'),/^One/);
+  assert.equal(children.length,5);
+  await filter('alice','','radio');
+  await filter('bob','','radio');
+  assert.equal(children.length,9);
+});
+
+test('one cancelled lookup does not cancel the shared public list for another server',async t=>{
+  const started=Promise.withResolvers(), answer=Promise.withResolvers();
+  let requests=0;
+  t.mock.method(provider,'call',async (req,signal)=>{
+    requests++;
+    started.resolve();
+    await answer.promise;
+    signal.throwIfAborted();
+    return [song];
+  });
+  const a=new AbortController();
+  const search=guildId=>({...interaction({query:'Shared public search'}),guildId});
+  const stop=assert.rejects(lookupYtm(search('first'),a.signal),{name:'AbortError'});
+  const keep=lookupYtm(search('second'),t.signal);
+  await started.promise;
+  a.abort();
+  answer.resolve();
+  await stop;
+  assert.equal((await keep).tracks[0].name,'One');
+  assert.equal(requests,1);
+});

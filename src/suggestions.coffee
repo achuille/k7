@@ -159,8 +159,8 @@ export autocomplete = (i,q,next,resolver) ->
   [,kind='track',input] = /^(?:(album|playlist|artiste?)\s+)?(.*)$/is.exec q
   if q.length>=2 and input and not http.test(input)
     warm = if mixed and kind is 'track' then mixedResults.has(q.toLowerCase()) else hasResults(kind.toLowerCase().replace(/e$/,''),input)
-    delay = (if input.length<5 then 120 else 45) unless warm
-  choices = await complete i,delay,(signal) ->
+    uncached = input unless warm
+  choices = await complete i,uncached,(signal) ->
     return [] if i.commandName in ['artist','album'] and q.trim() is i.commandName
     suggestions i.guildId,q,(-> not signal.aborted),mixed
   return i.respond([]) unless choices

@@ -3,14 +3,14 @@ import {scheduler} from 'node:timers/promises'
 
 # Answer superseded interactions promptly, even if a catalog ignores cancellation.
 turns = new Map()
-export complete = (i,delay,lookup) ->
+export complete = (i,uncached,lookup) ->
   key = "#{i.guildId}:#{i.user.id}:#{i.commandName}"
   previous = turns.get key
   previous?.abort()
   turns.set key,turn = new AbortController()
   signal = AbortSignal.any [turn.signal,AbortSignal.timeout(2300)]
   try
-    if delay then await scheduler.wait (if previous then 120 else delay),{signal}
+    if uncached? then await scheduler.wait (if previous or uncached.length<5 then 120 else 45),{signal}
     else await scheduler.yield()
     await interruptible signal, -> lookup signal
   catch then [] unless turn.signal.aborted

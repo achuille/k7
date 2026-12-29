@@ -1,4 +1,5 @@
 import {badge,buttonIcon,cursor,gold,orange,cream} from './theme.js'
+import {hash} from 'node:crypto'
 import {ButtonStyle,ComponentType,escapeMarkdown,hideLinkEmbed,hyperlink,time,userMention} from 'discord.js'
 {Primary,Secondary,Success,Danger} = ButtonStyle
 export row = (components...) -> {type:ComponentType.ActionRow,components}
@@ -29,6 +30,7 @@ export playerCard = (panel) ->
   joining = connection and connection.state.status isnt 'ready'
   first = queue[0]?.batch
   held = first?.held
+  upcoming = queue.filter (song) -> if held then song.batch is first else not song.batch?.held
   retry = held and first.catalog
   issue = (if held then queue[0].issue or first.problem else failure) unless t or pendingMusic
   retryText = retryLabel(panel.session,queue[0]) if held and not t and not pendingMusic
@@ -50,7 +52,7 @@ export playerCard = (panel) ->
   controls = []
   title = t?.title or t?.name or issue?.name
   if held and not t and not pendingMusic
-    count = queue.filter((song) -> song.batch is first).length
+    count = upcoming.length
     lines.push issue?.reason or 'Couldn’t play' unless retryText or state is issue?.reason
     lines.push retryText if retryText
     action = if retry then "Retry #{count} #{if count is 1 then 'track' else 'tracks'}" else 'Continue with '+(queue[0].title or queue[0].name)
@@ -66,9 +68,8 @@ export playerCard = (panel) ->
         fields.push {name:'Ends',value:time(Math.round(Date.now()/1000+t.duration-elapsed),'R'),inline:true}
     next = queue[0] unless held
     skip = if next then clip('Skip to '+(next.title or next.name),55) else 'Skip · End queue'
-    toggle = if paused then ["toggle:#{t.id}",'Resume',Success,false,'play'] else ["toggle:#{t.id}",'Pause',Primary,not playing,'pause']
+    toggle = if paused then ["resume:#{t.id}",'Resume',Success,false,'play'] else ["pause:#{t.id}",'Pause',Primary,not playing,'pause']
     controls.push buttons(panel,toggle,["skip:#{t.id}:#{next?.id or 'end'}",skip,Secondary,false,'skip'],['stop','Stop',Danger,false,'stop'])
-  upcoming = queue.filter (song) -> if held then song.batch is first else not song.batch?.held
   waiting = ("#{i+1}. #{trackLabel(song)}" for song,i in upcoming[...3])
   waiting.pop() while waiting.join('\n').length>1024
   group = if retry then 'Skipped' else if held then 'On hold' else 'Up next'
@@ -78,6 +79,8 @@ export playerCard = (panel) ->
   album = ['album',(if t then 'Add album' else 'Play album'),Secondary,false,'album']
   controls.push buttons(panel,add,album,more,['view:queue:0',"Queue · #{queue.length}",Secondary,false,'queue'])
   card {author:{name:state,icon_url:badge(panel,symbol)},color,title:(label(title) if title),url:link(t) or issue?.url,description:lines.join('\n\n') or undefined,fields},controls
+# A confirmation belongs to this exact queue, even when its length stays the same.
+export queueKey = (tracks) -> hash 'sha256',tracks.map((t) -> t.id).join(','),'base64url'
 export queueCard = (session,view='queue',index=0,selection) ->
   {current,player,panel,queue,history} = session
   prior = view is 'history'
@@ -104,7 +107,7 @@ export queueCard = (session,view='queue',index=0,selection) ->
       when selected and prior then [["replay#{key}",'Add to queue',Success,false,'add']]
       when selected then [["promote#{key}",(if selected.batch?.held then 'Retry track' else 'Play next'),Primary,selected is tracks[0] and not selected.batch?.held,(if selected.batch?.held then 'retry' else 'next')],["remove#{key}",'Remove',Danger,false,'remove']]
       when prior then []
-      when selection is 'confirm' then [["view:queue:#{page}",'Cancel'],["clear:#{page}","Clear all #{tracks.length} tracks",Danger,false,'clear']]
+      when selection is 'confirm' then [["view:queue:#{page}",'Cancel'],["clear:#{page}:#{queueKey(tracks)}","Clear all #{tracks.length} tracks",Danger,false,'clear']]
       else [tracks.length>1 and ['shuffle','Shuffle',Secondary,false,'shuffle'],["view:queue:#{page}:confirm",'Clear queue',Danger,false,'clear']]
     controls.push buttons(panel,actions...) if actions.length
   state = {paused:'Paused',playing:'Playing'}[player.state.status] or 'Loading'

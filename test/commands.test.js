@@ -153,6 +153,74 @@ test('expired or cross-channel modals cannot create a session or change the queu
   sessions.clear();
 });
 
+async function playerButtons(t) {
+  const {sessions,handleCommand}=await offlineBot(t);
+  const {VoicePanel}=await import('../dist/panel.js');
+  const {MusicSession}=await import('../dist/session.js');
+  const tracks=Array.from({length:5},(_,i)=>({id:crypto.randomUUID(),name:'Song '+i}));
+  const state={status:'playing'};
+  const s=Object.assign(Object.create(MusicSession.prototype),{
+    channelId:'room',current:tracks[0],queue:tracks.slice(1,4),history:[],prime(){},changed(){},
+    player:{state,pause(){state.status='paused';return true;},unpause(){state.status='playing';return true;}}
+  });
+  const panel=s.panel=new VoicePanel({id:'text'},s);
+  panel.update=()=>{};
+  panel.message={id:'current'};
+  t.after(()=>clearTimeout(panel.returnTimer));
+  sessions.set('buttons',s);
+  const click=(customId,message=panel.message)=>handleCommand({
+    guildId:'buttons',user:{id:'me'},guild:{voiceStates:{cache:new Map([['me',{channel:{id:'room'}}]])}},
+    customId,message,isMessageComponent:()=>true,isModalSubmit:()=>false,deferUpdate:async()=>{},reply:async m=>m
+  });
+  const button=label=>panel.payload().components.flatMap(r=>r.components).find(c=>c.label===label).custom_id;
+  return {s,button,click,tracks};
+}
+
+test('a double click on Pause or Resume cannot reverse the same action',async t=>{
+  const {s,click,button,tracks}=await playerButtons(t);
+  const pause=button('Pause');
+  await Promise.all([click(pause),click(pause)]);
+  assert.equal(s.player.state.status,'paused');
+  const resume=button('Resume');
+  await Promise.all([click(resume),click(resume)]);
+  assert.equal(s.player.state.status,'playing');
+  s.current=tracks[1];
+  await click(pause);
+  await click(button('Pause'),{id:'old'});
+  assert.equal(s.player.state.status,'playing');
+});
+
+test('Skip only advances once and only to the track named on the current button',async t=>{
+  const {s,click,button,tracks}=await playerButtons(t);
+  const old=button('Skip to Song 1');
+  s.skip=()=>{s.current=s.queue.shift();return true;};
+  s.moveNext(tracks[3].id);
+  assert.match(await click(old),/Queue changed.*Song 3/);
+  assert.equal(s.current,tracks[0]);
+  const current=button('Skip to Song 3');
+  assert.ok(current.length<=100);
+  await Promise.all([click(current),click(current)]);
+  assert.equal(s.current,tracks[3]);
+  assert.deepEqual(s.queue,[tracks[1],tracks[2]]);
+});
+
+test('Clear all only removes the tracks present when the confirmation was rendered',async t=>{
+  const {s,click,button,tracks}=await playerButtons(t);
+  s.panel.show('queue');
+  await click(button('Clear queue'));
+  const confirm=button('Clear all 3 tracks');
+  s.queue[1]=tracks[4];
+  await click(confirm);
+  assert.deepEqual(s.queue,[tracks[1],tracks[4],tracks[3]]);
+  await click(button('Clear queue'));
+  const fresh=button('Clear all 3 tracks');
+  assert.notEqual(fresh,confirm);
+  assert.ok(fresh.length<=100);
+  await click(fresh);
+  assert.deepEqual(s.queue,[]);
+  assert.equal(s.current,tracks[0]);
+});
+
 test('history retries the heard page first and keeps the original edition if it disappeared',async t=>{
   const {sessions,handleCommand}=await offlineBot(t);
   const {MusicSession}=await import('../dist/session.js');

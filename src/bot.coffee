@@ -9,7 +9,7 @@ import { PublicAudio } from './external.js'
 import { findCatalogTrack, buildCatalog, identifyExternalLink, collectionRequest, resolveCollection, catalogSong, pageTitle } from './collections.js'
 import { MusicSession } from './session.js'
 import { commands, syncCommands } from './commands.js'
-import { trackLabel, skipMessage, link } from './views.js'
+import { trackLabel, skipMessage, link, queueKey } from './views.js'
 import { VoiceStatus } from './status.js'
 import { addModal, VoicePanel } from './panel.js'
 import { parsePlayRequest, inRequestOrder } from './requests.js'
@@ -217,11 +217,11 @@ export handleCommand = (i) ->
     return i.reply(wrongChannel) unless channel?.id is s.channelId
     if i.isModalSubmit()
       return if action is 'submit' and param in ['next','add','album'] then play(i,param is 'next',param is 'album') else i.reply(expired)
-  {panel,current,queue,player} = s
+  {panel,current,queue} = s
   if panelAction
     return i.deferUpdate() if i.message?.id and panel.message?.id and i.message.id isnt panel.message.id
     return i.showModal(addModal(panel,action is 'next',lastSearch(i.guildId),action is 'album')) if action in ['add','next','album']
-    return i.deferUpdate() if action in ['skip','toggle'] and param isnt current?.id
+    return i.deferUpdate() if action in ['skip','pause','resume'] and param isnt current?.id
     next = queue[0] unless queue[0]?.batch?.held
     if action is 'skip' and target isnt (next?.id or 'end')
       panel.update true
@@ -261,11 +261,14 @@ export handleCommand = (i) ->
       else replay = makeTrack(link(entry) or entry.name)
       ok = s.enqueue {...replay,name:entry.name,requestedBy:i.user.id}
       panel.show 'player',0,null,(if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.')
-    when 'toggle','pause','resume','skip','clear','shuffle'
-      return i.deferUpdate() if panelAction and action is 'clear' and panel.selection isnt 'confirm'
-      op = if action isnt 'toggle' then action else if player.state.status is 'paused' then 'resume' else 'pause'
-      notice = controls[op] s
-      panel.show (if panelAction and action in ['shuffle','clear'] then 'queue' else 'player'),0,null,(notice if panelAction and action isnt 'toggle')
+    when 'pause','resume','skip','clear','shuffle'
+      if panelAction and action is 'clear'
+        return i.deferUpdate() unless panel.selection is 'confirm'
+        if target isnt queueKey(queue)
+          panel.show 'queue',Number(param),null,'Queue changed. Check it before clearing.'
+          return i.deferUpdate()
+      notice = controls[action] s
+      panel.show (if panelAction and action in ['shuffle','clear'] then 'queue' else 'player'),0,null,(notice if panelAction and action not in ['pause','resume'])
       return reply(i,notice) unless panelAction
     else return i.reply expired
   i.deferUpdate()

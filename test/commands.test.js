@@ -189,6 +189,48 @@ test('play takes the title first and never queues a default or a recent track', 
   assert.deepEqual(queue.map(t=>t.name),['Kraftwerk Autobahn']);
 });
 
+test('play looks up immediately but commits only acknowledged commands in arrival order',async t=>{
+  const {sessions,handleCommand}=await offlineBot(t);
+  const {PublicAudio}=await import('../dist/external.js');
+  const {ChannelType}=await import('discord.js');
+  const channel={type:ChannelType.GuildVoice,id:'voice'};
+  const guild={id:'ack',available:true,voiceStates:{cache:new Map([['me',{channel,channelId:'voice'}]])}};
+  const queue=[],requests=[];
+  sessions.set(guild.id,{channelId:channel.id,queue,current:{name:'Current'},
+    panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
+    playLabel:()=> 'Queued',enqueueMany:items=>queue.push(...items)});
+  const play=(query,ack)=>handleCommand({
+    guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},commandName:'play',
+    isAutocomplete:()=>false,isChatInputCommand:()=>true,
+    options:{getString:name=>name==='query'?query:null},deferReply:()=>ack.promise,editReply:m=>m
+  });
+  const first=Promise.withResolvers(), duplicate=Promise.withResolvers(), last=Promise.withResolvers();
+  const held=Promise.withResolvers();
+  t.mock.method(PublicAudio.prototype,'pick',async(name,signal)=>{
+    requests.push(signal);
+    if (name==='zz') return held.promise;
+    return {name};
+  });
+  const calls=[play('x',first),play('zz',duplicate),play('y',last)];
+  try{
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(requests.length,3);
+    assert.equal(queue.length,0);
+    last.resolve();
+    duplicate.reject(Object.assign(Error('already acknowledged'),{code:40060}));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(requests[1].aborted,true);
+    assert.equal(queue.length,0);
+    first.resolve();
+    const replies=await Promise.all(calls);
+    assert.equal(replies[1],undefined);
+    assert.deepEqual(queue.map(t=>t.name),['x','y']);
+  }finally{
+    first.resolve();duplicate.resolve();last.resolve();held.resolve({name:'zz'});
+    await Promise.allSettled(calls);
+  }
+});
+
 test('expired or cross-channel modals cannot create a session or change the queue', async t => {
   const {sessions,handleCommand} = await offlineBot(t);
   const state = {channel:{id:'other'}};

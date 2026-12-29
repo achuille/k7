@@ -4,6 +4,9 @@ import {scheduler} from 'node:timers/promises'
 lookupWithin = (job,ms,lookup) ->
   timer = setTimeout (-> job.abort new DOMException('Search timed out.','TimeoutError')),ms
   try await interruptible job.signal, -> lookup job.signal
+  catch err
+    job.abort err
+    throw err
   finally clearTimeout timer
 
 # Answer superseded interactions promptly, even if a catalog ignores cancellation.

@@ -158,7 +158,11 @@ play = (i,modalNext,albumInput=false) ->
       return lookup(q,preferred,signal) if /^album /i.test(q)
       selected = preferred or suggestedSong(i,q) or await exactChoice(q)
       lookup (selected or q),undefined,signal
-    message = await inRequestOrder s,findTracks,({collection,tracks}) ->
+    confirmed = (signal) ->
+      accepted = ack.then (ok) -> throw Error(requestExpired) unless ok
+      [result] = await Promise.all [findTracks(signal),accepted]
+      result
+    message = await inRequestOrder s,confirmed,({collection,tracks}) ->
       throw Error(requestExpired) if s.closed or voiceOf(i)?.channelId isnt s.channelId
       prefix = s.playLabel(next)+' · '
       t.requestedBy = user.id for t in tracks

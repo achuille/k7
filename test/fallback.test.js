@@ -324,6 +324,43 @@ test('the extractor switches only to a newer version that starts', async t => {
   assert.match(env.PATH,/bin:base$/);
 });
 
+test('daily extractor checks skip reinstalling the same build and verify an upgrade',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'k7-refresh-'));
+  const before=process.env.PATH;
+  t.after(async()=>{ process.env.PATH=before; await rm(dir,{recursive:true,force:true}); });
+  process.env.PATH=dir+':'+before;
+  await writeFile(join(dir,'yt-dlp'),'#!/bin/sh\necho 2026.09.04\n',{mode:0o700});
+  // Fake both the venv and pip. No real package installation or external network.
+  await writeFile(join(dir,'python3'),`#!/bin/sh
+    test "$1 $2" = "-m venv" || exit 1
+    mkdir -p "$3/bin"
+    cat > "$3/bin/pip" <<'STUB'
+#!/bin/sh
+echo '#!/bin/sh' > "$(dirname "$0")/yt-dlp"
+echo 'echo 2026.10.1' >> "$(dirname "$0")/yt-dlp"
+chmod 700 "$(dirname "$0")/yt-dlp"
+STUB
+    chmod 700 "$3/bin/pip"`,{mode:0o700});
+  const root=join(dir,'updates');
+  const env={PATH:'original'};
+  let version;
+  const requests=t.mock.method(globalThis,'fetch',async(url,{signal,redirect})=>{
+    assert.equal(String(url),'https://pypi.org/pypi/yt-dlp/json');
+    assert.equal(signal.aborted,false);
+    assert.equal(redirect,'error');
+    return Response.json({info:{version}});
+  });
+  for(version of ['2026.9.4','2026.8.15','2026.12.20rc1',undefined]){
+    assert.equal(await refreshExtractor(root,{env}),'2026.09.04');
+    assert.equal(env.PATH,'original');
+    await assert.rejects(stat(root),{code:'ENOENT'});
+  }
+  version='2026.10.1';
+  assert.equal(await refreshExtractor(root,{env}),version);
+  assert.ok(env.PATH.startsWith(root+'/'));
+  assert.equal(requests.mock.callCount(),5);
+});
+
 test('Bandcamp accepts the artist or label page and refuses fan pages', async t => {
   const row = (site,band_name,name,album_name) => ({type:'t',band_name,name,album_name,item_url_path:`https://${site}.bandcamp.com/track/x`});
   t.mock.method(globalThis,'fetch',async () => Response.json({auto:{results:[

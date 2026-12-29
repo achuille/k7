@@ -4,8 +4,8 @@ import {songInfo} from './youtube.js'
 import {librarySearch,searchCatalog,cachedSong,otherCatalog,pendingEdition,equivalent} from './catalog-search.js'
 export {librarySearch}
 import {LRUCache} from 'lru-cache'
-import {fetchHtml,sharedMetadata} from './metadata.js'
-import {bandcampPage, run} from './bandcamp.js'
+import {fetchHtml,sharedMetadata,run} from './metadata.js'
+import {bandcampPage} from './bandcamp.js'
 import {fetchJson, isHttps, within} from './discovery.js'
 cache = new LRUCache max: 24, ttl: 90000
 details = new LRUCache max: 250, ttl: 60000

@@ -1,10 +1,6 @@
-import {execFile} from 'node:child_process'
-import {promisify} from 'node:util'
 import {Readable} from 'node:stream'
 import {MAX_SECONDS,within} from './discovery.js'
 import {fetchHtml,sharedMetadata} from './metadata.js'
-execute = promisify execFile
-export run = (binary,args,options) -> execute binary,args,{killSignal:'SIGKILL',...options}
 entities = {'&quot;': '"', '&#39;': "'", '&amp;': '&'}
 
 export bandcampPage = (page, signal) -> sharedMetadata "page:#{page}",signal,(scope) ->

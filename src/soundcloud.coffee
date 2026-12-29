@@ -1,6 +1,5 @@
 import {LRUCache} from 'lru-cache'
-import {sharedMetadata} from './metadata.js'
-import {run} from './bandcamp.js'
+import {sharedMetadata,run} from './metadata.js'
 import {recordingMatch, primaryArtist, plainTitle} from './discovery.js'
 
 # A second catalog, independent of YouTube's search and playback limits.

@@ -1,4 +1,8 @@
 import {addAbortListener} from 'node:events'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+execute = promisify execFile
+export run = (binary,args,options) -> execute binary,args,{killSignal:'SIGKILL',...options}
 
 # Count decoded bytes, including chunked replies and compressed pages.
 export readBody = (response,maxMiB) ->

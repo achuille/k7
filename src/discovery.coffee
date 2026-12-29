@@ -54,9 +54,15 @@ export searchLimited = -> [...limits.values()].some paused
 export searchResumeAt = -> Math.max 0, ...[...limits.values()].map((limit) -> limit.until)
 export clearLimits = -> limits.clear()
 
-canonical = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
-normalizedNames = new LRUCache max:64,memoMethod:canonical
-export normalize = (s) -> if typeof s is 'string' and s.length<=200 then normalizedNames.memo(s) else canonical(s)
+memo = (fn) ->
+  cache = new Map()
+  (key) ->
+    return fn key unless typeof key is 'string' and key.length <= 200
+    return hit if (hit = cache.get key)?
+    cache.clear() if cache.size >= 128
+    cache.set key, hit = fn key
+    hit
+export normalize = memo (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
 words = (s) -> normalize(s).split(' ').filter(Boolean)
 cleanQuery = (q) -> normalize q.replace(/\b(?:lyrics?|paroles|official|officiel|audio|video|clip)\b/gi,'')
 exactTitle = (q,a,t) -> q in [t,"#{a} #{t}","#{t} #{a}"]
@@ -75,7 +81,7 @@ groups = [
   'dj set|full album|compilation|megamix|hour loop|1 hour',
   'nightcore|spee?d ?up|accelerated|accelere|pitch(?:ed)?(?: up| down)?|high pitched|chipmunk|8d|bass boosted',
 ].map (pattern) -> new RegExp "\\b(?:#{pattern})\\b"
-mask = (s) -> groups.reduce ((bits,re,i) -> if re.test(s) then bits | (1 << i) else bits),0
+mask = memo (s) -> groups.reduce ((bits,re,i) -> if re.test(s) then bits | (1 << i) else bits),0
 export baseTitle = (s,artist=normalize(s.artist)) ->
   name = normalize String(s.title or '').replace(PAREN,'')
   name = name.slice(artist.length+1) if artist and name.startsWith(artist+' ')
@@ -192,15 +198,15 @@ compatibleEdition = (record,song) ->
   year = wanted[1] or wanted[2]
   not year or year in [offered[1],offered[2]]
 editionPair = (a,b) ->
-  pair = [norm(a),norm(b)]
-  if /remaster/i.test b.title
-    row.title = row.title.replace(/ \d{4} (?:digital(?:ly)? )?remaster(?:ed)?$/, '') for row in pair
-  pair
+  titles = [baseTitle(a),baseTitle(b)]
+  return titles unless /remaster/i.test b.title
+  title.replace(/ \d{4} (?:digital(?:ly)? )?remaster(?:ed)?$/, '') for title in titles
 export sameEdition = (a,b) ->
   return true if a.url and a.url is b.url
   return false unless Math.abs(a.duration-b.duration)<=2 and compatibleEdition(a,b)
   [x,y] = editionPair a,b
-  x.clip is y.clip and x.artist is y.artist and x.title is y.title and x.mods is y.mods
+  x is y and normalize(a.artist) is normalize(b.artist) and isClip(a) is isClip(b) and
+    mask(normalize(a.title)) is mask(normalize(b.title))
 # Soundtrack uploads often put the album before the track name.
 export albumUpload = (record,song) ->
   return false unless record.album and record.duration and song.provider is 'video'
@@ -211,13 +217,14 @@ export albumUpload = (record,song) ->
 export catalogMatch = (record,candidate) -> compatibleEdition(record,candidate) and exactRecording(record,candidate)
 exactRecording = (record,candidate) ->
   return false if record.duration and Math.abs(record.duration-candidate.duration)>Math.max(3,record.duration*0.012)
-  [r,c] = editionPair record,candidate
-  return false if /\bradio edit\b/.test(r.raw) isnt /\bradio edit\b/.test(c.raw)
   performer = primary candidate.artist
-  return false unless performer and (performer is primary(record.artist) or c.artist is r.artist)
+  return false unless performer and (performer is primary(record.artist) or normalize(candidate.artist) is normalize(record.artist))
   return true if record.title and record.title is candidate.title
-  Boolean(r.title and c.title) and (r.title.replaceAll(' ','') is c.title.replaceAll(' ','') or
-    c.title.startsWith(r.title+' x ') and " #{r.artist} #{r.raw} ".includes(" #{c.title.slice(r.title.length+3)} "))
+  raw = normalize record.title
+  return false if /\bradio edit\b/.test(raw) isnt /\bradio edit\b/.test(normalize(candidate.title))
+  [title,copy] = editionPair record,candidate
+  Boolean(title and copy) and (title.replaceAll(' ','') is copy.replaceAll(' ','') or
+    copy.startsWith(title+' x ') and " #{normalize(record.artist)} #{raw} ".includes(" #{copy.slice(title.length+3)} "))
 # Store credits differ between services. Drop only notes that never name another recording.
 CREDIT = /[(\[](?:(?:feat|ft|with|avec|prod)\b|bof\b|bande originale|from\b|(?:\d{4} )?(?:digital )?remaster|album version|official|audio|visuali[sz]er|lyrics?|hd\b|hq\b)[^)\]]*[)\]]?/gi
 export primaryArtist = (s) -> String(s or '').split(/, | & | feat\. | x /i)[0].trim()

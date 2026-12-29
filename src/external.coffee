@@ -5,8 +5,9 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {Readable} from 'node:stream'
-import {within,albumUpload,catalogMatch,albumEdition,ambiguousEdit,asksForClip,discover,
-  eligible,isClip,rankSongs,sameEdition,trustedSong,instant,otherCut,recordingMatch,searchLimited,MAX_SECONDS} from './discovery.js'
+import {MAX_SECONDS,within} from './metadata.js'
+import {albumUpload,catalogMatch,albumEdition,ambiguousEdit,asksForClip,discover,
+  eligible,isClip,rankSongs,sameEdition,trustedSong,instant,otherCut,recordingMatch,searchLimited} from './discovery.js'
 import {YouTubeResolver,firstDirectAudio,raceAudio,playMatch,songInfo,videoId} from './youtube.js'
 import {catalogSong} from './collections.js'
 import {providerRows} from './ytm.js'

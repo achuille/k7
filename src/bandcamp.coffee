@@ -1,5 +1,4 @@
-import {MAX_SECONDS,within} from './discovery.js'
-import {fetchHtml,sharedMetadata} from './metadata.js'
+import {MAX_SECONDS,fetchHtml,sharedMetadata,within} from './metadata.js'
 entities = {'&quot;': '"', '&#39;': "'", '&amp;': '&'}
 
 export bandcampPage = (page, signal) -> sharedMetadata "page:#{page}",signal,(scope) ->

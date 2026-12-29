@@ -1,25 +1,6 @@
-import {setTimeout as wait} from 'node:timers/promises'
 import {LRUCache} from 'lru-cache'
-import {interruptible,readText,timedLookup,upTo} from './metadata.js'
+import {MAX_SECONDS,fetchJson,interruptible,timedLookup,upTo,within} from './metadata.js'
 export fold = (s) -> String(s ? '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
-export isHttps = (u) -> u?.protocol is 'https:' and not (u.username or u.password or u.port)
-export within = (ms,signal) -> if signal then AbortSignal.any([signal,AbortSignal.timeout(ms)]) else AbortSignal.timeout(ms)
-export fetchJson = (url,signal,body,headers={},fields,tries=2) ->
-  options = {signal,redirect:'error'}
-  Object.assign(options,method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)) if body
-  r = await fetch (if fields then url+'&fields='+fields else url),options
-  if r.ok
-    data = JSON.parse await readText r
-    # Deezer reports its short request quota inside a successful answer.
-    return data unless data?.error?.code is 4 and String(url).startsWith('https://api.deezer.com/')
-    throw Object.assign(Error('Search failed.'),status:429) unless tries
-    await wait 700,undefined,{signal}
-    return fetchJson url,signal,body,headers,fields,tries-1
-  await r.body?.cancel()
-  return fetchJson(url,signal,body,headers) if fields and r.status is 400
-  throw Object.assign(Error('Search failed.'),status:r.status)
-
-export MAX_SECONDS = 7200
 # Pause a search host after a refusal instead of extending the limit with more requests.
 # A refusal can take ten seconds to arrive, long after the caller gave up. The request keeps
 # running so its real answer is known, and two overdue requests hold back new ones.

@@ -4,7 +4,7 @@ import {setImmediate as tick,setTimeout as wait} from 'node:timers/promises';
 import {catalogSong,collectionRequest,identifyExternalLink,pageTitle,resolveCollection} from '../dist/collections.js';
 import {searchCatalog} from '../dist/catalog-search.js';
 import {autocomplete} from '../dist/suggestions.js';
-import {fetchJson} from '../dist/discovery.js';
+import {fetchJson} from '../dist/metadata.js';
 
 const artist={name:'North River'};
 const album={id:2145,title:'Some Record',nb_tracks:2,record_type:'album',artist};

@@ -1,7 +1,6 @@
 import {rm} from 'node:fs/promises'
 import {join} from 'node:path'
-import {fetchJson} from './discovery.js'
-import {run} from './metadata.js'
+import {fetchJson,run} from './metadata.js'
 
 release = (binary) -> (await run binary,['--version'],{timeout:20000}).stdout.trim()
 newer = (a,b) -> /^\d{4}(?:\.\d+){2,3}$/.test(a) and a.localeCompare(b,'en',{numeric:true})>0

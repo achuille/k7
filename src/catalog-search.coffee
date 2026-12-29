@@ -1,8 +1,8 @@
 import {albumText, albumInfo, rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
 import {LRUCache} from 'lru-cache'
-import {interruptible,sharedMetadata,upTo} from './metadata.js'
-import {fetchJson, normalize, queryFilter, within, asksForClip, rankSongs, MAX_SECONDS} from './discovery.js'
+import {MAX_SECONDS,fetchJson,interruptible,sharedMetadata,upTo,within} from './metadata.js'
+import {normalize,queryFilter,asksForClip,rankSongs} from './discovery.js'
 
 # Retain only catalog metadata and cover art. Construct listening links from validated IDs.
 cache = new LRUCache max:160,ttl:120000

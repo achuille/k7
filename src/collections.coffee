@@ -4,11 +4,11 @@ import {songInfo} from './youtube.js'
 import {librarySearch,searchCatalog,storeUrl,storeTrack,coverArt,lookupDetails,otherCatalog,pendingEdition,equivalent} from './catalog-search.js'
 export {librarySearch}
 import {LRUCache} from 'lru-cache'
-import {fetchHtml,sharedMetadata,run} from './metadata.js'
+import {QUEUE_LIMIT,checkLength,fetchHtml,fetchJson,isHttps,run,sharedMetadata,within} from './metadata.js'
 import {bandcampPage} from './bandcamp.js'
-import {fetchJson, isHttps, sameEdition, within} from './discovery.js'
+import {sameEdition} from './discovery.js'
 cache = new LRUCache max: 24, ttl: 90000
-export QUEUE_LIMIT = 200
+export {QUEUE_LIMIT}
 
 export identifyExternalLink = (input) ->
   u = URL.parse input?.trim()
@@ -187,7 +187,7 @@ readCollection = (request,key,signal) ->
   {name, artist, tracks, total} = await load request, signal
   signal.throwIfAborted()
   throw Error 'No public tracks found.' unless tracks?.length
-  throw Error 'Collection exceeds the 200-track limit.' if tracks.length > QUEUE_LIMIT or Number(total) > QUEUE_LIMIT
+  checkLength Math.max(tracks.length,Number(total) or 0)
   kind = request.kind or request.provider.split(' ').at(-1)
   if kind is 'album'
     t.album = name for t in tracks

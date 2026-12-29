@@ -1,6 +1,5 @@
 import {LRUCache} from 'lru-cache'
-import {isHttps} from './discovery.js'
-import {readBody,run} from './metadata.js'
+import {isHttps,readBody,run} from './metadata.js'
 
 # Paint the grooves once and share a palette across all 48 frames.
 export renderDisc = (image, signal, youtube = false) ->

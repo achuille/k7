@@ -1,6 +1,6 @@
 import {LRUCache} from 'lru-cache'
-import {sharedMetadata} from './metadata.js'
-import {fetchJson, normalize, plainTitle, primaryArtist, recordingMatch, within} from './discovery.js'
+import {fetchJson,sharedMetadata,within} from './metadata.js'
+import {normalize,plainTitle,primaryArtist,recordingMatch} from './discovery.js'
 
 # Search artists' own pages. The page supplies the length, checked before playback.
 cache = new LRUCache max:200,ttl:600000

@@ -2,10 +2,9 @@ import shuffle from 'lodash/shuffle.js'
 import {entersState, VoiceConnectionStatus as Voice, VoiceConnectionDisconnectReason as Disconnect} from '@discordjs/voice'
 import {Mixer} from './mixer.js'
 import {openAudio, crossfade} from './audio.js'
-import {QUEUE_LIMIT} from './collections.js'
-import {within, searchResumeAt} from './discovery.js'
+import {searchResumeAt} from './discovery.js'
 import {cancelRequests} from './requests.js'
-import {interruptible} from './metadata.js'
+import {QUEUE_LIMIT,interruptible,within} from './metadata.js'
 
 HISTORY_KEYS = ['id','name','artist','title','album','cover','sourcePage','externalUrl','permalink','catalogUrl','requestedBy','duration','ytm']
 held = (entry) -> Boolean entry?.batch?.held

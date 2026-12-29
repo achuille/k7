@@ -1,8 +1,7 @@
 import {LRUCache} from 'lru-cache'
 import {provider} from './provider.js'
-import {collectionRequest,identifyExternalLink,QUEUE_LIMIT} from './collections.js'
-import {MAX_SECONDS} from './discovery.js'
-import {sharedMetadata} from './metadata.js'
+import {collectionRequest,identifyExternalLink} from './collections.js'
+import {MAX_SECONDS,checkLength,sharedMetadata} from './metadata.js'
 import {complete} from './requests.js'
 import {clip,clock} from './views.js'
 
@@ -101,7 +100,7 @@ expand = (ctx,root,signal,audio,pick) ->
     row = if pick then matches(rows,pick).next().value else rows[0]
     throw missing() if not row or row.kind is 'shelf' or root.kind is 'podcast' and not playable row
     return expand {...ctx,mode:row.kind},row,signal,audio
-  throw Error 'Collection exceeds the 200-track limit.' if rows.length>QUEUE_LIMIT
+  checkLength rows.length
   tracks = rows.map (row) -> ytmTrack ctx,row,audio
   {tracks,collection:{name:root.name,kind:root.kind,total:tracks.length}}
 

@@ -1,8 +1,13 @@
+import {setTimeout as wait} from 'node:timers/promises'
 import {addAbortListener} from 'node:events'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 execute = promisify execFile
 export run = (binary,args,options) -> execute binary,args,{killSignal:'SIGKILL',...options}
+
+export MAX_SECONDS = 7200
+export QUEUE_LIMIT = 200
+export checkLength = (n) -> throw Error 'Collection exceeds the 200-track limit.' if n > QUEUE_LIMIT
 
 # Count decoded bytes, including chunked replies and compressed pages.
 export readBody = (response,maxMiB) ->
@@ -13,7 +18,24 @@ export readBody = (response,maxMiB) ->
   if chunks.length is 1 then chunks[0] else Buffer.concat chunks,size
 
 decoder = new TextDecoder()
-export readText = (response,limit=12) -> decoder.decode await readBody response,limit
+readText = (response,limit=12) -> decoder.decode await readBody response,limit
+
+export isHttps = (u) -> u?.protocol is 'https:' and not (u.username or u.password or u.port)
+export within = (ms,signal) -> if signal then AbortSignal.any([signal,AbortSignal.timeout(ms)]) else AbortSignal.timeout(ms)
+export fetchJson = (url,signal,body,headers={},fields,tries=2) ->
+  options = {signal,redirect:'error'}
+  Object.assign(options,method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)) if body
+  r = await fetch (if fields then url+'&fields='+fields else url),options
+  if r.ok
+    data = JSON.parse await readText r
+    # Deezer reports its short request quota inside a successful answer.
+    return data unless data?.error?.code is 4 and String(url).startsWith('https://api.deezer.com/')
+    throw Object.assign(Error('Search failed.'),status:429) unless tries
+    await wait 700,undefined,{signal}
+    return fetchJson url,signal,body,headers,fields,tries-1
+  await r.body?.cancel()
+  return fetchJson(url,signal,body,headers) if fields and r.status is 400
+  throw Object.assign(Error('Search failed.'),status:r.status)
 
 export fetchHtml = (url,signal,redirect='manual',limit=12) ->
   res = await fetch url,{signal,redirect}

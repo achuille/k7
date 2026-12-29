@@ -1,6 +1,5 @@
 import {LRUCache} from 'lru-cache'
-import {isHttps, within, fetchJson, MAX_SECONDS} from './discovery.js'
-import {interruptible,timedLookup} from './metadata.js'
+import {MAX_SECONDS,fetchJson,interruptible,isHttps,timedLookup,within} from './metadata.js'
 
 PREFIX = 96 * 1024
 export videoId = (url) -> /^https:\/\/(?:www|music)\.youtube\.com\/watch\?v=([\w-]{11})$/.exec(url)?[1]

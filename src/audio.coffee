@@ -3,8 +3,7 @@ import {spawn} from 'node:child_process'
 import {Readable, Transform, pipeline} from 'node:stream'
 import {BLOCK_FRAMES, levelFrames} from './level.js'
 import {FRAME_BYTES, samples} from './mixer.js'
-import {MAX_SECONDS} from './discovery.js'
-import {interruptible} from './metadata.js'
+import {MAX_SECONDS,interruptible} from './metadata.js'
 
 FORMATS = 'aac,flac,matroska,mp3,mov,mpegts,ogg,wav'
 YOUTUBE = /^https:\/\/(www|music)\.youtube\.com\/watch\?v=/

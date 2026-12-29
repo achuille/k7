@@ -18,10 +18,15 @@ decoder = (seconds, limit = MAX_SECONDS) ->
     ...seek, '-map', '0:a:0', '-t', String(limit), '-threads', '1', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1'
   ], stdio: ['pipe', 'pipe', 'ignore']
 
+export stopStandby = (child = standby) ->
+  return unless child and standby is child
+  standby = undefined
+  child.kill 'SIGKILL'
+
 export prepareDecoder = ->
   return standby if ready()
   child = standby = decoder()
-  expire = setTimeout((-> child.kill 'SIGKILL' if standby is child), 6000).unref()
+  expire = setTimeout(stopStandby,6000,child).unref()
   child.on('error', ->).once 'close', -> clearTimeout expire
 
 feed = (source, child, remaining) ->

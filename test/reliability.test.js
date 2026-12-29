@@ -387,7 +387,7 @@ test('an aborted second range never becomes a cached replay',async t=>{
   assert.equal(provider.replays.get(lips.url,t.signal),undefined);
 });
 
-import {prepareDecoder, openAudio} from '../dist/audio.js';
+import {prepareDecoder, openAudio, stopStandby} from '../dist/audio.js';
 import {once as eventOnce} from 'node:events';
 test('the standby decoder is single-use, shares no audio and releases a stale pipe',{timeout:10000},async t=>{
   const child=prepareDecoder();
@@ -402,6 +402,22 @@ test('the standby decoder is single-use, shares no audio and releases a stale pi
   const next=prepareDecoder();
   assert.notEqual(next,child);
   assert.equal((await eventOnce(next,'close'))[1],'SIGKILL');
+});
+
+test('shutdown releases an unused decoder without killing its replacement',{timeout:3000},async t=>{
+  t.after(()=>stopStandby());
+  const first=prepareDecoder();
+  const ended=eventOnce(first,'close');
+  stopStandby();
+  const replacement=prepareDecoder();
+  const end=eventOnce(replacement,'close');
+  assert.notEqual(replacement,first);
+  stopStandby(first);
+  assert.equal(replacement.killed,false);
+  stopStandby();
+  stopStandby();
+  assert.equal((await ended)[1],'SIGKILL');
+  assert.equal((await end)[1],'SIGKILL');
 });
 
 test('skip completes even when the provider ignores cancellation',async () => {

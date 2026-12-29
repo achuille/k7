@@ -1,6 +1,6 @@
 import { provider } from './provider.js'
 import { editLibrary, lookupYtm, searchYtm, suggestYtm, youtubeRequest, lookupLink, ytmTrack } from './ytm.js'
-import { prepareDecoder } from './audio.js'
+import { prepareDecoder, stopStandby } from './audio.js'
 import { ChannelType, Client, Events, GatewayIntentBits, Options, PermissionFlagsBits } from 'discord.js'
 import { joinVoiceChannel } from '@discordjs/voice'
 import { songMatches } from './catalog-search.js'
@@ -118,7 +118,9 @@ connect = ({guild,channel:output},channel) ->
     s.close()
   throw Error(missingVoicePermission) unless channel.joinable and channel.speakable
   voice = joinVoiceChannel guildId:guild.id,channelId:channel.id,adapterCreator:guild.voiceAdapterCreator,selfDeaf:true
-  remove = -> sessions.delete guild.id if sessions.get(guild.id) is s
+  remove = ->
+    sessions.delete guild.id if sessions.get(guild.id) is s
+    stopStandby() unless sessions.size
   s = new MusicSession voice,channel.id,remove, -> [s.panel,s.voiceStatus].forEach (widget) -> widget.update()
   s.panel = new VoicePanel output,s
   s.voiceStatus = new VoiceStatus channel,s
@@ -316,6 +318,7 @@ client.once Events.ClientReady,(ready) ->
   warmProvider()
 shutdown = ->
   s.close() for s from sessions.values()
+  stopStandby()
   provider.close()
   audio.youtube.close()
   audio.memory.save()

@@ -10,7 +10,8 @@ squash = (s) -> normalize(s).replaceAll ' ',''
 api = (text,filter,signal) ->
   data = await fetchJson 'https://bandcamp.com/api/bcsearch_public_api/1/autocomplete_elastic',signal,
     {search_text:text.slice(0,160),search_filter:filter,full_page:false,fan_id:null}
-  (data.auto?.results or []).filter (row) -> row?.type is filter and row.band_name and row.name
+  (data.auto?.results or []).filter (row) ->
+    row?.type is filter and typeof row.band_name is 'string' and row.band_name.trim() and typeof row.name is 'string' and row.name.trim()
 
 # Releases missing from the two main catalogs. Only an artist's own page is accepted.
 ALBUM = /^https:\/\/([a-z\d-]+)\.bandcamp\.com\/album\/[\w%-]{1,180}$/

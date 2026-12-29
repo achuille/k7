@@ -106,6 +106,38 @@ test('a failed shared lookup never poisons the next request',async t=>{
   assert.equal(calls,2);
 });
 
+test('malformed album fallback data never leaves a rejected job in the shared catalog',async t=>{
+  let online=false,bandcamp=0;
+  t.mock.method(globalThis,'fetch',async input=>{
+    if(new URL(input).hostname==='bandcamp.com'){
+      bandcamp++;
+      return Response.json({auto:{results:[
+        {name:987,band_name:'K7',type:'a',item_url_path:'https://k7.bandcamp.com/album/something'}
+      ]}});
+    }
+    return Response.json({data:online?[{title:'Something',id:1651,artist:{name:'K7'},record_type:'album'}]:[],results:[]});
+  });
+  const search=()=>searchCatalog('album','K7 Something',AbortSignal.timeout(600),true);
+  assert.deepEqual(await search(),[]);
+  assert.equal(bandcamp,1);
+  online=true;
+  assert.equal((await search())[0]?.title,'Something');
+});
+
+test('a late store can improve the cache without changing an artist list already shown',async t=>{
+  const late=Promise.withResolvers();
+  t.mock.method(globalThis,'fetch',async input=>new URL(input).hostname==='itunes.apple.com'
+    ?late.promise:Response.json({data:[{name:'Isolated Artist Tribute',id:22767}]}));
+  const term='Isolated Artist';
+  const shown=await searchCatalog('artist',term,t.signal);
+  assert.deepEqual(shown.map(t=>t.artist),['Isolated Artist Tribute']);
+  late.resolve(Response.json({results:[{artistName:term,artistId:58201}]}));
+  const fresh=await searchCatalog('artist',term,t.signal,true);
+  assert.equal(fresh[0].artist,term);
+  assert.equal(fresh.length,2);
+  assert.deepEqual(shown.map(t=>t.artist),['Isolated Artist Tribute']);
+});
+
 function partialAlbum(t,id,alternate,delay=0){
   const name='Coast '+id;
   const record={collectionId:id,artistName:artist.name,collectionName:name,trackCount:3};

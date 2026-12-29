@@ -63,7 +63,7 @@ memo = (fn) ->
     cache.set key, hit = fn key
     hit
 export normalize = memo (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
-words = (s) -> normalize(s).split(' ').filter(Boolean)
+words = (s) -> if text = normalize(s) then text.split(' ') else []
 cleanQuery = (q) -> normalize q.replace(/\b(?:lyrics?|paroles|official|officiel|audio|video|clip)\b/gi,'')
 exactTitle = (q,a,t) -> q in [t,"#{a} #{t}","#{t} #{a}"]
 primary = (s) -> normalize s?.split(/, | & | feat\. /i)[0]

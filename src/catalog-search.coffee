@@ -80,11 +80,10 @@ queryStore = (kind,term,apple,signal) ->
     rows.push Object.assign entry,{url:storeUrl(apple,kind,id),rank,apple}
   rows
 
-ranked = (kind,term,rows) ->
-  return rankAlbums(term,rows) if kind is 'album'
+ranked = (term,rows,prior) ->
   query = normalize term
   matches = queryFilter query
-  hits = []
+  hits = prior.slice()
   for row in rows when matches(row.artist,row.title)
     artist = normalize row.artist
     title = normalize row.title
@@ -121,8 +120,10 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
     scope = AbortSignal.timeout 2200
     append = (rows) ->
       return unless rows.length
-      job.rows.push rows...
-      job.hits = ranked kind,term,job.rows
+      if kind is 'album'
+        job.rows.push rows...
+        job.hits = rankAlbums term,job.rows
+      else job.hits = ranked term,rows,job.hits
       if top = job.hits[0]
         # A partial title can arrive before an exact album on the other service.
         job.grace = 350 if kind is 'album' and (top.format isnt 'album' or top.score<130)
@@ -137,20 +138,19 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
           broader = await Promise.allSettled [lookup(kind,prefix,false,scope),lookup(kind,suffix,true,scope)]
           append broader.flatMap (result) -> result.value or []
         append await bandcampAlbums(term,scope).catch(-> []) unless scope.aborted or job.hits.length
-      pending.delete key
-      hits = job.hits
       complete = results.every((r) -> r.status is 'fulfilled')
       # Full searches broaden only on a miss. The same positive response
       # from both stores is safe to reuse, unlike an older prefix suggestion.
-      target = if quick and complete and hits.length and not pending.has(fullKey) then fullKey else key
+      target = if quick and complete and job.hits.length and not pending.has(fullKey) then fullKey else key
       # An edition that no store lists falls back to the usual one.
-      job.seed = rankAlbums plain,job.rows if kind is 'album' and not hits.length and not seed.length and (plain = term.replace EDITION_WORDS,'') isnt term
-      hits = job.seed unless hits.length
-      job.hits = hits
+      job.hits = rankAlbums plain,job.rows if kind is 'album' and not job.hits.length and not seed.length and (plain = term.replace EDITION_WORDS,'') isnt term
+      hits = if job.hits.length then job.hits else seed
       if hits.length
         ttl = if complete then 120000 else 10000
         rememberEditions hits,ttl if kind is 'album'
         cache.set target,hits,{ttl}
+    .catch((err) -> console.warn 'Catalog unavailable',err.name).finally ->
+      pending.delete key
       job.ready.resolve()
     pending.set key,job
   job.ready.resolve() if job.seed[0]?.score>=170

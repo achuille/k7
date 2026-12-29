@@ -128,6 +128,29 @@ test('a failed shared lookup never poisons the next request',async t=>{
   assert.equal(calls,2);
 });
 
+test('partial track lists retry in ten seconds while complete albums remain warm',async t=>{
+  let now=performance.now(),calls=0;
+  t.mock.method(performance,'now',()=>now);
+  t.mock.method(globalThis,'fetch',async()=>{
+    const data=++calls===1?[song]:details.tracks.data;
+    return Response.json({...details,id:54551,tracks:{data}});
+  });
+  const request=collectionRequest(address(54551));
+  const count=async delta=>{
+    now+=delta;
+    await wait(5); // Release the LRU clock's single-tick snapshot.
+    return (await resolveCollection(request,t.signal)).tracks.length;
+  };
+  assert.equal(await count(0),1);
+  assert.equal(await count(9900),1);
+  assert.equal(calls,1);
+  assert.equal(await count(200),2);
+  assert.equal(await count(89000),2);
+  assert.equal(calls,2);
+  assert.equal(await count(1200),2);
+  assert.equal(calls,3);
+});
+
 test('malformed album fallback data never leaves a rejected job in the shared catalog',async t=>{
   let online=false,bandcamp=0;
   t.mock.method(globalThis,'fetch',async input=>{

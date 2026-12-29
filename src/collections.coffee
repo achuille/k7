@@ -179,24 +179,18 @@ load = ({provider, kind, value, country, url}, signal) ->
       {name:rows[0]?.collectionName,artist:rows[0]?.artistName,total,tracks}
 
 loadCollection = (request,signal) ->
-  key = JSON.stringify request
-  signal.throwIfAborted()
-  return hit if hit = cache.get key
-  sharedMetadata key,signal,(scope) -> readCollection request,key,scope
-readCollection = (request,key,signal) ->
+  keep = ({kind,total,tracks}) -> if kind is 'album' and total > tracks.length then {ttl:10000} else true
+  sharedMetadata JSON.stringify(request),signal,((scope) -> readCollection request,scope),cache,keep
+readCollection = (request,signal) ->
   {name, artist, tracks, total} = await load request, signal
-  signal.throwIfAborted()
   throw Error 'No public tracks found.' unless tracks?.length
-  checkLength Math.max(tracks.length,Number(total) or 0)
+  total = Number(total) or tracks.length
+  checkLength Math.max(tracks.length,total)
   kind = request.kind or request.provider.split(' ').at(-1)
   if kind is 'album'
     t.album = name for t in tracks
     artist ?= tracks[0].artist
-  result = {kind,artist,name: name or 'Collection', tracks, url: request.url or request.value, total: Number(total) or tracks.length}
-  if kind is 'album' and result.total > tracks.length
-    cache.set key,result,{ttl:10000}
-  else cache.set key,result
-  result
+  {kind,artist,tracks,total,name:name or 'Collection',url:request.url or request.value}
 
 # Accept a complete listing only if the existing songs are a subsequence
 # of the same edition. Never splice individual tracks across catalogs.

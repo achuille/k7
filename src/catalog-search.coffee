@@ -12,7 +12,7 @@ pending = new Map()
 details = new LRUCache max:500,ttl:60000
 export cachedSong = (url) -> details.get url
 export lookupDetails = (key,signal,lookup) ->
-  result = await sharedMetadata key,signal,lookup,details,(data) -> data?.name and data.title
+  result = await sharedMetadata key,signal,lookup,details,(data) -> Boolean(data?.name and data.title)
   {...result} if result
 editions = new LRUCache max:400,ttl:120000
 export otherCatalog = (url) -> editions.get url

@@ -87,9 +87,9 @@ export timedLookup = (owner,ms,lookup) ->
   finally clearTimeout timer
 
 # Share only public metadata. Each listener keeps an independent deadline.
-# Never store voice state, live media streams or a rejected result here.
+# A policy can decline a result, keep it, or specify an expiry for partial data.
 pending = new Map()
-export sharedMetadata = (key,signal,load,cache,keep = (rows) -> rows?.length) ->
+export sharedMetadata = (key,signal,load,cache,keep = (rows) -> Boolean(rows?.length)) ->
   signal?.throwIfAborted()
   return hit if hit = cache?.get key
   unless job = pending.get key
@@ -100,7 +100,8 @@ export sharedMetadata = (key,signal,load,cache,keep = (rows) -> rows?.length) ->
       scope.throwIfAborted()
       result = await load scope
       scope.throwIfAborted()
-      cache.set key,result if cache and keep(result)
+      if cache and policy = keep result
+        cache.set key,result,(policy unless policy is true)
       result
     ).finally ->
       pending.delete key if pending.get(key) is job

@@ -4,6 +4,7 @@ import {setImmediate as tick,setTimeout as wait} from 'node:timers/promises';
 import {catalogSong,collectionRequest,identifyExternalLink,pageTitle,resolveCollection} from '../dist/collections.js';
 import {searchCatalog} from '../dist/catalog-search.js';
 import {autocomplete} from '../dist/suggestions.js';
+import {fetchJson} from '../dist/discovery.js';
 
 const artist={name:'North River'};
 const album={id:2145,title:'Some Record',nb_tracks:2,record_type:'album',artist};
@@ -11,6 +12,27 @@ const song={id:33435,artist,title:'First',duration:240};
 const details={...album,tracks:{data:[song,{...song,id:33436,title:'Second'}]}};
 const address=id=>'https://www.deezer.com/album/'+id;
 const track=identifyExternalLink('https://www.deezer.com/track/33435');
+
+test('JSON metadata counts decoded bytes and cancels oversized responses with a false length',async t=>{
+  let cancelled=0,reads=0;
+  const chunk=Buffer.alloc(1024*1024,65);
+  t.mock.method(globalThis,'fetch',async()=>new Response(new ReadableStream({
+    pull(c){if(++reads>20)c.close();else c.enqueue(chunk)},
+    cancel(){cancelled++}
+  }),{headers:{'content-type':'application/json','content-length':'32'}}));
+  await assert.rejects(fetchJson('https://example.invalid/',t.signal),/too large/);
+  assert.equal(cancelled,1);
+  assert.ok(reads<=14);
+});
+
+test('JSON metadata accepts a UTF-8 BOM and characters split over multiple chunks',async t=>{
+  const data={title:'À fond 🐈',artist:'夜'};
+  const raw=Buffer.from('\ufeff'+JSON.stringify(data));
+  t.mock.method(globalThis,'fetch',async()=>new Response(new ReadableStream({
+    start(c){for(const byte of raw)c.enqueue(Uint8Array.of(byte));c.close()}
+  })));
+  assert.deepEqual(await fetchJson('https://example.invalid/',t.signal),data);
+});
 
 test('a burst of requests for the same album, song or caption only loads each once',async t=>{
   const calls=[];

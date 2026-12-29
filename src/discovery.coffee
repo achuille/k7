@@ -1,6 +1,6 @@
 import {setTimeout as wait} from 'node:timers/promises'
 import {LRUCache} from 'lru-cache'
-import {interruptible,upTo} from './metadata.js'
+import {interruptible,readText,upTo} from './metadata.js'
 export fold = (s) -> String(s ? '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
 export isHttps = (u) -> u?.protocol is 'https:' and not (u.username or u.password or u.port)
 export within = (ms,signal) -> if signal then AbortSignal.any([signal,AbortSignal.timeout(ms)]) else AbortSignal.timeout(ms)
@@ -9,7 +9,7 @@ export fetchJson = (url,signal,body,headers={},fields,tries=2) ->
   Object.assign(options,method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)) if body
   r = await fetch (if fields then url+'&fields='+fields else url),options
   if r.ok
-    data = await r.json()
+    data = JSON.parse await readText r
     # Deezer reports its short request quota inside a successful answer.
     return data unless data?.error?.code is 4 and String(url).startsWith('https://api.deezer.com/')
     throw Object.assign(Error('Search failed.'),status:429) unless tries

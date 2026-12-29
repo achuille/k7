@@ -10,11 +10,14 @@ export readBody = (response,maxMiB) ->
   chunks = for await chunk from response.body
     throw Error 'Response too large.' if (size += chunk.length)>maxMiB*1024*1024
     chunk
-  Buffer.concat chunks,size
+  if chunks.length is 1 then chunks[0] else Buffer.concat chunks,size
+
+decoder = new TextDecoder()
+export readText = (response,limit=12) -> decoder.decode await readBody response,limit
 
 export fetchHtml = (url,signal,redirect='manual',limit=12) ->
   res = await fetch url,{signal,redirect}
-  return (await readBody res,limit).toString() if res.ok
+  return readText res,limit if res.ok
   await res.body?.cancel()
   if redirect is 'manual' and res.status in [301,302,307,308]
     next = URL.parse res.headers.get('location'),url

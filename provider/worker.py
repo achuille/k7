@@ -227,8 +227,11 @@ async def dispatch(p, req):
 def emit(seq, chunk=None, **fields):
     # Reserve stream 0 for JSON controls. Audio never passes through base64.
     if chunk is None:
-        chunk = json.dumps(dict(seq=seq, **fields), separators=(',', ':')).encode()
+        chunk = json.dumps(dict(seq=seq, **fields), ensure_ascii=False, separators=(',', ':')).encode()
         seq = 0
+    # Reject a single bad reply before the shared reader sees an invalid header.
+    if not 0 < len(chunk) <= 16 * 1024 * 1024:
+        raise ValueError
     out = sys.stdout.buffer
     out.write(struct.pack('!II', seq, len(chunk)))
     out.write(chunk)

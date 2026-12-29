@@ -36,7 +36,12 @@ async def run():
         assert key == 'abcdefghijk'
         return {'url': f'http://127.0.0.1:{runner.addresses[0][1]}/', 'ext': 'wav'}
 
-    with patch.object(worker.Provider, '_get_stream_format', fake_format):
+    async def fake_search(_, mode, query):
+        assert mode == 'track' and query == 'oversized'
+        return ['a' * 1024] * (16 * 1024)
+
+    with (patch.object(worker.Provider, '_get_stream_format', fake_format),
+          patch.object(worker, 'search', fake_search)):
         await worker.main()
 
 

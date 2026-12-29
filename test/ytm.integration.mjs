@@ -60,3 +60,17 @@ test('cancelling a full worker immediately frees its slots for a new listener',{
     assert.equal(await client.call({op:'ready'}),'1.7.1');
   }
 });
+
+test('one oversized catalog reply cannot interrupt another server’s audio',{timeout:10000},async t=>{
+  const client = new ProviderClient(fileURLToPath(new URL('provider-fixture.py',import.meta.url)));
+  t.after(()=>client.close());
+  const stream = client.stream({}, {kind:'track',key:'abcdefghijk'}, t.signal);
+  stream.on('error',()=>{});
+  await once(stream,'readable',{signal:t.signal});
+  const child = client.child;
+  await assert.rejects(client.call({op:'search',mode:'track',query:'oversized'}),{code:'K7_SOURCE'});
+  assert.ok(client.child===child,'only the oversized request may fail');
+  assert.equal(await client.call({op:'ready'}),'1.7.1');
+  assert.equal((await buffer(stream)).length,8*192000+44);
+  assert.equal(client.jobs.size,0);
+});

@@ -411,8 +411,8 @@ test('late metadata from a cancelled attempt cannot rename the track now waiting
 
 test('successive replacements share a warmup deadline but a simple swap never starts a decoder',t=>{
   t.mock.timers.enable({apis:['setTimeout']});
-  let spawns=0;
-  const count=()=>spawns++;
+  const children=[];
+  const count=({process})=>children.push(process);
   subscribe('child_process',count);
   t.after(()=>{
     unsubscribe('child_process',count);
@@ -440,10 +440,10 @@ test('successive replacements share a warmup deadline but a simple swap never st
   assert.deepEqual(opened,['A','B']);
   t.mock.timers.tick(40);
   assert.deepEqual(opened,['A','B']);
-  assert.equal(spawns,0);
+  assert.equal(children.length,0);
   for(let n=0;n<10;n++){
     session.moveNext(session.queue[2].id);
-    assert.equal(spawns,n===0?0:1);
+    assert.equal(children.length,n===0?0:1);
     t.mock.timers.tick(90);
   }
   assert.deepEqual(opened,['A','B']);
@@ -453,6 +453,13 @@ test('successive replacements share a warmup deadline but a simple swap never st
   session.moveNext(session.queue[2].id);
   assert.deepEqual(opened,['A','B','C','A','B']);
   assert.equal(session.prepared.metadata,session.queue[0]);
+  // The fake streams leave the shared decoder idle. Clearing a new burst
+  // releases it immediately, even when a different room is still open.
+  resource.playbackDuration=2000;
+  for(let n=0;n<2;n++)session.moveNext(session.queue[2].id);
+  assert.equal(children[0].killed,false);
+  session.clearQueue();
+  assert.equal(children[0].killed,true);
 });
 
 test('a timed-out intro is not restarted by unrelated queue changes before its foreground turn',t=>{

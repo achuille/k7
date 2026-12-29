@@ -1,7 +1,7 @@
 import shuffle from 'lodash/shuffle.js'
 import {entersState, VoiceConnectionStatus as Voice, VoiceConnectionDisconnectReason as Disconnect} from '@discordjs/voice'
 import {Mixer} from './mixer.js'
-import {openAudio, crossfade, prepareDecoder} from './audio.js'
+import {openAudio, crossfade, prepareDecoder, stopStandby} from './audio.js'
 import {searchResumeAt} from './discovery.js'
 import {cancelRequests} from './requests.js'
 import {QUEUE_LIMIT,interruptible,within} from './metadata.js'
@@ -123,7 +123,10 @@ export class MusicSession
   releaseIntro: (entry,consume=false) ->
     return unless intro = @intros.get entry
     @intros.delete entry
-    @cancelTimers 'introTimer' unless @intros.size
+    unless @intros.size
+      @cancelTimers 'introTimer'
+      stopStandby @warming if @warming and not consume
+      @warming = undefined
     clearTimeout intro.deadline
     @prepared = undefined if @prepared is intro
     if consume then intro else intro.controller.abort()
@@ -169,9 +172,11 @@ export class MusicSession
     defer = displaced and @intros.size < upcoming.length and not resource.complete and @current.duration*1000 > resource.playbackDuration+3000
     if defer
       # Wait for the last move. A skip consumes the chosen stream immediately.
-      prepareDecoder() if @introTimer and not upcoming[0].window and not failed.has(upcoming[0])
+      @warming = prepareDecoder() if @introTimer and not upcoming[0].window and not failed.has(upcoming[0])
       @cancelTimers 'introTimer'
-      @later 'introTimer',120,=> @intros.get(entry)?.playStream.read(0) for entry in @queue[...2]
+      @later 'introTimer',120,=>
+        @warming = undefined
+        @intros.get(entry)?.playStream.read(0) for entry in @queue[...2]
     for entry in upcoming when not (@intros.has(entry) or failed.has(entry))
       @prefetch entry,defer
     @prepared = @intros.get upcoming[0]

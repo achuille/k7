@@ -98,15 +98,15 @@ export crossfade = (outgoing, incoming, offset = 0, total = outgoing.length / 4)
     out[i] = Math.round(value * (1 - t) + next[i] * t)
   mixed
 
-export frames = (source, prebuffer = 1, track, trim = 30) ->
+export frames = (source, prebuffer = 1, track, trim = 30, resource) ->
   pcm = new Readable read: ->
-  started = performance.now()
   for await chunk from source
     pcm.push chunk
     if prebuffer > 1
-      # Start on a full 400 ms block if it arrived with 100 ms to spare.
-      fast = pcm.readableLength >= BLOCK_FRAMES * FRAME_BYTES and performance.now()-started < 300
-      continue unless fast or pcm.readableLength >= prebuffer * FRAME_BYTES
+      # A quick first burst says nothing about the next range. Keep 100 ms
+      # beyond the first level block until the source has finished downloading.
+      prebuffer = Math.min prebuffer,BLOCK_FRAMES if resource?.downloaded
+      continue if pcm.readableLength < prebuffer * FRAME_BYTES
       prebuffer = 1
     while frame = pcm.read FRAME_BYTES
       continue if trim-- > 0 and frame.equals(silence) and YOUTUBE.test(track?.sourcePage)
@@ -119,8 +119,8 @@ export frames = (source, prebuffer = 1, track, trim = 30) ->
 
 export openAudio = (track, controller, onFailure, {trim = 30, describe = track.describe, defer} = {}) ->
   resource = {playbackDuration: 0, describe, metadata: track, complete: false, controller}
-  pcm = levelFrames frames(decode(resource), BLOCK_FRAMES+5, track, (if track.window then 0 else trim)), resource
-  stream = resource.playStream = Readable.from pcm, signal: controller.signal, highWaterMark: 300
+  pcm = frames decode(resource), BLOCK_FRAMES+5, track, (if track.window then 0 else trim), resource
+  stream = resource.playStream = Readable.from levelFrames(pcm,resource), signal: controller.signal, highWaterMark: 300
   stream.on 'error', (err) -> onFailure resource,err unless controller.signal.aborted
   stream.read 0 unless defer
   resource

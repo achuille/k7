@@ -12,23 +12,37 @@ import {directAudio} from '../dist/youtube.js';
 const page = 'https://www.youtube.com/watch?v=abcdefghijk';
 const metadata = {id:'abcdefghijk',url:'https://test.googlevideo.com/demo',filesize:6,title:'Test',duration:1};
 
-test('fast sources can play the first level block, a real-time feed keeps five frames in reserve',async t=>{
-  let time = 0;
-  t.mock.method(performance,'now',()=>time);
-  for (const [arrival,expected] of [[230,20],[400,25]]) {
+test('downloaded sources can play the first level block, a live feed keeps five frames in reserve',async()=>{
+  for (const [downloaded,expected] of [[true,20],[false,25]]) {
     let received = 0;
     async function* feed() {
-      time += arrival;
       received += 20;
       yield Buffer.alloc(20*FRAME_BYTES,1);
       received += 5;
       yield Buffer.alloc(5*FRAME_BYTES,1);
     }
-    const stream = frames(feed(),25);
+    const stream = frames(feed(),25,undefined,0,{downloaded});
     assert.equal((await stream.next()).value.length,FRAME_BYTES);
     assert.equal(received,expected);
     assert.equal((await Array.fromAsync(stream)).length,24);
   }
+});
+
+test('a fast 440 ms burst followed by a network gap does not start playback early',async()=>{
+  const resumed=Promise.withResolvers();
+  async function* feed() {
+    yield Buffer.alloc(22*FRAME_BYTES,1);
+    await resumed.promise;
+    yield Buffer.alloc(3*FRAME_BYTES,2);
+  }
+  const stream=frames(feed(),25,undefined,0,{downloaded:false});
+  let started=false;
+  const first=stream.next().then(x=>{started=true;return x.value});
+  await tick();
+  try { assert.equal(started,false); }
+  finally { resumed.resolve(); }
+  const output=Buffer.concat([await first,...await Array.fromAsync(stream)]);
+  assert.deepEqual(output,Buffer.concat([Buffer.alloc(22*FRAME_BYTES,1),Buffer.alloc(3*FRAME_BYTES,2)]));
 });
 
 test('a paused consumer does not time out a healthy CDN response',async t=>{

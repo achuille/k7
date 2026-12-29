@@ -1,4 +1,5 @@
-import {readFileSync, writeFileSync, renameSync} from 'node:fs'
+import {readFileSync} from 'node:fs'
+import {writeFile,rename} from 'node:fs/promises'
 import {LRUCache} from 'lru-cache'
 
 # Remember which public page supplied a full recording. Never store signed audio URLs.
@@ -24,7 +25,9 @@ export class RecordingMemory
     clearTimeout @timer
     @timer = undefined
     return unless @file
-    try
-      writeFileSync @file+'.tmp',JSON.stringify([@entries.entries()...].reverse()),mode:0o600
-      renameSync @file+'.tmp',@file
-    catch err then console.warn 'Recording memory not saved',err.code or err.name
+    # Shutdown can request a final snapshot while the previous write is still in flight.
+    write = =>
+      await writeFile @file+'.tmp',JSON.stringify([...@entries.rentries()]),mode:0o600
+      await rename @file+'.tmp',@file
+    @writing = (@writing or Promise.resolve()).then(write).catch (err) ->
+      console.warn 'Recording memory not saved',err.code or err.name

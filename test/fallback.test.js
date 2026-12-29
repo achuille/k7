@@ -219,11 +219,34 @@ test('recording memory survives a restart and keeps public pages only', async t 
   const memory = new RecordingMemory(file);
   memory.remember('a',{url:youtube,duration:190});
   memory.remember('b',{url:'https://rr1.googlevideo.com/videoplayback?sig=1',duration:190});
-  memory.save();
+  await memory.save();
   assert.ok(!(await readFile(file,'utf8')).includes('googlevideo'));
   assert.deepEqual(new RecordingMemory(file).get('a'),{url:youtube,duration:190});
   await writeFile(file,'broken');
   assert.equal(new RecordingMemory(file).get('a'),undefined);
+});
+
+test('recording saves are ordered and the last save survives immediate shutdown', async t => {
+  const dir = await mkdtemp(join(tmpdir(),'k7-memory-'));
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  const file = join(dir,'recordings.json');
+  const memory = new RecordingMemory(file);
+  for(let i=0;i<5000;i++) memory.remember(String(i),{url:youtube,duration:190});
+  const before = memory.save();
+  assert.ok(before instanceof Promise,'disk I/O must release the voice loop');
+  await new Promise(resolve => setImmediate(resolve));
+  memory.forget('1');
+  memory.remember('0',{url:youtube,duration:212});
+  memory.remember('new',{url:youtube,duration:120});
+  await Promise.all([before,memory.save()]);
+  const fresh = new RecordingMemory(file);
+  fresh.remember('last',{url:youtube,duration:204});
+  assert.equal(fresh.get('1'),undefined);
+  assert.equal(fresh.get('2'),undefined,'evict the least recent after a restart');
+  assert.equal(fresh.get('0').duration,212);
+  assert.equal(fresh.get('new').duration,120);
+  assert.equal((await stat(file)).mode & 0o777,0o600);
+  await assert.rejects(stat(file+'.tmp'),{code:'ENOENT'});
 });
 
 test('simultaneous streams use separate folders and clean them', {skip:process.platform === 'win32'}, async t => {

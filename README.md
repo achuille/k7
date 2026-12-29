@@ -82,7 +82,7 @@ Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file p
 
 Run `npm test` to check playback and commands offline. After building, `node --test test/ytm.integration.mjs` checks the Python stream and trimming with local synthetic audio. `python test/provider-library.py` tests library edits with a mock account. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
 
-Run `npm run bench` for repeatable offline measurements, or select scenarios with `npm run bench -- audio queue cache dsp provider catalog`. Each scenario prints one or more JSON records. Use the same Node, Python and FFmpeg versions on both checkouts. Alternate runs to account for machine load.
+Run `npm run bench` for repeatable offline measurements, or select scenarios with `npm run bench -- audio queue cache dsp provider catalog`. Each scenario prints one or more JSON records. Use the same Node, Python and FFmpeg versions on both checkouts. Alternate runs to account for machine load. Set `K7_BENCH_SAMPLES=1` to pool individual measurements across runs before computing percentiles.
 
 The audio timer starts at enqueue and stops at the first audio packet sent to the simulated voice adapter. The queue scenarios move 12 tracks 90 ms apart on two servers. The cache scenario pauses six separate 12 MiB responses near the 8 MiB replay limit and measures the retained buffers. CPU and memory figures cover Node. Provider bytes measure the local pipe. Catalog timings include simulated network delays.
 

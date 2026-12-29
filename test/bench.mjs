@@ -22,7 +22,8 @@ const mb = bytes => +(bytes / 1048576).toFixed(2);
 function stats(values) {
   const sorted = values.slice().sort((a,b) => a-b);
   const at = p => +sorted[Math.ceil(p*sorted.length)-1].toFixed(3);
-  return {n:sorted.length,p50:at(.5),p95:at(.95),max:at(1)};
+  const samples = process.env.K7_BENCH_SAMPLES==='1' ? values.map(v=>+v.toFixed(3)) : undefined;
+  return {n:sorted.length,p50:at(.5),p95:at(.95),max:at(1),samples};
 }
 async function timed(values, action) {
   const start = now();

@@ -306,3 +306,25 @@ test('Bandcamp accepts the artist or label page and refuses fan pages', async t 
   const found = await bandcampMatches({artist:'Burial',title:'Archangel',album:'Untrue',duration:240},t.signal);
   assert.deepEqual(found.map(s => s.site),['hyperdub']);
 });
+
+test('a provider ignoring both deadlines cannot keep the search host muted forever',async t=>{
+  clearLimits();
+  t.after(clearLimits);
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:5000});
+  const hard=new AbortController(), listener=new AbortController();
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    assert.equal(ms,12000);
+    return hard.signal;
+  });
+  const held=Array.from({length:2},()=>assert.rejects(
+    guarded('unresponsive',listener.signal,()=>new Promise(()=>{})),{name:'AbortError'}));
+  listener.abort();
+  await Promise.all(held);
+  t.mock.timers.tick(2500);
+  assert.equal(searchLimited(),true);
+  hard.abort(new DOMException('timeout','TimeoutError'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(searchLimited(),true);
+  t.mock.timers.tick(60100);
+  assert.equal(searchLimited(),false);
+});

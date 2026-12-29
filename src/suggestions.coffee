@@ -1,5 +1,5 @@
 import {LRUCache} from 'lru-cache'
-import {scheduler} from 'node:timers/promises'
+import {upTo} from './metadata.js'
 import {collectionRequest,identifyExternalLink,librarySearch,pageTitle} from './collections.js'
 import {songMatches,cachedSong,searchCatalog,hasResults} from './catalog-search.js'
 import {complete} from './requests.js'
@@ -53,7 +53,7 @@ playChoices = (q) ->
   tracks = songMatches(q,budget).catch(-> [])
   return catalogChoices(await tracks) unless q.length>=3 and not asksForClip(q) and albumText(q)
   # If one catalog stalls, keep enough time for the album search.
-  fast = await Promise.race [tracks,scheduler.wait(190).then(-> null)]
+  fast = await upTo 190,tracks
   first = fast?[0]
   hasAlbum = first?.albumUrl and nameMatch(q,first.artist,first.album) is 'both'
   if first and (not first.album or hasAlbum) and nameMatch(q,first.artist,first.title) is 'both'
@@ -135,7 +135,7 @@ export suggestions = (guild,value,current = (-> true),mixed=false) ->
     video = asksForClip q
     # Give the catalogs a head start. A good match needs no video search.
     catalog = if mixed then mixedChoices(q) else songMatches(q,AbortSignal.timeout(850)).then(catalogChoices,-> [])
-    early = if mixed then await catalog else await Promise.race [catalog,scheduler.wait(290).then(-> [])]
+    early = if mixed then await catalog else (await upTo 290,catalog) or []
     return early if early.length or not current()
     remaining = Math.max 1,Math.min(510,840-(performance.now()-started))
     for song in rankedChoices(q,await discover(q,remaining)) when trustedSong(song) and (video or not isClip(song))

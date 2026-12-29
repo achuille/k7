@@ -1,5 +1,12 @@
 import {addAbortListener} from 'node:events'
 
+# A short head start for a preferred catalog, without a timer left after every hit.
+export upTo = (ms,work) ->
+  timeout = Promise.withResolvers()
+  timer = setTimeout timeout.resolve,ms
+  try await Promise.race [work,timeout.promise]
+  finally clearTimeout timer
+
 # Some clients keep waiting after an abort. Release the caller even if the
 # underlying promise settles late, and always remove the abort listener.
 export interruptible = (signal,work,onAbort) ->

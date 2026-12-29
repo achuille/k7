@@ -1,5 +1,6 @@
 import {setTimeout as wait} from 'node:timers/promises'
 import {LRUCache} from 'lru-cache'
+import {interruptible,upTo} from './metadata.js'
 export fold = (s) -> String(s ? '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
 export isHttps = (u) -> u?.protocol is 'https:' and not (u.username or u.password or u.port)
 export within = (ms,signal) -> if signal then AbortSignal.any([signal,AbortSignal.timeout(ms)]) else AbortSignal.timeout(ms)
@@ -37,9 +38,10 @@ export guarded = (host,signal,request) ->
     return if Date.now() < limit.until
     limit.until = Date.now()+Math.min(900000,60000*2**limit.strikes)
     limit.strikes++
-  work = do ->
+  await interruptible signal, ->
     try
-      result = await request AbortSignal.timeout(PATIENCE)
+      deadline = AbortSignal.timeout PATIENCE
+      result = await interruptible deadline, -> request deadline
       limit.strikes = 0 unless Date.now() < limit.until
       result
     catch err
@@ -48,10 +50,6 @@ export guarded = (host,signal,request) ->
     finally
       clearTimeout timer
       limit.late-- if overdue
-  await new Promise (resolve,reject) ->
-    stop = -> reject signal.reason
-    signal.addEventListener 'abort',stop,{once:true}
-    work.then(resolve,reject).finally -> signal.removeEventListener 'abort',stop
 export searchLimited = -> [...limits.values()].some paused
 export searchResumeAt = -> Math.max 0, ...[...limits.values()].map((limit) -> limit.until)
 export clearLimits = -> limits.clear()
@@ -323,7 +321,7 @@ export discover = (q,budget=0) ->
   {rows,music,done} = req
   if budget
     available = music.then (songs) -> if not asksForClip(q) and rankedChoices(q,songs).some((t) -> not isClip(t)) then rows.flat() else done
-    return Promise.race [available.catch(-> done),wait(budget).then(-> rows.flat())]
+    return (await upTo budget,available.catch(-> done)) or rows.flat()
   return done if asksForClip q
   [hit] = rankSongs q,await music.catch(-> [])
   return done unless hit and not hit.rank and hit.videoType is 'MUSIC_VIDEO_TYPE_ATV'

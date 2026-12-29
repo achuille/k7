@@ -60,3 +60,17 @@ test('an empty mixed result is retried immediately after a provider recovers',as
   online = true;
   assert.equal(await exactChoice('Studio Zephyr'),'https://www.deezer.com/track/111');
 });
+
+test('fast catalog replies leave no delayed fallback timers running',async t=>{
+  const timers=()=>process.getActiveResourcesInfo().filter(type=>type==='Timeout').length;
+  const before=timers();
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);
+    const query=url.searchParams.get('q');
+    const data=query?[{id:210,artist:{name:'Studio'},title:query.slice(7),duration:181}]:[];
+    return Response.json({data,results:[]});
+  });
+  for (let n=0;n<12;n++)
+    assert.equal(await exactChoice('Studio Number '+n),'https://www.deezer.com/track/210');
+  assert.ok(timers()<=before);
+});

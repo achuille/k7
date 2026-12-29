@@ -9,8 +9,11 @@ cache = new LRUCache max:160,ttl:120000
 searchText = (kind,term) -> if kind is 'album' then albumText(term) else normalize(term)
 export hasResults = (kind,term) -> cache.has "#{kind}:#{searchText(kind,term)}"
 pending = new Map()
-tracks = new LRUCache max:500,ttl:60000
-export cachedSong = (url) -> tracks.get url
+details = new LRUCache max:500,ttl:60000
+export cachedSong = (url) -> details.get url
+export lookupDetails = (key,signal,lookup) ->
+  result = await sharedMetadata key,signal,lookup,details,(data) -> data?.name and data.title
+  {...result} if result
 editions = new LRUCache max:400,ttl:120000
 export otherCatalog = (url) -> editions.get url
 export pendingEdition = (url,signal) ->
@@ -37,6 +40,18 @@ appleFields = {artist:'musicArtist',album:'album',track:'song'}
 lookup = (kind,term,apple,signal) ->
   key = JSON.stringify ['search',kind,term.toLowerCase(),apple]
   sharedMetadata key,signal,(scope) -> queryStore kind,term,apple,scope
+# Use identical metadata for a clicked suggestion, pasted link or imported track.
+export storeUrl = (apple,kind,id,country='fr') ->
+  if apple then "https://music.apple.com/#{country}/#{if kind is 'track' then 'song' else kind}/#{id}" else "https://www.deezer.com/#{kind}/#{id}"
+export coverArt = (image) -> image?.replace('{w}','300').replace('{h}','300').replace('{f}','jpg').replace('100x100bb','300x300bb')
+songData = (row,apple,art) ->
+  if apple
+    {artistName:artist,trackName:title,collectionName:album} = row
+    {artist,title,album,duration:(row.trackTimeMillis/1000 if row.trackTimeMillis),cover:coverArt(row.artworkUrl100)}
+  else
+    {artist:row.artist?.name,title:row.title,album:row.album?.title,duration:Number(row.duration) or undefined,cover:coverArt(row.album?.cover_medium or art)}
+track = ({artist,title,album,duration,cover},catalogUrl) -> {artist,title,album,duration,cover,catalogUrl,name:"#{artist} — #{title}"}
+export storeTrack = (row,apple,url,art) -> track songData(row,apple,art),url
 queryStore = (kind,term,apple,signal) ->
   if apple
     params = new URLSearchParams {term,country:'fr',entity:appleFields[kind],limit:20}
@@ -46,32 +61,23 @@ queryStore = (kind,term,apple,signal) ->
     {data:results} = await fetchJson new URL("https://api.deezer.com/search/#{kind}?#{params}"),signal
   rows = []
   for row,rank in results or [] when row
-    if apple
-      id = row[{artist:'artistId',album:'collectionId',track:'trackId'}[kind]]
-      artist = row.artistName
-      title = if kind is 'album' then row.collectionName else row.trackName
-      duration = row.trackTimeMillis/1000
-      url = "https://music.apple.com/fr/#{if kind is 'track' then 'song' else kind}/#{id}"
-    else
-      id = row.id
-      artist = if kind is 'artist' then row.name else row.artist?.name
-      title = row.title
-      duration = row.duration
-      url = "https://www.deezer.com/#{kind}/#{id}"
-    continue unless Number.isSafeInteger(id) and id>0 and typeof artist is 'string' and artist.trim()
-    continue unless kind is 'artist' or typeof title is 'string' and title.trim()
-    continue if kind is 'track' and not (0 < duration <= MAX_SECONDS)
-    entry = {artist,title,duration,url,rank,apple}
+    id = if apple then row[{artist:'artistId',album:'collectionId',track:'trackId'}[kind]] else row.id
+    continue unless Number.isSafeInteger(id) and id>0
     if kind is 'track'
-      entry.album = if apple then row.collectionName else row.album?.title
+      entry = songData row,apple
+      continue unless 0 < entry.duration <= MAX_SECONDS
       albumId = if apple then row.collectionId else row.album?.id
-      # Some track results use a one-song single as the parent collection.
-      # Without a track count, let the album search verify the release.
+      # Don't suggest a one-song single as an album.
       if entry.album and Number.isSafeInteger(albumId) and albumId>0 and (row.trackCount or row.album?.nb_tracks)>1 and not / - Single$/i.test(entry.album)
-        entry.albumUrl = if apple then "https://music.apple.com/fr/album/#{albumId}" else "https://www.deezer.com/album/#{albumId}"
-      entry.cover = if apple then row.artworkUrl100?.replace('100x100bb','300x300bb') else row.album?.cover_medium
-    Object.assign(entry,albumInfo(row,apple,title)) if kind is 'album'
-    rows.push entry
+        entry.albumUrl = storeUrl apple,'album',albumId
+    else
+      artist = if apple then row.artistName else if kind is 'artist' then row.name else row.artist?.name
+      title = if kind is 'album' then (if apple then row.collectionName else row.title)
+      entry = {artist,title}
+    continue unless typeof entry.artist is 'string' and entry.artist.trim()
+    continue unless kind is 'artist' or typeof entry.title is 'string' and entry.title.trim()
+    Object.assign(entry,albumInfo(row,apple,entry.title)) if kind is 'album'
+    rows.push Object.assign entry,{url:storeUrl(apple,kind,id),rank,apple}
   rows
 
 ranked = (kind,term,rows) ->
@@ -161,8 +167,7 @@ export songMatches = (q,signal,strict=false) ->
       normalize(title) in ['video','clip'] and normalize(q) in [normalize("#{artist} #{title}"),normalize("#{title} #{artist}")]
   else
     matches = rankSongs q,hits,{suggestions:not strict,known:true}
-  for {url,artist,title,duration,album,cover} in matches
-    tracks.set url,{artist,title,duration,album,cover,name:"#{artist} — #{title}",catalogUrl:url}
+  details.set row.url,track(row,row.url) for row in matches
   matches
 
 export catalogChoices = (rows,label) ->

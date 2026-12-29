@@ -1,14 +1,13 @@
 import {readFileSync} from 'node:fs'
 import {albumText} from './albums.js'
 import {songInfo} from './youtube.js'
-import {librarySearch,searchCatalog,cachedSong,otherCatalog,pendingEdition,equivalent} from './catalog-search.js'
+import {librarySearch,searchCatalog,storeUrl,storeTrack,coverArt,lookupDetails,otherCatalog,pendingEdition,equivalent} from './catalog-search.js'
 export {librarySearch}
 import {LRUCache} from 'lru-cache'
 import {fetchHtml,sharedMetadata,run} from './metadata.js'
 import {bandcampPage} from './bandcamp.js'
 import {fetchJson, isHttps, within} from './discovery.js'
 cache = new LRUCache max: 24, ttl: 90000
-details = new LRUCache max: 250, ttl: 60000
 export QUEUE_LIMIT = 200
 
 export identifyExternalLink = (input) ->
@@ -81,17 +80,12 @@ export collectionRequest = (input) ->
   throw Error 'Use a supported album or playlist link.' if prefix
 
 item = (artist, title, catalogUrl, ms, image) ->
-  cover = image?.replace('{w}', '300').replace('{h}', '300').replace('{f}', 'jpg').replace('100x100bb', '300x300bb')
-  {artist, title, name: "#{artist} — #{title}", catalogUrl, duration: (ms / 1000 if ms), cover}
+  {artist, title, name: "#{artist} — #{title}", catalogUrl, duration: (ms / 1000 if ms), cover:coverArt(image)}
 apple = (path, params, signal) -> (await fetchJson(new URL("https://itunes.apple.com/#{path}?#{new URLSearchParams(params)}"), signal)).results
-appleItem = (t, url) ->
-  song = item t.artistName, t.trackName, url, t.trackTimeMillis, t.artworkUrl100
-  song.album = t.collectionName if t.collectionName
-  song
 artistTracks = (songs,country) ->
   distinct = []
   for song in songs when song.trackName and song.artistName and song.trackId
-    track = appleItem song,"https://music.apple.com/#{country}/song/#{song.trackId}"
+    track = storeTrack song,true,storeUrl(true,'track',song.trackId,country)
     prior = distinct.find (other) ->
       other.catalogUrl is track.catalogUrl or (other.title is track.title and other.artist is track.artist and other.explicitness is song.trackExplicitness and
         Math.abs(other.duration-track.duration) <= 1)
@@ -153,9 +147,7 @@ load = ({provider, kind, value, country, url}, signal) ->
       seen = new Set
       for t in rows or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id) and not (artist and seen.has(t.id))
         seen.add t.id
-        song = item t.artist.name,t.title,"https://www.deezer.com/track/#{t.id}",t.duration*1000,t.album?.cover_medium or data.cover_medium
-        song.album = t.album.title if t.album?.title
-        tracks.push song
+        tracks.push storeTrack t,false,storeUrl(false,'track',t.id),data.cover_medium
         break if artist and tracks.length is 10
       return {name:tracks[0]?.artist,tracks} if artist
       {name:data.title,artist:data.artist?.name,tracks,total:data.nb_tracks}
@@ -178,7 +170,7 @@ load = ({provider, kind, value, country, url}, signal) ->
       return {name:rows[0]?.artistName, tracks:artistTracks(songs,country)} if artist
       songs.sort (a, b) -> a.discNumber - b.discNumber or a.trackNumber - b.trackNumber
       tracks = for t in songs[...limit]
-        appleItem t, if t.trackId then "https://music.apple.com/#{country}/song/#{t.trackId}" else url
+        storeTrack t,true,(if t.trackId then storeUrl(true,'track',t.trackId,country) else url)
       # Album totals sometimes include a music video or digital booklet.
       discs = new Map(([(s.discNumber or 1),s.trackCount] for s in songs))
       total = rows[0]?.trackCount
@@ -256,26 +248,18 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000), prefer
   catch then signal.throwIfAborted()
   result
 
-lookupDetails = (key,signal,lookup) ->
-  result = await sharedMetadata key,signal,lookup,details,(data) -> data?.name and data.title
-  {...result} if result
-
 export catalogSong = (link, signal = AbortSignal.timeout(6500)) ->
-  signal.throwIfAborted()
-  return {...cached} if cached = cachedSong link.url
-  lookupDetails "song:#{link.url}",signal,(scope) -> readSong link,scope
+  lookupDetails link.url,signal,(scope) -> readSong link,scope
 readSong = ({service, country, id, url}, signal) ->
   if service is 'Deezer'
     track = await fetchJson "https://api.deezer.com/track/#{id}",signal
     return unless String(track.id) is id and track.title and track.artist?.name and track.duration
-    song = item track.artist.name,track.title,url,track.duration*1000,track.album?.cover_medium
-    song.album = track.album.title if track.album?.title
-    return song
+    return storeTrack track,false,url
   if service is 'Spotify'
     return parseSpotify(await fetchHtml("https://open.spotify.com/embed/track/#{id}", signal), 'track').tracks?[0]
   rows = await apple 'lookup', {country, id, entity: 'song'}, signal
   song = rows?.find (row) -> String(row.trackId) is id
-  appleItem(song, url) if song?.trackName and song.artistName
+  storeTrack(song,true,url) if song?.trackName and song.artistName
 
 export pageTitle = (link, signal = AbortSignal.timeout(1800)) ->
   url = link.url.replace 'https://music.youtube.com/', 'https://www.youtube.com/'

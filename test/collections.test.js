@@ -11,6 +11,33 @@ test('album and playlist imports preserve explicit single-track links',()=>{
   assert.equal(collectionRequest('album Census Designated Jane Remover').provider,'album search');
 });
 
+test('imported tracks, pasted links and suggestions carry the same edition, artwork and duration',async t=>{
+  const {catalogSong,identifyExternalLink}=await import('../dist/collections.js');
+  const {songMatches,cachedSong}=await import('../dist/catalog-search.js');
+  const artist='Workshop',title='Small Hours',album='Windows (2021 Remaster)';
+  const apple={trackId:89521,artistName:artist,trackName:title,trackTimeMillis:122000,kind:'song',
+    collectionName:album,artworkUrl100:'https://is1.mzstatic.com/cover/{w}x{h}.{f}'};
+  const deezer={id:89522,artist:{name:artist},title,duration:122,album:{title:album,cover_medium:'https://cdn.example/cover.jpg'}};
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);
+    if(url.hostname==='itunes.apple.com') return Response.json({results:[apple]});
+    if(url.pathname.startsWith('/album/'))return Response.json({title:album,nb_tracks:1,tracks:{data:[deezer]}});
+    return Response.json(url.pathname.startsWith('/track/')?deezer:{data:[deezer]});
+  });
+  const links=['https://music.apple.com/fr/album/89523','https://www.deezer.com/album/89524'];
+  const imported=await Promise.all(links.map(async url=>(await resolveCollection(collectionRequest(url))).tracks[0]));
+  for(const row of imported){
+    const direct=await catalogSong(identifyExternalLink(row.catalogUrl),t.signal);
+    assert.deepEqual(row,direct);
+    assert.equal(row.duration,122);
+    assert.equal(row.album,album);
+  }
+  assert.ok(imported[0].cover.endsWith('/300x300.jpg'));
+  const matches=await songMatches(artist+' '+title,t.signal);
+  assert.ok(matches.length);
+  for(const hit of matches) assert.deepEqual(cachedSong(hit.url),imported.find(row=>row.catalogUrl===hit.url));
+});
+
 test('Apple album import orders discs and tracks',async t=>{
   t.mock.method(globalThis,'fetch',async()=>Response.json({results:[{collectionName:'Album'},...[2,1].map(n=>({kind:'song',trackNumber:1,discNumber:n,artistName:'Artist',trackName:String(n)}))]}));
   const result=await resolveCollection(collectionRequest('https://music.apple.com/fr/album/test/123'));

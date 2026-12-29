@@ -16,6 +16,18 @@ const official=song('Jane Remover - Census Designated (Official Audio)','audio',
 const namesake={...song('Census Designated','other',1),artist:'Other Artist'};
 const clip=song('Jane Remover - Census Designated (Official Video)','clip',0,'video');
 
+test('film and game soundtracks accept the full album prefix only for a matching artist and cut',()=>{
+  const wanted=song('Closing','album',0);
+  const video=song('Workshop 2 Official Closing','upload',0,'video');
+  for(const type of ['Original Game Soundtrack','Original Motion Picture Soundtrack','Original Soundtrack']){
+    const record={...wanted,album:'Workshop 2 ('+type+')'};
+    assert.equal(recordingMatch(record,video),3);
+    assert.equal(recordingMatch(record,{...video,duration:280}),0);
+    assert.equal(recordingMatch(record,{...video,artist:'Another Band'}),0);
+    assert.notEqual(recordingMatch({...record,album:record.album+' [Expanded Edition]'},video),3);
+  }
+});
+
 test('duration and credits cannot override conflicting release, mix or channel labels',()=>{
   const version=label=>song('Title'+(label?' ('+label+')':''),label,0);
   for(const [a,b] of [['2011 Remaster','2015 Remaster'],['','2015 Remaster'],['Remastered 2009','Remaster 2018'],

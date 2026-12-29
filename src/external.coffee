@@ -6,7 +6,7 @@ import {join} from 'node:path'
 import {createInterface} from 'node:readline'
 import {Readable} from 'node:stream'
 import {MAX_SECONDS,within} from './metadata.js'
-import {albumUpload,catalogMatch,albumEdition,ambiguousEdit,asksForClip,discover,
+import {albumUpload,soundtrackTitle,catalogMatch,albumEdition,ambiguousEdit,asksForClip,discover,
   eligible,isClip,rankSongs,sameEdition,trustedSong,instant,otherCut,recordingMatch,searchLimited} from './discovery.js'
 import {YouTubeResolver,firstDirectAudio,raceAudio,playMatch,songInfo,videoId} from './youtube.js'
 import {catalogSong} from './collections.js'
@@ -174,7 +174,7 @@ export class PublicAudio
     clip = asksForClip q
     rank = (rows) -> rankSongs(q,rows,{known:item?.duration}).filter (t) -> trustedSong(t) and (clip or not isClip(t))
     if item?.album and /\bsoundtrack\b/i.test(item.album)
-      album = item.album.replace(/\s*\(original (?:game )?soundtrack\)$/i,'')
+      album = soundtrackTitle item.album
       rows = await discover "#{item.artist} #{album} #{item.title}"
       signal.throwIfAborted()
       matches = rows.filter (t) -> albumUpload(item,t)

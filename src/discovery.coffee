@@ -187,10 +187,11 @@ export sameEdition = (a,b) ->
   [x,y] = editionPair a,b
   x is y and normalize(a.artist) is normalize(b.artist) and isClip(a) is isClip(b) and
     mask(normalize(a.title)) is mask(normalize(b.title))
-# Soundtrack uploads often put the album before the track name.
+# A film or game upload often puts the album before the track name.
+export soundtrackTitle = (name) -> name.replace /\s*\(original (?:game |motion picture )?soundtrack\)$/i,''
 export albumUpload = (record,song) ->
   return false unless record.album and record.duration and song.provider is 'video'
-  album = normalize record.album.replace(/\s*\(original (?:game )?soundtrack\)$/i,'')
+  album = normalize soundtrackTitle record.album
   return false unless album and normalize(song.artist) is normalize(record.artist)
   return false unless normalize(song.title) in ["#{album} official #{normalize(record.title)}", "#{album} #{normalize(record.title)}"]
   Math.abs(song.duration-record.duration)<=3

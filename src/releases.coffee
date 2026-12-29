@@ -1,4 +1,4 @@
-import {fold,recordingMatch,searchLimited,youtubeApi,renderers,column,line,seconds} from './discovery.js'
+import {fold,recordingMatch,searchLimited,soundtrackTitle,youtubeApi,renderers,column,line,seconds} from './discovery.js'
 import {sharedMetadata,within} from './metadata.js'
 
 # Resolve once per import. Cache identifiers only, never signed audio URLs.
@@ -21,7 +21,7 @@ api = (method,params,signal,music=true) ->
 candidates = (album,signal,playlist) ->
   {name,artist} = album
   if playlist
-    title = name.replace(/\s*\(original (?:game )?soundtrack\)$/i,'')
+    title = soundtrackTitle name
     data = await api 'search',{query:"#{artist} #{title}",params:'EgIQAw=='},signal,false
     return [...renderers(data,'lockupViewModel')].flatMap (row) ->
       meta = row.metadata?.lockupMetadataViewModel

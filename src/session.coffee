@@ -7,7 +7,7 @@ import {within, searchResumeAt} from './discovery.js'
 import {cancelRequests} from './requests.js'
 import {interruptible} from './metadata.js'
 
-HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration', 'ytm']
+HISTORY_KEYS = ['id','name','artist','title','album','cover','sourcePage','externalUrl','permalink','catalogUrl','requestedBy','duration','ytm']
 held = (entry) -> Boolean entry?.batch?.held
 activeFirst = (a,b) -> held(a) - held(b)
 retryAt = (entry) ->

@@ -153,6 +153,53 @@ test('expired or cross-channel modals cannot create a session or change the queu
   sessions.clear();
 });
 
+test('history retries the heard page first and keeps the original edition if it disappeared',async t=>{
+  const {sessions,handleCommand}=await offlineBot(t);
+  const {MusicSession}=await import('../dist/session.js');
+  const {PublicAudio}=await import('../dist/external.js');
+  const {Readable}=await import('node:stream');
+  const {text}=await import('node:stream/consumers');
+  const page='https://soundcloud.com/workshop/old',copy='https://soundcloud.com/workshop/verified';
+  const current={id:'played',title:'One',artist:'Workshop',name:'Workshop — One',duration:130,
+    catalogUrl:'https://www.deezer.com/track/450901',sourcePage:page,album:'Test (2018 Remaster)',requestedBy:'another',
+    openSource:()=>assert.fail('stale closure'),report:()=>assert.fail('stale reporter')};
+  const session={history:[],queue:[],channelId:'room',current,firstAudioAt:1,playLabel:()=> 'Queued',
+    panel:{instance:'p',selection:current.id,show(){}},enqueue(track){return this.queue.push(track);}};
+  MusicSession.prototype.rememberTrack.call(session);
+  assert.equal(session.history[0].openSource,undefined);
+  assert.equal(session.history[0].report,undefined);
+  sessions.set('replay',session);
+  const event={guildId:'replay',user:{id:'me'},guild:{voiceStates:{cache:new Map([['me',{channel:{id:'room'}}]])}},
+    customId:'k7:p:replay:0:played',isMessageComponent:()=>true,isModalSubmit:()=>false,deferUpdate:async()=>{}};
+  const seen=[];
+  t.mock.method(PublicAudio.prototype,'openResolved',(url,signal,describe)=>{
+    seen.push(url);
+    if(url===page) throw Error('The previous copy is offline');
+    describe({sourcePage:url,duration:130});
+    return Readable.from(['same recording']);
+  });
+  t.mock.method(PublicAudio.prototype,'recordings',async item=>{
+    assert.equal(item.album,current.album);
+    return [{url:copy,duration:130}];
+  });
+  await handleCommand(event);
+  const [replay]=session.queue;
+  assert.equal(replay.requestedBy,'me');
+  assert.equal(replay.album,current.album);
+  assert.equal(await text(replay.openSource(t.signal)),'same recording');
+  assert.deepEqual(seen,[page,copy]);
+  // A private, trimmed recording must never be treated as a public catalog entry.
+  const item={kind:'track',key:'abcdefghijk@10-20',video:'abcdefghijk',name:'Private cut',start:10,end:20};
+  session.history[0].ytm={ctx:{profile:'mine',owner:'another'},item};
+  assert.match(await handleCommand({...event,reply:async m=>m}),/Only the requester/);
+  assert.equal(session.queue.length,1);
+  session.history[0].ytm.ctx.owner='me';
+  await handleCommand(event);
+  assert.deepEqual(session.queue[1].window,{start:10,end:20});
+  assert.equal(session.queue[1].ytm.originalOnly,true);
+  assert.deepEqual(seen,[page,copy]);
+});
+
 test('album autocomplete, selection and typed submit all enqueue the same ordered release',async t=>{
   const {sessions,handleCommand}=await offlineBot(t);
   const {ChannelType}=await import('discord.js');

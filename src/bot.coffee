@@ -58,6 +58,7 @@ makeTrack = (text) ->
   external = identifyExternalLink text
   pinned = findCatalogTrack external,catalog
   audio.fromLink (if pinned then identifyExternalLink(pinned.permalink) else external),pinned or selectedSong(external.url)
+directTrack = (item,url) -> audio.fromCatalog {...item,catalogUrl:url,externalUrl:url,direct:{url,duration:item.duration}}
 lookup = (q,preferred,requestSignal) ->
   requestSignal.throwIfAborted()
   if request = youtubeRequest(q)
@@ -65,7 +66,7 @@ lookup = (q,preferred,requestSignal) ->
       {link} = request
       return {tracks:[makeTrack(q)]} if findCatalogTrack(link,catalog)
       if (choice = selectedSong link.url)?.artist and choice.title and choice.duration
-        return {tracks:[audio.fromCatalog {...choice,externalUrl:link.url,catalogUrl:link.url,direct:{url:link.url,duration:choice.duration}}]}
+        return {tracks:[directTrack(choice,link.url)]}
     try return await lookupLink request,within(8500,requestSignal),audio
     catch err
       requestSignal.throwIfAborted()
@@ -81,8 +82,7 @@ lookup = (q,preferred,requestSignal) ->
       return searchYtm request.provider.split(' ')[0],request.value,requestSignal,audio
     tracks = for item,index in collection.tracks
       if item.artist and item.catalogUrl then audio.fromCatalog item,(collection if collection.kind is 'album'),index
-      else if item.url and item.artist and item.title and item.duration
-        audio.fromCatalog {...item,catalogUrl:item.url,externalUrl:item.url,direct:{url:item.url,duration:item.duration}}
+      else if item.url and item.artist and item.title and item.duration then directTrack item,item.url
       else {...makeTrack(item.url or item.name[...200]),name:item.name,catalogUrl:collection.url,duration:item.duration}
     return {collection,tracks}
   signal = within 6500,requestSignal
@@ -256,6 +256,8 @@ export handleCommand = (i) ->
         {ctx,item} = entry.ytm
         return i.reply('Only the requester can replay this profile item.') if ctx.profile and ctx.owner isnt i.user.id
         replay = ytmTrack ctx,item,audio
+      else if entry.catalogUrl and entry.sourcePage and entry.artist and entry.title and entry.duration
+        replay = directTrack entry,entry.sourcePage
       else replay = makeTrack(link(entry) or entry.name)
       ok = s.enqueue {...replay,name:entry.name,requestedBy:i.user.id}
       panel.show 'player',0,null,(if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.')

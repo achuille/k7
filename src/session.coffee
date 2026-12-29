@@ -165,18 +165,18 @@ export class MusicSession
   active: (resource) -> resource is @player.state.resource and not resource.controller.signal.aborted
   prime: ->
     upcoming = @queue[...2].filter (entry) -> not held entry
-    # A partially mixed intro cannot move back in the queue.
-    if displaced = @prepared and @prepared.metadata isnt upcoming[0]
-      @releaseIntro @prepared.metadata
-    @releaseIntro entry for entry from @intros.keys() when entry not in upcoming
+    # Swapping the two decoders is free until a crossfade consumes samples.
+    displaced = @prepared and @prepared.metadata isnt upcoming[0]
+    for [entry,intro] from @intros
+      @releaseIntro entry if entry not in upcoming or (intro.playbackDuration and entry isnt upcoming[0])
     return unless upcoming.length and @current and not @closed and @player.state.status is 'playing'
     {resource} = @player.state
     failed = resource.failedIntros ?= new WeakSet()
-    defer = displaced and not resource.complete and @current.duration*1000 > resource.playbackDuration+3000
+    defer = displaced and @intros.size < upcoming.length and not resource.complete and @current.duration*1000 > resource.playbackDuration+3000
     if defer
       # Wait for the last move. A skip consumes the chosen stream immediately.
       clearTimeout @introTimer
-      @introTimer = setTimeout((=> intro.playStream.read(0) for intro from @intros.values()),120).unref()
+      @introTimer = setTimeout((=> @intros.get(entry)?.playStream.read(0) for entry in @queue[...2]),120).unref()
     for entry in upcoming when not (@intros.has(entry) or failed.has(entry))
       @prefetch entry,defer
     @prepared = @intros.get upcoming[0]

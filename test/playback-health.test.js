@@ -408,7 +408,7 @@ test('late metadata from a cancelled attempt cannot rename the track now waiting
   assert.equal(session.queue[0].name,'Expected');
 });
 
-test('successive swaps share a single warmup deadline until a crossfade is imminent',t=>{
+test('successive replacements share a warmup deadline but a simple swap never starts a decoder',t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const session=start(t),opened=[];
   session.current={name:'Current',duration:30};
@@ -424,17 +424,24 @@ test('successive swaps share a single warmup deadline until a crossfade is immin
     if(!defer)playStream.read(0);
     return {metadata,controller:new AbortController(),playStream};
   };
-  session.enqueueMany([{name:'A'},{name:'B'}]);
+  session.enqueueMany([{name:'A'},{name:'B'},{name:'C'}]);
   for(let n=0;n<10;n++){
     session.moveNext(session.queue[1].id);
     t.mock.timers.tick(90);
   }
   assert.deepEqual(opened,['A','B']);
   t.mock.timers.tick(40);
-  assert.deepEqual(opened,['A','B','A','B']);
+  assert.deepEqual(opened,['A','B']);
+  for(let n=0;n<10;n++){
+    session.moveNext(session.queue[2].id);
+    t.mock.timers.tick(90);
+  }
+  assert.deepEqual(opened,['A','B']);
+  t.mock.timers.tick(40);
+  assert.deepEqual(opened,['A','B','C','A']);
   resource.playbackDuration=28000;
-  session.moveNext(session.queue[1].id);
-  assert.deepEqual(opened,['A','B','A','B','A']);
+  session.moveNext(session.queue[2].id);
+  assert.deepEqual(opened,['A','B','C','A','B']);
   assert.equal(session.prepared.metadata,session.queue[0]);
 });
 

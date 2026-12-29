@@ -189,7 +189,7 @@ test('a brief pause preserves a downloaded intro and skip consumes it exactly on
   assert.equal(opens,1);
 });
 
-test('reordering the queue cancels the displaced decoder and clearing it prevents a ghost transition', {timeout:5000}, async t=>{
+test('swapping untouched intros reuses both decoders and clearing cancels both', {timeout:5000}, async t=>{
   const c=new Connection(), session=new MusicSession(c,'test',()=>{});
   t.after(()=>session.close());
   const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=2','-f','wav','pipe:1']);
@@ -199,16 +199,40 @@ test('reordering the queue cancels the displaced decoder and clearing it prevent
   const first=session.prepared;
   await once(first.playStream,'readable',{signal:t.signal});
   const second=session.queue[1];
+  const secondIntro=session.intros.get(second);
   session.moveNext(second.id);
-  assert.equal(first.controller.signal.aborted,true);
+  assert.equal(first.controller.signal.aborted,false);
+  assert.equal(session.intros.get(session.queue[1]),first);
   const displaced=session.prepared;
+  assert.equal(displaced,secondIntro);
   assert.equal(displaced.metadata,second);
   session.clearQueue();
+  assert.equal(first.controller.signal.aborted,true);
   assert.equal(displaced.controller.signal.aborted,true);
   assert.equal(session.prepared,undefined);
   await once(session.player,'idle',{signal:t.signal});
   assert.equal(session.current,undefined);
   assert.deepEqual(session.history.map(t=>t.name),['Current']);
+});
+
+test('moving an intro that already entered a crossfade cancels it and restarts it from zero', {timeout:5000}, async t=>{
+  const session=new MusicSession(new Connection(),'mock',()=>{});
+  t.after(()=>session.close());
+  const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=4','-f','wav','pipe:1']);
+  session.enqueueMany(['Current','First','Second'].map(name=>({name,duration:4,openSource:()=>Readable.from([wav])})));
+  await once(session.player,'playing',{signal:t.signal});
+  const first=session.prepared;
+  while(!first.playbackDuration) await wait(10,undefined,{signal:t.signal});
+  const second=session.intros.get(session.queue[1]);
+  session.moveNext(session.queue[1].id);
+  assert.equal(first.controller.signal.aborted,true);
+  assert.equal(session.prepared,second);
+  const restarted=session.intros.get(first.metadata);
+  assert.notEqual(restarted,first);
+  assert.equal(restarted.playbackDuration,0);
+  session.clearQueue();
+  assert.equal(restarted.controller.signal.aborted,true);
+  assert.equal(second.controller.signal.aborted,true);
 });
 
 test('a burst of queue changes only opens the final two replacement intros', {timeout:5000}, async t=>{

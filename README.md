@@ -29,7 +29,7 @@ Apple Music and Deezer links supply track lists and metadata. Albums keep disc a
 
 K7 chooses a source for each recording. One album or playlist can use YouTube Music, other matching uploads, Bandcamp and SoundCloud. K7 checks the artist, title, edition and running time. A greyed-out public entry with enough metadata can still be found elsewhere. Private items, podcast episodes and timed cuts keep their original source.
 
-During playback K7 checks and buffers the next two tracks. Moving, clearing or skipping entries updates the buffers. If the first response cannot be decoded, K7 tries another copy. If all sources fail, the remaining tracks keep playing.
+During playback K7 checks and buffers the next two tracks. Swapping them keeps both buffers until a fade starts. When you move several tracks in a row, K7 waits up to 120 ms for the last move before preparing replacements. Skip bypasses that delay. If a recording cannot be decoded, K7 tries another copy and keeps the remaining tracks in order.
 
 Once a recording has played in full, K7 remembers its page and skips the search next time. If YouTube refuses searches, K7 pauses them and asks the other sources first.
 
@@ -82,6 +82,10 @@ Set `DISCORD_TOKEN` in `.env`, then run `npm start`. Set `K7_MEMORY` to a file p
 
 Run `npm test` to check playback and commands offline. After building, `node --test test/ytm.integration.mjs` checks the Python stream and trimming with local synthetic audio. `python test/provider-library.py` tests library edits with a mock account. The optional `npm run test:soak` runs four simultaneous 200-track queues for about three minutes. It uses synthetic WAV tones, FFmpeg, Opus and simulated Discord connections. It checks track order, frame counts and recovery from 160 injected failures without contacting music services.
 
+Run `npm run bench` for repeatable offline measurements, or select scenarios with `npm run bench -- audio queue cache dsp provider catalog`. Each scenario prints one or more JSON records. Use the same Node, Python and FFmpeg versions on both checkouts. Alternate runs to account for machine load.
+
+The audio timer starts at enqueue and stops at the first audio packet sent to the simulated voice adapter. The queue scenarios move 12 tracks 90 ms apart on two servers. The cache scenario pauses six separate 12 MiB responses near the 8 MiB replay limit and measures the retained buffers. CPU and memory figures cover Node. Provider bytes measure the local pipe. Catalog timings include simulated network delays.
+
 ## Player artwork
 
 To use the cat and headphones on your own bot, set the avatar and app icon to [icon.png](icon.png). The [profile banner](brand/banner.png) and [app cover](brand/cover.png) have separate crops.
@@ -93,3 +97,5 @@ Upload the [button and status icons](brand/emoji) as application emojis in the D
 On amd64, copy a clean checkout into [`/local_apps/k7`](https://contributors.home-assistant.io/apps/first-app/), refresh the app store and install K7. Set `discord_token` in the app configuration, then start the app.
 
 K7 checks PyPI daily for a newer yt-dlp and switches after it starts correctly. Turn off `update_extractor` to keep the bundled version.
+
+K7 releases the Python provider after ten minutes without requests or streams. Typing a search in the connected voice channel starts it again in the background. Paused and preloaded tracks keep the provider alive while they need it.

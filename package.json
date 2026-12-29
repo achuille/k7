@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env dist/bot.js",
     "test": "node --test test/*.test.js",
+    "bench": "npm run build && node --expose-gc test/bench.mjs",
     "test:soak": "npm run build && node test/playback-soak.mjs",
     "postinstall": "node src/install-voice-clock.js",
     "build": "coffee --no-header -bc -o dist src/*.coffee",

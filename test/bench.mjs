@@ -9,6 +9,7 @@ import {Readable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {MusicSession} from '../dist/session.js';
+import {PublicAudio} from '../dist/external.js';
 import {levelFrames} from '../dist/level.js';
 import {mixFrame, FRAME_BYTES} from '../dist/mixer.js';
 import {ProviderClient} from '../dist/provider.js';
@@ -143,12 +144,12 @@ async function transitions(data) {
   return {gapMs:stats(gaps)};
 }
 
-async function pauseAndSkip(data) {
+async function loadRooms(data, count) {
   let bytes = 0;
   const rooms = [room(),room()];
   const started = rooms.map(({voice,session}) => {
     const sent = once(voice,'sent',{signal:AbortSignal.timeout(5000)});
-    session.enqueueMany(Array.from({length:8},(_,i) => ({
+    session.enqueueMany(Array.from({length:count},(_,i) => ({
       name:String(i),duration:60,openSource:() => Readable.from((function* () {
         for (let pos=0; pos<data.length; pos+=65536) {
           const chunk = Buffer.from(data.subarray(pos,pos+65536));
@@ -160,9 +161,14 @@ async function pauseAndSkip(data) {
     return sent;
   });
   await Promise.all(started);
+  return {rooms,read:()=>mb(bytes)};
+}
+
+async function pauseAndSkip(data) {
+  const {rooms,read} = await loadRooms(data,8);
   rooms.forEach(({session}) => session.player.pause());
   await delay(900);
-  const paused = mb(bytes);
+  const paused = read();
   const prepared = rooms.map(({session}) => [...session.intros.values()].map(r=>r.playStream.readableLength));
   assert.ok(prepared.every(intros => intros.length===2 && intros.every(Boolean)));
   for (const {session} of rooms) {
@@ -174,7 +180,87 @@ async function pauseAndSkip(data) {
     session.close();
   }
   await clean();
-  return {pausedInputMiB:paused,readMiB:mb(bytes),prepared};
+  return {pausedInputMiB:paused,readMiB:read(),prepared};
+}
+
+async function reorders(data, action) {
+  const {rooms,read} = await loadRooms(data,15);
+  const first = [], both = [];
+  await delay(400);
+  await Promise.all(rooms.map(async ({session})=>{
+    try {
+      assert.equal(session.intros.size,2);
+      for (let n=0; n<12; n++) {
+        if (n) await delay(90);
+        session.moveNext(session.queue.at(action==='swap'?1:-1).id);
+      }
+      const last = now(), wanted = session.queue[0];
+      const signal = AbortSignal.timeout(3000);
+      assert.equal(session.prepared.metadata,wanted);
+      if (action==='skip') {
+        const playing = once(session.player,'playing',{signal});
+        session.skip();
+        await playing;
+        assert.equal(session.current,wanted);
+        first.push(now()-last);
+      } else {
+        for (const entry of session.queue.slice(0,2)) {
+          const stream = session.intros.get(entry).playStream;
+          while (!stream.readableLength) await delay(2,undefined,{signal});
+          (entry===wanted?first:both).push(now()-last);
+        }
+      }
+      assert.equal(session.stats.failed,0);
+    } finally { session.close(); }
+  }));
+  return {readMiB:read(),firstReadyMs:stats(first),bothReadyMs:both.length?stats(both):undefined};
+}
+
+// Hold six distinct synthetic responses just below the per-song cache limit.
+async function cache() {
+  const lanes = 6, filesize = 12*1048576;
+  const ready = Promise.withResolvers(), resume = Promise.withResolvers();
+  let parked = 0, requests = 0;
+  delete process.env.K7_MEMORY;
+  const audio = new PublicAudio('stub');
+  audio.youtube = {resolve:url=>({id:url.slice(-11),url:'https://synthetic.googlevideo.com/demo',
+    filesize,title:'Long',duration:620})};
+  audio.open = ()=>assert.fail('Unexpected fallback');
+  globalThis.fetch = async url=>{
+    assert.equal(new URL(url).hostname,'synthetic.googlevideo.com');
+    requests++;
+    let n=0;
+    const body = new ReadableStream({async pull(controller){
+      if (n===127) {
+        if (++parked===lanes) ready.resolve();
+        await resume.promise;
+      }
+      if (n++<filesize/65536) controller.enqueue(Buffer.alloc(65536,157));
+      else controller.close();
+    }});
+    return new Response(body,{headers:{'content-type':'audio/mp4','content-length':String(filesize)}});
+  };
+  const sample = async () => {
+    for (let i=0; i<4; i++) { global.gc?.(); await delay(0); }
+    return process.memoryUsage().arrayBuffers;
+  };
+  const signal = AbortSignal.timeout(8000);
+  const baseline = await sample();
+  const runs = Array.from({length:lanes},async (_,i)=>{
+    const url = 'https://www.youtube.com/watch?v=abcdefghij'+i;
+    let bytes = 0;
+    for await (const chunk of audio.openResolved(url,signal)) bytes += chunk.length;
+    assert.equal(bytes,filesize);
+    assert.equal(audio.replays.get(url,signal),undefined);
+  });
+  let retainedMiB;
+  try {
+    await Promise.race([ready.promise,Promise.all(runs)]);
+    retainedMiB = mb(await sample()-baseline);
+  } finally { resume.resolve(); }
+  await Promise.all(runs);
+  assert.equal(parked,lanes);
+  return {requests,readMiB:mb(filesize*lanes),retainedMiB};
 }
 
 async function dsp() {
@@ -200,6 +286,10 @@ async function audio() {
   await measure('transitions',() => transitions(short));
   const long = wav(60);
   await measure('pause-skip',() => pauseAndSkip(long));
+}
+async function queue() {
+  const long = wav(60);
+  for (const action of ['swap','move','skip']) await measure('queue-'+action,()=>reorders(long,action));
 }
 
 async function provider() {
@@ -298,9 +388,9 @@ async function catalog() {
   return {coldMs:stats(cold),cachedMs:stats(warm),importMs:stats(imports),parallelCachedMs:stats(cached),
     playMs:stats(play),requests,bytes};
 }
-const modes = {audio,dsp,provider,catalog};
+const modes = {audio,dsp,provider,catalog,queue,cache};
 for (const name of process.argv.length>2 ? process.argv.slice(2) : Object.keys(modes)) {
-  assert.ok(Object.hasOwn(modes,name),'Choose audio, dsp, provider or catalog');
-  if (name==='audio') await audio();
+  assert.ok(Object.hasOwn(modes,name),'Choose '+Object.keys(modes).join(', '));
+  if (name==='audio'||name==='queue') await modes[name]();
   else await measure(name,modes[name]);
 }

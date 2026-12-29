@@ -129,6 +129,24 @@ test('optimized mixer keeps exactly the signed PCM of the scalar reference',()=>
   for(let i=0;i<tone.length;i+=2) assert.equal(mixed.readInt16LE(i),Math.round(tone.readInt16LE(i)*0.8)||0);
 });
 
+test('a replay owns only the bytes played, even if a source reuses its larger buffer',async t=>{
+  const cache=new ReplayCache(),storage=Buffer.alloc(1024*1024);
+  const sizes=[3,65535,65536,4099,350001,13];
+  const expected=Buffer.concat(sizes.map((size,i)=>Buffer.alloc(size,i+1)));
+  async function* source(){
+    for (const [i,size] of sizes.entries()){
+      storage.fill(i+1,19,19+size);
+      yield storage.subarray(19,19+size);
+    }
+  }
+  for await (const _ of cache.capture('track',source(),t.signal,{sourcePage:'demo',duration:90})) {}
+  storage.fill(0);
+  const bytes=await buffer(cache.get('track',t.signal));
+  assert.equal(bytes.length,expected.length);
+  assert.ok(bytes.equals(expected));
+  assert.equal(cache.calculatedSize,expected.length);
+});
+
 test('finishing an exact artist and title can reuse an album suggestion without another lookup',async t=>{
   const { discover, rememberSuggestion }=await import('../dist/discovery.js');
   const song={artist:'Aphex Twin',title:'Windowlicker',rank:0,provider:'music',videoType:'MUSIC_VIDEO_TYPE_ATV',url:'first'};

@@ -1,6 +1,7 @@
 import {Readable} from 'node:stream'
 import {LRUCache} from 'lru-cache'
 maxEntrySize = 8*1024*1024
+block = 64*1024
 export class ReplayCache extends LRUCache
   constructor: -> super {maxSize:2*maxEntrySize,maxEntrySize,ttl:600000,ttlAutopurge:true}
   get: (key,signal,describe) ->
@@ -14,9 +15,19 @@ export class ReplayCache extends LRUCache
       size = 0
       for await chunk from stream
         signal.throwIfAborted()
-        chunks = null if (size += chunk.length)>maxEntrySize
-        chunks?.push chunk
+        # A tiny view may otherwise pin a large network buffer for ten minutes.
+        chunks = null if size+chunk.length>maxEntrySize
+        offset = 0
+        while chunks and offset<chunk.length
+          start = size % block
+          chunks.push Buffer.allocUnsafeSlow(block) unless start
+          n = Math.min block-start,chunk.length-offset
+          chunks.at(-1).set chunk.subarray(offset,offset+n),start
+          offset += n
+          size += n
         yield chunk
-      entries.set key,{chunks,details:{...meta}},{size} if size and chunks and not signal.aborted and meta?.sourcePage and meta.duration>0
+      if size and chunks and not signal.aborted and meta?.sourcePage and meta.duration>0
+        chunks.push Buffer.from(chunks.pop().subarray(0,last)) if last = size % block
+        entries.set key,{chunks,details:{...meta}},{size}
       return
     Readable.from copy(this),{objectMode:false,signal}

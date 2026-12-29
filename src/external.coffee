@@ -9,6 +9,7 @@ import {within,albumUpload,catalogMatch,albumEdition,ambiguousEdit,asksForClip,d
   eligible,isClip,rankSongs,sameEdition,trustedSong,instant,otherCut,recordingMatch,searchLimited,MAX_SECONDS} from './discovery.js'
 import {YouTubeResolver,firstDirectAudio,raceAudio,playMatch,songInfo} from './youtube.js'
 import {catalogSong} from './collections.js'
+import {providerRows} from './ytm.js'
 import {releaseTrack} from './releases.js'
 import {ReplayCache} from './replay.js'
 import {bandcampAudio} from './bandcamp.js'
@@ -73,7 +74,7 @@ export class PublicAudio
   # after the same recording and edition checks as the other catalogs.
   providerMatches: (item,signal) =>
     query = "#{item.artist} #{item.title}".slice 0,200
-    rows = await @provider.call {op:'search',mode:'track',query},within(4500,signal)
+    rows = await providerRows {mode:'track'},query,within(4500,signal),@provider
     found = []
     for row in rows when row.kind is 'track' and /^[\w-]{11}$/.test(row.video) and row.artist and row.title
       song = {...row,provider:'music',ytm:row,url:"https://music.youtube.com/watch?v=#{row.video}"}

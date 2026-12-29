@@ -108,3 +108,33 @@ test('fallback keeps remasters and radio edits separate from the original',async
   assert.equal(catalogMatch(original,remaster),false);
   assert.equal(catalogMatch(original,{...original,title:'The Robots (Radio Edit)'}),false);
 });
+
+test('two servers can share an edition when the first requester skips during identification',async t=>{
+  const a=album();
+  a.name='Shared Edition';
+  const started=Promise.withResolvers(), answer=Promise.withResolvers();
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async(url,{body})=>{
+    const {query,browseId}=JSON.parse(body);
+    calls.push(query||browseId);
+    if(query){
+      started.resolve();
+      await answer.promise;
+      return Response.json({contents:[{musicResponsiveListItemRenderer:{
+        navigationEndpoint:{browseEndpoint:{browseId:'MPREshared'}},
+        flexColumns:columns(a.name,'Album • '+artist+' • 2026')
+      }}]});
+    }
+    return Response.json({contents:{musicShelfRenderer:{contents:[first,second]}}});
+  });
+  const firstRoom=new AbortController();
+  const skip=assert.rejects(releaseTrack(a,0,firstRoom.signal),{name:'AbortError'});
+  const keep=releaseTrack(a,1,t.signal);
+  await started.promise;
+  firstRoom.abort();
+  answer.resolve();
+  await skip;
+  assert.equal((await keep)?.url,'https://www.youtube.com/watch?v=NXXyIYXmu_M');
+  assert.equal((await releaseTrack(a,0,t.signal))?.url,'https://www.youtube.com/watch?v=PoH5hC5PzSQ');
+  assert.deepEqual(calls,['River Boy Shared Edition','MPREshared']);
+});

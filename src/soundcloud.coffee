@@ -1,4 +1,5 @@
 import {LRUCache} from 'lru-cache'
+import {sharedMetadata} from './metadata.js'
 import {run} from './bandcamp.js'
 import {recordingMatch, primaryArtist, plainTitle} from './discovery.js'
 
@@ -8,13 +9,13 @@ PAGE = /^https:\/\/soundcloud\.com\/[\w-]{1,180}\/[\w-]{1,180}$/
 
 export soundcloudMatches = (item,signal) ->
   query = "#{primaryArtist item.artist} #{plainTitle item.title}".slice 0,160
-  unless rows = cache.get query
+  load = (signal) ->
     {stdout} = await run 'yt-dlp', [
       '--ignore-config','--no-plugin-dirs','--flat-playlist','--dump-single-json','--no-warnings','--socket-timeout','5','--retries','1','--',"scsearch12:#{query}"
     ], {signal,timeout:9000,maxBuffer:4*1024*1024}
-    rows = (JSON.parse(stdout).entries or []).flatMap (t,rank) ->
+    (JSON.parse(stdout).entries or []).flatMap (t,rank) ->
       return [] unless PAGE.test(t?.webpage_url or '') and t.title and t.uploader and t.duration
       {artist:t.uploader,title:t.title,duration:t.duration,url:t.webpage_url,rank,provider:'soundcloud'}
-    cache.set query,rows if rows.length
+  rows = await sharedMetadata "soundcloud:#{query}",signal,load,cache
   rows.map((song) -> {song...,tier:recordingMatch(item,song)}).filter((song) -> song.tier)
     .sort (a,b) -> b.tier-a.tier or a.rank-b.rank

@@ -1,4 +1,5 @@
 import {fetchJson, fold, guarded, recordingMatch, searchLimited, within} from './discovery.js'
+import {sharedMetadata} from './metadata.js'
 
 # Resolve once per import. Cache identifiers only, never signed audio URLs.
 releases = new WeakMap
@@ -83,11 +84,10 @@ resolve = (album,signal) ->
 
 export releaseTrack = (album,index,signal) ->
   return unless album?.artist and album.name and album.tracks.length is album.total
-  signal.throwIfAborted()
-  unless pending = releases.get album
-    pending = resolve(album,within(3200,signal)).catch(-> null)
-    releases.set album,pending
-    pending.then (songs) -> releases.delete(album) if not songs and (signal.aborted or searchLimited())
-  songs = await pending
-  signal.throwIfAborted()
+  load = (scope) ->
+    deadline = within 3200,scope
+    songs = await resolve(album,deadline).catch(-> null)
+    return songs if songs or deadline.aborted or searchLimited()
+    [] # A genuine miss needs only one lookup for this whole album.
+  songs = await sharedMetadata album,signal,load,releases,Array.isArray
   songs?[index]

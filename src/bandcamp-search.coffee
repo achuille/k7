@@ -25,12 +25,12 @@ export bandcampAlbums = (term,signal) ->
 
 export bandcampMatches = (item,signal) ->
   query = "#{primaryArtist item.artist} #{plainTitle item.title}"
-  unless rows = cache.get query
-    rows = (await api query,'t',within(4000,signal)).flatMap (t) ->
+  load = (signal) ->
+    (await api query,'t',within(4000,signal)).flatMap (t) ->
       site = PAGE.exec(t?.item_url_path or '')?[1]
       return [] unless site
       {artist:t.band_name,title:t.name,album:t.album_name,site,url:t.item_url_path,provider:'bandcamp'}
-    cache.set query,rows if rows.length
+  rows = await sharedMetadata "bandcamp:#{query}",signal,load,cache
   owner = squash primaryArtist item.artist
   rows.flatMap (row) ->
     song = {row...,duration:item.duration,tolerance:3}

@@ -30,20 +30,15 @@ selected = (i,ctx,value,parent) ->
 listKey = ({mode,profile},target) ->
   return if profile or mode is 'radio' or not target
   JSON.stringify ['ytm',mode,if typeof target is 'string' then target else [target.kind,target.key]]
-list = (ctx,target,signal) ->
+export providerRows = (ctx,target,signal,client=provider) ->
   signal?.throwIfAborted()
   return [] unless target or personal(ctx.mode)
   req = if typeof target is 'string' then {op:'search',query:target} else {op:'children',item:target}
-  load = (scope) -> provider.call {...ctx,...req},scope
-  return load signal unless key = listKey ctx,target
-  return rows if rows = listings.get key
-  sharedMetadata key,signal,(scope) ->
-    rows = await load scope
-    scope.throwIfAborted()
-    listings.set key,rows if rows.length
-    rows
+  load = (scope) -> client.call {...ctx,...req},scope
+  key = listKey ctx,target
+  if key and client is provider then sharedMetadata key,signal,load,listings else load signal
 choose = (i,ctx,query,signal) ->
-  selected(i,ctx,query) or (await list(ctx,query,signal))[0] or throw missing()
+  selected(i,ctx,query) or (await providerRows(ctx,query,signal))[0] or throw missing()
 
 export suggestYtm = (i) ->
   ctx = context i
@@ -58,8 +53,8 @@ export suggestYtm = (i) ->
   results = await complete i,uncached,(signal) ->
     if name is 'item'
       root = target or await choose i,ctx,parent,signal
-      rows = matches (await list(ctx,root,signal)),value
-    else rows = await list ctx,target,signal
+      rows = matches (await providerRows(ctx,root,signal)),value
+    else rows = await providerRows ctx,target,signal
     signal.throwIfAborted()
     for row in rows[...25]
       token = 'ytm:'+crypto.randomUUID()
@@ -96,7 +91,7 @@ expand = (ctx,root,signal,audio,pick) ->
   if playable(root) and ctx.mode isnt 'radio'
     throw missing() if pick
     return {tracks:[ytmTrack(ctx,root,audio)]}
-  rows = await list ctx,root,signal
+  rows = await providerRows ctx,root,signal
   rows = matches rows,pick if pick
   throw missing() unless rows.length
   if pick or root.kind in ['podcast','shelf'] or ctx.mode is 'releases'

@@ -20,14 +20,19 @@ export interruptible = (signal,work,onAbort) ->
 # Share only public metadata. Each listener keeps an independent deadline.
 # Never store voice state, live media streams or a rejected result here.
 pending = new Map()
-export sharedMetadata = (key,signal,load) ->
+export sharedMetadata = (key,signal,load,cache,keep = (rows) -> rows?.length) ->
   signal?.throwIfAborted()
+  return hit if hit = cache?.get key
   unless job = pending.get key
     job = {users:0,controller:new AbortController()}
     pending.set key,job
     job.result = Promise.resolve().then(->
-      job.controller.signal.throwIfAborted()
-      load job.controller.signal
+      scope = job.controller.signal
+      scope.throwIfAborted()
+      result = await load scope
+      scope.throwIfAborted()
+      cache.set key,result if cache and keep(result)
+      result
     ).finally ->
       pending.delete key if pending.get(key) is job
   job.users++

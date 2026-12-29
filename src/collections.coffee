@@ -266,13 +266,7 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000), prefer
   result
 
 lookupDetails = (key,signal,lookup) ->
-  signal.throwIfAborted()
-  return {...cached} if cached = details.get key
-  result = await sharedMetadata key,signal,(scope) ->
-    data = await lookup scope
-    scope.throwIfAborted()
-    details.set key,data if data?.name and data.title
-    data
+  result = await sharedMetadata key,signal,lookup,details,(data) -> data?.name and data.title
   {...result} if result
 
 export catalogSong = (link, signal = AbortSignal.timeout(6500)) ->

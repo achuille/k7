@@ -46,6 +46,32 @@ test('a stale remembered page is dropped and searched again', async t => {
   assert.equal(audio.memory.get(record.catalogUrl).url,next);
 });
 
+test('a saved Music page still tries the same video without a fresh search during a provider outage',async t=>{
+  const music=youtube.replace('www.','music.'),calls=[];
+  const provider={stream(_ctx,row){calls.push(row.video);throw Error('offline')}};
+  const audio=new PublicAudio('stub',provider);
+  audio.memory.remember(record.catalogUrl,{url:music,duration:190});
+  let queries=0;
+  audio.recordings=async()=>{queries++;return []};
+  audio.openResolved=(url,...args)=>{calls.push(url);return playing(url,...args)};
+  assert.equal(await text(audio.fromCatalog(record).openSource(t.signal)),youtube);
+  assert.deepEqual(calls,['aaaaaaaaaaa',youtube]);
+  assert.equal(queries,0);
+  assert.deepEqual(audio.memory.get(record.catalogUrl),{url:youtube,duration:190});
+});
+
+test('two transports for one video are tried at most once despite duplicate candidate pages',async t=>{
+  const calls=[];
+  const provider={stream(_ctx,row){calls.push(row.video);throw Error('unavailable')}};
+  const audio=new PublicAudio('stub',provider);
+  audio.memory.remember(record.catalogUrl,{url:youtube,duration:record.duration});
+  audio.recordings=async()=>[{...record,url:youtube}];
+  audio.openResolved=url=>{calls.push(url);throw Error('unavailable')};
+  const direct={url:youtube.replace('www.','music.'),duration:record.duration,ytm:{kind:'track',video:'aaaaaaaaaaa'}};
+  await assert.rejects(text(audio.fromCatalog({...record,direct}).openSource(t.signal)),{code:'K7_SOURCE'});
+  assert.deepEqual(calls,['aaaaaaaaaaa',youtube]);
+});
+
 test('a chosen suggestion can also move to another verified copy', async t => {
   const audio = new PublicAudio('stub');
   audio.catalogs = [async () => [cloud]];

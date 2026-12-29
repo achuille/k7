@@ -7,7 +7,7 @@ import {createInterface} from 'node:readline'
 import {Readable} from 'node:stream'
 import {within,albumUpload,catalogMatch,albumEdition,ambiguousEdit,asksForClip,discover,
   eligible,isClip,rankSongs,sameEdition,trustedSong,instant,otherCut,recordingMatch,searchLimited,MAX_SECONDS} from './discovery.js'
-import {YouTubeResolver,firstDirectAudio,raceAudio,playMatch,songInfo} from './youtube.js'
+import {YouTubeResolver,firstDirectAudio,raceAudio,playMatch,songInfo,videoId} from './youtube.js'
 import {catalogSong} from './collections.js'
 import {providerRows} from './ytm.js'
 import {releaseTrack} from './releases.js'
@@ -21,6 +21,7 @@ formats = ['bestaudio[protocol^=http]','bestaudio','best[protocol^=http]','best'
 export AUDIO_FORMATS = formats.map((f) -> f+'[format_id!*=_preview]').join('/')
 asStream = (iterator,signal) -> Readable.from iterator,{objectMode:false,signal}
 unavailable = 'No matching official recording.'
+noCopy = -> Object.assign Error('No matching album recording.'),code:'K7_MATCH'
 queryName = (q) ->
   throw Error('Enter a song or artist (up to 200 characters).') unless q?.trim() and q.length<=200
   q.trim()
@@ -86,17 +87,18 @@ export class PublicAudio
     found.sort (a,b) -> b.tier-a.tier
   # Verify the published length before any audio reaches the queue.
   openSong: (song,signal,info) ->
-    if song.ytm
+    if song.ytm or @provider and song.url.startsWith('https://music.') and (id = videoId song.url)
       info? {sourcePage:song.url,duration:song.duration,resolving:false}
-      return @provider.stream {},song.ytm,signal
+      return @provider.stream {},(song.ytm or {kind:'track',key:id,video:id}),signal
     @openResolved song.url,signal,(data) ->
       throw Object.assign(Error(unavailable),code:'K7_DURATION') unless data.duration>0 and Math.abs(song.duration-data.duration)<=(song.tolerance or 2)
       info? data
+  copies: (songs) -> [@openSong.bind(this,song),4000] for song in songs
   otherCopies: (item,excluded=new Set) ->
     @catalogs.map (matches) => [((scope,report) =>
       found = (await matches item,scope).filter (song) -> not excluded.has song.url
-      throw Object.assign(Error('No matching album recording.'),code:'K7_MATCH') unless found.length
-      @openFirst found[...2].map((song) => [((inner,tell) => @openSong song,inner,tell),4000]),scope,report
+      throw noCopy() unless found.length
+      @openFirst @copies(found[...2]),scope,report
     ),1600]
   # Rank every verified copy of one catalog entry, asking another query only when needed.
   recordings: (item,queries,signal) ->
@@ -124,35 +126,24 @@ export class PublicAudio
       known = null
     matched = await releaseTrack(album,index,signal) if album and not (retry or known)
     pending = null
-    # The pasted or selected page is preferred, never the only option.
-    # A provider stream and a native transport may share a video ID.
-    directPage = if item.direct?.ytm
-      {url:"https://www.youtube.com/watch?v=#{item.direct.ytm.video}",duration:item.duration}
-    primary = [item.direct,known,matched,directPage].filter(Boolean)
-    if @provider
-      for candidate in primary.slice()
-        if match = /^https:\/\/(www|music)\.youtube\.com\/watch\?v=([\w-]{11})$/.exec candidate.url
-          [,host,video] = match
-          if host is 'www'
-            # The album supplied a verified ID. A search outage shouldn't
-            # prevent the Python provider from trying that exact recording.
-            primary.push {url:"https://music.youtube.com/watch?v=#{video}",duration:candidate.duration,ytm:{kind:'track',key:video,video}}
-          else if not candidate.ytm
-            primary[primary.indexOf(candidate)] = {...candidate,ytm:{kind:'track',key:video,video}}
+    # Try both transports for every verified video before searching for another copy.
+    primary = [item.direct,known,matched].filter Boolean
+    for song in primary.slice() when (@provider or song.ytm) and (id = videoId song.url)
+      host = if song.url.startsWith('https://music.') then 'www' else 'music'
+      primary.push {url:"https://#{host}.youtube.com/watch?v=#{id}",duration:song.duration}
     tried = new Set rejected
     sources = []
     for song in primary when not tried.has(song.url)
       tried.add song.url
-      do (song) => sources.push [((scope,report) => @openSong song,scope,report),1400]
+      sources.push [@openSong.bind(this,song),1400]
     sameItem = {...item,albumArtist:album?.artist}
-    nth = (n) => (scope,report) =>
-      songs = (await (pending ?= @recordings sameItem,queries,signal)).filter (t) -> not tried.has t.url
-      # Another cut of the same recording is the last resort.
+    candidates = =>
+      songs = (await @recordings sameItem,queries,signal).filter (t) -> not tried.has t.url
       exact = songs.filter (t) -> t.tier isnt 0.5
-      songs = exact if exact.length or n < 2
-      at = if exact.length then n else n-2
-      song = songs[at]
-      throw Object.assign(Error('No matching album recording.'),code:'K7_MATCH') unless song and at < songs.length
+      # Different cuts can only follow the other catalogs, never replace an exact match.
+      if exact.length then exact else [null,null,...songs]
+    nth = (n) => (scope,report) =>
+      song = (await (pending ?= candidates()))[n] or throw noCopy()
       @openSong song,scope,report
     youtube = [[nth(0),1700],[nth(1),1500]]
     other = @otherCopies sameItem,tried
@@ -204,7 +195,7 @@ export class PublicAudio
     track = (retry and songs.find((t) -> t.url isnt best.url and sameEdition(best,t))) or best
     return yield from await @openSong track,signal,info unless @catalogs.length and best.artist and best.title and not isClip(best)
     others = songs.filter (t) -> t.url isnt track.url and sameEdition(best,t)
-    sources = [track,others[...1]...].map (song) => [((scope,report) => @openSong song,scope,report),4000]
+    sources = @copies [track,others[...1]...]
     yield from @openFirst [sources...,@otherCopies(best)...],signal,info
   openResolved: (url,signal,info= ->) ->
     return bandcampAudio(url,signal,info) if /^https:\/\/[a-z\d-]+\.bandcamp\.com\/track\/[\w%-]+$/.test(url)

@@ -333,6 +333,40 @@ test('Discord /play sends typed and pasted provider selections through the share
   assert.equal(calls.mock.callCount(),2);
 });
 
+test('after idle, typing in voice starts the anonymous worker once without delaying autocomplete',async t=>{
+  const {handleCommand,sessions}=await offlineBot(t);
+  const {ChannelType}=await import('discord.js');
+  const {provider}=await import('../dist/provider.js');
+  const previous=process.env.K7_YTM_WARM;
+  const ready=Promise.withResolvers();
+  const call=t.mock.method(provider,'call',args=>{
+    assert.deepEqual(args,{op:'ready'});
+    provider.child={};
+    return ready.promise;
+  });
+  t.after(()=>{
+    if(previous===undefined)delete process.env.K7_YTM_WARM;
+    else process.env.K7_YTM_WARM=previous;
+    provider.child=undefined;
+    ready.resolve('offline');
+  });
+  const room={id:'voice',type:ChannelType.GuildVoice};
+  const guild={id:'idle-room',available:true,voiceStates:{cache:new Map()}};
+  const i={guild,guildId:guild.id,user:{id:'me'},commandName:'play',options:{getString:()=>null,getFocused:()=> 'x'},
+    isAutocomplete:()=>true,isChatInputCommand:()=>false,respond:c=>c};
+  process.env.K7_YTM_WARM='1';
+  await handleCommand(i);
+  guild.voiceStates.cache.set('me',{channel:room,channelId:room.id});
+  await handleCommand({...i,commandName:'pause',isAutocomplete:()=>false});
+  sessions.set(guild.id,{channelId:'another'});
+  await handleCommand(i);
+  assert.equal(call.mock.callCount(),0);
+  sessions.clear();
+  assert.equal((await handleCommand(i))[0].value,'x');
+  await handleCommand(i);
+  assert.equal(call.mock.callCount(),1);
+});
+
 test('migration removes both standalone commands and leaves context menus in place',async()=>{
   let entries=[{name:'ytm',type:1,id:'a'},{name:'ytm-library',type:1,id:'b'},{name:'ytm',type:2,id:'c'}];
   const app={id:'test',client:{rest:{get:async()=>structuredClone(entries)}},commands:{

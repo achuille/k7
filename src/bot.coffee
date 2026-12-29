@@ -24,6 +24,10 @@ audio = new PublicAudio(undefined,provider)
 export sessions = new Map()
 export client = new Client intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildVoiceStates],allowedMentions:{parse:[],repliedUser:false}
 voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
+warmProvider = ->
+  return unless process.env.K7_YTM_WARM and not provider.child
+  provider.call({op:'ready'}).then (version) -> console.log 'YouTube Music ready',version
+  .catch -> console.warn 'YouTube Music unavailable'
 url = (s) -> /^https?:/i.test s
 wrongChannel = 'Join K7’s voice channel.'
 joinFirst = 'Join a voice channel first.'
@@ -182,6 +186,8 @@ export handleCommand = (i) ->
   channel = voiceOf(i)?.channel
   unless panelAction = i.customId?.startsWith('k7:') and (i.isMessageComponent() or i.isModalSubmit())
     return unless command = commands.get(action = cmd)
+    if channel?.type is ChannelType.GuildVoice and (not s or s.channelId is channel.id)
+      warmProvider() if command.options.length or cmd is 'join'
     if i.isAutocomplete()
       if browse(i) or cmd is 'play' and i.options.getFocused(true)?.name is 'item'
         return i.respond await suggestYtm(i).catch(-> [])
@@ -287,9 +293,7 @@ client.once Events.ClientReady,(ready) ->
   if ready.application.emojis
     ready.application.emojis.fetch().then ((items) -> console.log 'K7 icons',items.filter((item) -> item.name.startsWith('k7_')).size),
       (err) -> console.warn 'Using standard controls',code(err)
-  if process.env.K7_YTM_WARM
-    provider.call({op:'ready'}).then (version) -> console.log 'YouTube Music ready',version
-    .catch -> console.warn 'YouTube Music unavailable'
+  warmProvider()
 shutdown = ->
   s.close() for s from sessions.values()
   provider.close()

@@ -4,6 +4,7 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate as tick} from 'node:timers/promises';
+import {buffer} from 'node:stream/consumers';
 import {soundcloudMatches} from '../dist/soundcloud.js';
 import {bandcampMatches} from '../dist/bandcamp-search.js';
 import {PublicAudio} from '../dist/external.js';
@@ -85,6 +86,37 @@ test('an oversized Bandcamp page stops reading even without a content length',as
   await assert.rejects(bandcampPage('https://synthetic.bandcamp.com/track/oversized',t.signal),/large/);
   assert.ok(cancelled);
   assert.ok(4<=read && read<=5);
+});
+
+test('Bandcamp checks length before fetching a rejected copy and releases a stopped stream',async t=>{
+  const player=new PublicAudio('stub');
+  const page='https://synthetic.bandcamp.com/track/clock';
+  const track={track_id:4,title:'Clock',duration:30,file:{'mp3-128':'https://t4.bcbits.com/stream/sample'}};
+  const details={artist:'Workshop',art_id:71,current:{id:4},trackinfo:[track]};
+  let downloads=0,stopped=0;
+  t.mock.method(globalThis,'fetch',async input=>{
+    if(String(input)===page)
+      return new Response('<div data-tralbum="'+JSON.stringify(details).replaceAll('"','&quot;')+'">');
+    downloads++;
+    return new Response(new ReadableStream({
+      pull(controller){controller.enqueue(new Uint8Array(4096));},
+      cancel(){stopped++;}
+    }),{headers:{'content-type':'audio/mpeg','content-length':String(30*16000)}});
+  });
+  const song={...item,url:page};
+  await assert.rejects(buffer(player.openSong(song,t.signal)),{code:'K7_DURATION'});
+  assert.equal(downloads,0);
+  const seen=[];
+  for await (const chunk of player.openSong({...song,duration:30},t.signal,d=>seen.push(d))) {
+    assert.ok(chunk.length>0);
+    break;
+  }
+  await tick();
+  assert.equal(downloads,1);
+  assert.equal(stopped,1);
+  assert.equal(seen.length,1);
+  assert.equal(seen[0].name,'Workshop — Clock');
+  assert.equal(seen[0].artwork,'https://f4.bcbits.com/img/a71_10.jpg');
 });
 
 test('the public provider search serves a typed query and several parallel fallback candidates',async t=>{

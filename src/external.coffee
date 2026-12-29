@@ -87,9 +87,12 @@ export class PublicAudio
     if song.ytm or @provider and song.url.startsWith('https://music.') and (id = videoId song.url)
       info? {sourcePage:song.url,duration:song.duration,resolving:false}
       return @provider.stream {},(song.ytm or {kind:'track',key:id,video:id}),signal
-    @openResolved song.url,signal,(data) ->
-      throw Object.assign(Error(unavailable),code:'K7_DURATION') unless data.duration>0 and Math.abs(song.duration-data.duration)<=(song.tolerance or 2)
+    check = (duration) ->
+      throw Object.assign(Error(unavailable),code:'K7_DURATION') unless duration>0 and Math.abs(song.duration-duration)<=(song.tolerance or 2)
+    report = (data) ->
+      check data.duration
       info? data
+    @openResolved song.url,signal,report,check
   copies: (songs) -> [@openSong.bind(this,song),4000] for song in songs
   otherCopies: (item,excluded=new Set) ->
     @catalogs.map (matches) => [((scope,report) =>
@@ -197,8 +200,8 @@ export class PublicAudio
     others = songs.filter (t) -> t.url isnt track.url and sameEdition(best,t)
     sources = @copies [track,others[...1]...]
     yield from @openFirst [sources...,@otherCopies(best)...],signal,info
-  openResolved: (url,signal,info= ->) ->
-    return bandcampAudio(url,signal,info) if /^https:\/\/[a-z\d-]+\.bandcamp\.com\/track\/[\w%-]+$/.test(url)
+  openResolved: (url,signal,info=(->),check) ->
+    return asStream(bandcampAudio(url,signal,info,check),signal) if /^https:\/\/[a-z\d-]+\.bandcamp\.com\/track\/[\w%-]+$/.test(url)
     return asStream(@open(url,signal,info),signal) unless /^https:\/\/(www|music)\.youtube\.com\//.test(url)
     return cached if cached = @replays.get(url,signal,info)
     metadata = {}

@@ -1,6 +1,6 @@
 import {LRUCache} from 'lru-cache'
 import {isHttps, within, fetchJson, MAX_SECONDS} from './discovery.js'
-import {once} from 'node:events'
+import {interruptible} from './metadata.js'
 
 PREFIX = 96 * 1024
 videoId = (url) -> /^https:\/\/(?:www|music)\.youtube\.com\/watch\?v=([\w-]{11})$/.exec(url)?[1]
@@ -127,47 +127,58 @@ transport = (resolver,target,signal,describe,refresh=true) ->
     throw err unless refresh and (stale or err instanceof TypeError)
     yield from transport resolver,target,signal,describe,false
 
-# Start the next transport on timeout or rejection, then commit a single validated first chunk.
+sourceError = (errors) ->
+  return mismatch if mismatch = errors.find (e) -> e?.code is 'K7_DURATION'
+  if errors.length and errors.every (e) -> e?.code in ['K7_SEARCH','K7_MATCH']
+    return errors.find((e) -> e.code is 'K7_SEARCH') or errors[0]
+  Object.assign Error('Audio source unavailable.'),code:'K7_SOURCE'
+
+discarded = new DOMException 'Source discarded.','AbortError'
+discard = (job) ->
+  job.controller.abort discarded
+  return unless job.source
+  try job.source?.destroy?()
+  try await job.stream?.return?()
+
+# Open a fallback only after the previous attempt times out or rejects.
+# A late rejection cannot launch the following attempt a second time.
 export raceAudio = (signal,sources) ->
   signal.throwIfAborted()
-  jobs = ({open,delay,gate:Promise.withResolvers(),controller:new AbortController} for [open,delay] in sources)
-  stopped = new AbortController
-  first = (job,i) ->
-    await job.gate.promise if i
+  jobs = []
+  failures = []
+  throw sourceError([]) unless sources.length
+  result = Promise.withResolvers()
+  start = ->
+    i = jobs.length
+    [open,delay] = sources[i]
+    jobs.push job = {controller:new AbortController()}
     scope = AbortSignal.any [signal,job.controller.signal]
-    scope.throwIfAborted()
-    next = jobs[i+1]?.gate.resolve
-    job.timer = setTimeout(next,job.delay) if next and job.delay?
-    source = await job.open scope,(details) -> job.details = details
-    job.stream = source[Symbol.asyncIterator]()
-    await job.stream.return?() if scope.aborted
-    scope.throwIfAborted()
-    chunk = await job.stream.next()
-    throw Error('Empty recording') if chunk.done
-    Object.assign job,first:chunk.value
+    next = -> start() if jobs.length is i+1 and jobs.length < sources.length
+    try
+      pending = open scope,(details) -> job.details = details
+      job.timer = setTimeout(next,delay) if delay? and i+1 < sources.length
+      job.source = await pending
+      job.stream = job.source[Symbol.asyncIterator]()
+      return discard job if scope.aborted
+      chunk = await job.stream.next()
+      throw Error('Empty recording') if chunk.done or not chunk.value?.length
+      job.first = chunk.value
+      result.resolve job
+    catch err
+      return if scope.aborted
+      clearTimeout job.timer
+      failures.push err
+      if failures.length is sources.length then result.reject sourceError(failures) else next()
   try
-    tasks = jobs.map (job,i) -> first(job,i).catch (err) ->
-      jobs[i+1]?.gate.resolve()
-      throw err
-    attempt = Promise.any(tasks).catch ({errors}) ->
-      signal.throwIfAborted()
-      throw errors[0] if errors.length and errors.every (e) -> e?.code is 'K7_MATCH'
-      mismatch = errors.find (e) -> e?.code is 'K7_DURATION'
-      throw mismatch if mismatch
-      limited = errors.find (e) -> e?.code is 'K7_SEARCH'
-      throw limited if limited and errors.every (e) -> e?.code in ['K7_SEARCH','K7_MATCH']
-      throw Object.assign Error('Audio source unavailable.'),code:'K7_SOURCE'
-    winner = await Promise.race [attempt,once(signal,'abort',signal:stopped.signal)]
+    match = await interruptible signal, ->
+      start()
+      result.promise
     signal.throwIfAborted()
-    winner
+    winner = match
   finally
-    stopped.abort()
     for job in jobs
       clearTimeout job.timer
-      unless job is winner
-        job.controller.abort()
-        job.gate.resolve()
-        job.stream?.return?().catch(->)
+      discard job unless job is winner
 export firstDirectAudio = (target,signal,primary,backup,hedgeMs=550) ->
   initial = (scope,describe) -> transport primary,target,scope,describe
   retry = (scope,describe) ->

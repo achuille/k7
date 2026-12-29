@@ -125,6 +125,7 @@ export class MusicSession
   releaseIntro: (entry,consume=false) ->
     return unless intro = @intros.get entry
     @intros.delete entry
+    clearTimeout @introTimer unless @intros.size
     clearTimeout intro.deadline
     @prepared = undefined if @prepared is intro
     if consume then intro else intro.controller.abort()
@@ -140,7 +141,7 @@ export class MusicSession
     return if @closed or (entry isnt @current and entry not in @queue)
     Object.assign entry,details
     @changed()
-  load: (entry) ->
+  load: (entry,defer) ->
     controller = new AbortController()
     describe = (details) => @describe entry,details unless controller.signal.aborted
     onFailure = (failed,err) =>
@@ -149,7 +150,7 @@ export class MusicSession
       problemFor entry,err?.code
       @finish entry,'recording'
     trim = if entry is @current and not @history.length then 60 else 30
-    resource = openAudio entry,controller,onFailure,{trim,describe}
+    resource = openAudio entry,controller,onFailure,{trim,describe,defer}
     resource.mix = (frame) => @mix resource, frame
     resource.transition = =>
       return unless @active(resource) and @connection.state.status is Voice.Ready
@@ -161,16 +162,22 @@ export class MusicSession
   prime: ->
     upcoming = @queue[...2].filter (entry) -> not held entry
     # A partially mixed intro cannot move back in the queue.
-    if @prepared and @prepared.metadata isnt upcoming[0]
+    if displaced = @prepared and @prepared.metadata isnt upcoming[0]
       @releaseIntro @prepared.metadata
     @releaseIntro entry for entry from @intros.keys() when entry not in upcoming
-    return unless @current and not @closed and @player.state.status is 'playing'
-    failed = @player.state.resource.failedIntros ?= new WeakSet()
+    return unless upcoming.length and @current and not @closed and @player.state.status is 'playing'
+    {resource} = @player.state
+    failed = resource.failedIntros ?= new WeakSet()
+    defer = displaced and not resource.complete and @current.duration*1000 > resource.playbackDuration+3000
+    if defer
+      # Wait for the last move. A skip consumes the chosen stream immediately.
+      clearTimeout @introTimer
+      @introTimer = setTimeout((=> intro.playStream.read(0) for intro from @intros.values()),120).unref()
     for entry in upcoming when not (@intros.has(entry) or failed.has(entry))
-      @prefetch entry
+      @prefetch entry,defer
     @prepared = @intros.get upcoming[0]
-  prefetch: (entry) ->
-    intro = @load entry
+  prefetch: (entry,defer) ->
+    intro = @load entry,defer
     @intros.set entry,intro
     intro.deadline = setTimeout((=>
       return if intro.playbackDuration or intro.playStream.readableLength
@@ -339,7 +346,7 @@ export class MusicSession
     @current?.report? resource.playbackDuration,false,false if (resource = @player?.state?.resource)?.playbackDuration
     Object.assign this, closed: true, current: undefined, pausedForAbsence:undefined
     cancelRequests this
-    @cancelTimers 'voiceTimer','rejoinTimer','idleTimer','retryTimer'
+    @cancelTimers 'voiceTimer','rejoinTimer','idleTimer','retryTimer','introTimer'
     @takeIntro()
     @queue.length = 0
     @changed()

@@ -211,6 +211,36 @@ test('reordering the queue cancels the displaced decoder and clearing it prevent
   assert.deepEqual(session.history.map(t=>t.name),['Current']);
 });
 
+test('a burst of queue changes only opens the final two replacement intros', {timeout:5000}, async t=>{
+  const session=new MusicSession(new Connection(),'mock',()=>{});
+  t.after(()=>session.close());
+  const audio=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=duration=14:sample_rate=16000','-f','wav','pipe:1']);
+  const opens=[];
+  session.enqueueMany(Array.from({length:14},(_,n)=>({name:String(n),duration:14,openSource(){
+    opens.push(String(n));
+    return Readable.from([audio]);
+  }})));
+  await once(session.player,'playing',{signal:t.signal});
+  await wait(60);
+  assert.deepEqual(opens,['0','1','2']);
+  for(let n=0;n<8;n++)session.moveNext(session.queue.at(-1).id);
+  assert.deepEqual(opens,['0','1','2']);
+  const head=session.queue.slice(0,2);
+  while(!head.every(t=>session.intros.get(t)?.playStream.readableLength))await wait(5,undefined,{signal:t.signal});
+  assert.deepEqual(opens,['0','1','2',...head.map(t=>t.name)]);
+  session.moveNext(session.queue.at(-1).id);
+  const expected=session.prepared;
+  const playing=once(session.player,'playing',{signal:t.signal});
+  session.skip();
+  await playing;
+  assert.equal(session.player.state.resource,expected);
+  assert.equal(opens.filter(name=>name===expected.metadata.name).length,1);
+  session.clearQueue();
+  const closedAt=opens.length;
+  await wait(180);
+  assert.equal(opens.length,closedAt);
+});
+
 test('first join trims extra digital silence without changing the next song', async t=>{
   const wav=execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=600:duration=1',
     '-af','adelay=1000:all=1','-ar','48000','-ac','2','-f','wav','pipe:1']);

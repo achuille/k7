@@ -387,6 +387,36 @@ test('late metadata from a cancelled attempt cannot rename the track now waiting
   assert.equal(session.queue[0].name,'Expected');
 });
 
+test('successive swaps share a single warmup deadline until a crossfade is imminent',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const session=start(t),opened=[];
+  session.current={name:'Current',duration:30};
+  const resource={metadata:session.current,playbackDuration:2000};
+  const state={status:'playing',resource};
+  Object.defineProperty(session.player,'state',{get:()=>state});
+  session.player.stop=()=>true;
+  session.load=(metadata,defer)=>{
+    const playStream={readableLength:0,read(){
+      if(!this.readableLength)opened.push(metadata.name);
+      this.readableLength=50;
+    }};
+    if(!defer)playStream.read(0);
+    return {metadata,controller:new AbortController(),playStream};
+  };
+  session.enqueueMany([{name:'A'},{name:'B'}]);
+  for(let n=0;n<10;n++){
+    session.moveNext(session.queue[1].id);
+    t.mock.timers.tick(90);
+  }
+  assert.deepEqual(opened,['A','B']);
+  t.mock.timers.tick(40);
+  assert.deepEqual(opened,['A','B','A','B']);
+  resource.playbackDuration=28000;
+  session.moveNext(session.queue[1].id);
+  assert.deepEqual(opened,['A','B','A','B','A']);
+  assert.equal(session.prepared.metadata,session.queue[0]);
+});
+
 test('a timed-out intro is not restarted by unrelated queue changes before its foreground turn',t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const session=start(t);

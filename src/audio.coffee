@@ -112,9 +112,10 @@ export frames = (source, prebuffer = 1, track, trim = 30) ->
     yield if frame.length < FRAME_BYTES then Buffer.concat([frame], FRAME_BYTES) else frame
   return
 
-export openAudio = (track, controller, onFailure, {trim = 30, describe = track.describe} = {}) ->
+export openAudio = (track, controller, onFailure, {trim = 30, describe = track.describe, defer} = {}) ->
   resource = {playbackDuration: 0, describe, metadata: track, complete: false, controller}
   pcm = levelFrames frames(decode(resource), BLOCK_FRAMES+5, track, (if track.window then 0 else trim)), resource
   stream = resource.playStream = Readable.from pcm, signal: controller.signal, highWaterMark: 300
-  stream.on('error', (err) -> onFailure resource,err unless controller.signal.aborted).read 0
+  stream.on 'error', (err) -> onFailure resource,err unless controller.signal.aborted
+  stream.read 0 unless defer
   resource

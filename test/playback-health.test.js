@@ -4,8 +4,9 @@ import {EventEmitter,once} from 'node:events';
 import {Readable} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {execFileSync} from 'node:child_process';
+import {subscribe,unsubscribe} from 'node:diagnostics_channel';
 import {MusicSession} from '../dist/session.js';
-import {openAudio} from '../dist/audio.js';
+import {openAudio,stopStandby} from '../dist/audio.js';
 import {VoiceConnectionDisconnectReason as Reason,joinVoiceChannel,getVoiceConnection} from '@discordjs/voice';
 import {VoiceStatus} from '../dist/status.js';
 
@@ -410,6 +411,13 @@ test('late metadata from a cancelled attempt cannot rename the track now waiting
 
 test('successive replacements share a warmup deadline but a simple swap never starts a decoder',t=>{
   t.mock.timers.enable({apis:['setTimeout']});
+  let spawns=0;
+  const count=()=>spawns++;
+  subscribe('child_process',count);
+  t.after(()=>{
+    unsubscribe('child_process',count);
+    stopStandby();
+  });
   const session=start(t),opened=[];
   session.current={name:'Current',duration:30};
   const resource={metadata:session.current,playbackDuration:2000};
@@ -432,8 +440,10 @@ test('successive replacements share a warmup deadline but a simple swap never st
   assert.deepEqual(opened,['A','B']);
   t.mock.timers.tick(40);
   assert.deepEqual(opened,['A','B']);
+  assert.equal(spawns,0);
   for(let n=0;n<10;n++){
     session.moveNext(session.queue[2].id);
+    assert.equal(spawns,n===0?0:1);
     t.mock.timers.tick(90);
   }
   assert.deepEqual(opened,['A','B']);

@@ -36,17 +36,17 @@ export class PublicAudio
     @catalogs = [bandcampMatches,soundcloudMatches]
     @catalogs.unshift(@providerMatches) if @provider
   track: (key,details,open) ->
-    source = null
-    invalidate = =>
+    standalone = {}
+    invalidate = ({source}=standalone) =>
       @replays.delete source or key
       @memory.forget key if source and @memory.get(key)?.url is source
-    openSource = (signal,describe,retry=false,rejected) =>
-      return @openResolved(source,signal,describe) if source and not retry and (not rejected or rejected.size)
-      @replays.delete(source or key) if retry
+    openSource = (signal,describe,retry=false,playback=standalone) =>
+      return @openResolved(playback.source,signal,describe) if playback.source and not retry
+      @replays.delete(playback.source or key) if retry
       capture = (data) ->
-        source = data.sourcePage or source
+        playback.source = data.sourcePage if data.sourcePage
         describe? data
-      open signal,capture,retry,rejected
+      open signal,capture,retry,playback.rejected
     {resolving:true,...details,openSource,invalidate}
   fromLink: (external,selection) ->
     {url,service} = external

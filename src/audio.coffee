@@ -35,16 +35,17 @@ feed = (source, child, remaining) ->
 decode = (resource) ->
   {metadata: track, controller: {signal}} = resource
   bytes = 0
-  rejected = new Set()
+  # A queue entry may be decoded twice. Never share its resume cursor.
+  playback = {rejected:new Set()}
   for attempt in [0..4]
-    prior = rejected.size
+    prior = playback.rejected.size
     start = bytes / 192000
     resource.downloaded = false
     resource.retried = true if attempt
     child = source = abort = undefined
     signal.throwIfAborted()
     try
-      pending = track.openSource signal, resource.describe, attempt > 0 and not bytes, rejected
+      pending = track.openSource signal, resource.describe, attempt > 0 and not bytes, playback
       if pending.then
         discard = -> pending.then ((stream) -> stream.destroy()), ->
         source = await interruptible signal,(-> pending),discard
@@ -73,10 +74,10 @@ decode = (resource) ->
       throw Object.assign Error('Invalid audio.'),code:(if played then 'K7_SHORT' else 'K7_DECODE')
     catch error
       # A complete HTTP response can still be an undecodable or incomplete recording.
-      track.invalidate?() if not signal.aborted and error.code in ['K7_DECODE','K7_SHORT','K7_STALL']
+      track.invalidate?(playback) if not signal.aborted and error.code in ['K7_DECODE','K7_SHORT','K7_STALL']
       # A first packet can be an undecodable response. Only extend retries
       # when the resolver can exclude a new candidate before any PCM played.
-      exhausted = attempt >= 4 or (attempt and (bytes or rejected.size is prior))
+      exhausted = attempt >= 4 or (attempt and (bytes or playback.rejected.size is prior))
       throw error if exhausted or signal.aborted or error.code in ['K7_MATCH','K7_SEARCH']
     finally
       resource.interruptStall = undefined

@@ -183,3 +183,31 @@ test('a recording that never decodes cannot become the preferred source on the n
   assert.equal(player.memory.get(item.catalogUrl),undefined);
   assert.ok(pages.every(url=>!player.replays.has(url)));
 });
+
+test('two decoders retry the exact page each started, even for an unpinned search',async t=>{
+  const {PublicAudio}=await import('../dist/external.js');
+  const player=new PublicAudio('stub');
+  const cut=syntheticWav(0.55),full=syntheticWav(2);
+  const urls=['https://soundcloud.com/test/first','https://soundcloud.com/test/second'];
+  const started=new Map(),resumed=new Map();
+  const shared=player.track('search',{duration:2},(signal,describe)=>{
+    const url=urls[started.size];
+    if(!url) throw Error('A partial recording must not trigger a new search');
+    started.set(signal,url);
+    describe({sourcePage:url});
+    return Readable.from([cut]);
+  });
+  player.openResolved=(url,signal)=>{
+    resumed.set(signal,url);
+    return Readable.from([full]);
+  };
+  const runs=urls.map(async()=>{
+    const controller=new AbortController();
+    t.after(()=>controller.abort());
+    const frames=await Array.fromAsync(openAudio({...shared},controller,()=>{}).playStream);
+    assert.equal(frames.length,100);
+  });
+  await Promise.all(runs);
+  assert.deepEqual(resumed,started);
+  assert.equal(new Set(resumed.values()).size,2);
+});

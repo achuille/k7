@@ -5,6 +5,7 @@ import {openAudio, crossfade} from './audio.js'
 import {QUEUE_LIMIT} from './collections.js'
 import {within, searchResumeAt} from './discovery.js'
 import {cancelRequests} from './requests.js'
+import {interruptible} from './metadata.js'
 
 HISTORY_KEYS = ['id', 'name', 'sourcePage', 'externalUrl', 'permalink', 'catalogUrl', 'requestedBy', 'duration', 'ytm']
 held = (entry) -> Boolean entry?.batch?.held
@@ -21,6 +22,9 @@ failureText = new Map [
   ['K7_STALL','Audio stalled']
   ['K7_DECODE','Invalid audio file']
 ]
+problemFor = (track,code) ->
+  track.problemCode = code
+  track.problem = failureText.get(code) or 'Audio source unavailable'
 RETRY_MS = 45000
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
@@ -29,13 +33,13 @@ export class MusicSession
     @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0}
     @connection.on Voice.Destroyed, @close
     @connection.on 'stateChange', (before,after) =>
+      return if @closed
       @stats.disconnects++ if before.status is Voice.Ready and after.status not in [Voice.Ready,Voice.Destroyed]
       @changed()
     @connection.on(Voice.Signalling, @watchVoice).on(Voice.Connecting, @watchVoice)
     @connection.on(Voice.Disconnected, @recoverConnection).on(Voice.Ready, @voiceReady)
     # The voice library can repair transport errors without tearing down the player.
-    @connection.on 'error', =>
-      @watchVoice() unless @connection.state.status is Voice.Ready
+    @connection.on 'error', => @watchVoice() unless @connection.state.status is Voice.Ready
     # Let the caller attach the player panel before rejoin emits stateChange.
     if @connection.state.status is Voice.Disconnected then queueMicrotask @recoverConnection
     else @watchVoice() unless @connection.state.status is Voice.Ready
@@ -43,6 +47,7 @@ export class MusicSession
       @stats.stalls++ if empty
       @changed()
     @player.on 'stateChange', ({resource, status: previous}, {status}) =>
+      return if @closed
       @changed()
       if status is 'paused' and previous is 'playing'
         resource?.metadata?.report? resource.playbackDuration,false,false
@@ -51,16 +56,19 @@ export class MusicSession
         # FFmpeg can finish several seconds ahead of the actual Opus output.
         drained = resource.complete and resource.playbackDuration and not resource.playStream.readableLength
         @current.retried = resource.retried
-        if resource?.stalled
-          Object.assign resource.metadata,problemCode:'K7_STALL',problem:failureText.get('K7_STALL')
-        else if not drained
-          Object.assign resource.metadata,problemCode:'K7_SHORT',problem:failureText.get('K7_SHORT')
-        return @finish resource.metadata, (if drained and previous isnt 'buffering' then 'finished' else 'recording'),false,resource
+        problemFor @current,(if resource.stalled then 'K7_STALL' else 'K7_SHORT') unless drained
+        outcome = if drained and previous isnt 'buffering' then 'finished' else 'recording'
+        return @finish @current,outcome,false,resource
       return unless status is 'playing'
       return if @emptyRoom and @pauseForAbsence()
       @firstAudioAt ?= performance.now()
       @prime()
 
+  cancelTimers: (keys...) ->
+    for key in keys when this[key]
+      clearTimeout this[key]
+      this[key] = undefined
+    return
   pauseForAbsence: ->
     return false unless @current and @player.state.status is 'playing'
     @pausedForAbsence = @current if @player.pause()
@@ -73,12 +81,11 @@ export class MusicSession
     return if @closed
     @emptyRoom = not @hasAudience()
     if @emptyRoom
-      clearTimeout @retryTimer
+      @cancelTimers 'retryTimer'
       @pauseForAbsence()
       @waitForAudience()
     else
-      clearTimeout @idleTimer
-      @idleTimer = undefined
+      @cancelTimers 'idleTimer'
       resume = @current and @current is @pausedForAbsence
       @pausedForAbsence = undefined
       @player.unpause() if resume
@@ -86,13 +93,9 @@ export class MusicSession
     @changed()
 
   # One deadline across all steps of a handshake, even if Discord keeps changing states.
-  watchVoice: =>
-    return if @closed or @voiceTimer
-    @voiceTimer = setTimeout(@close,20000).unref()
+  watchVoice: => @voiceTimer ?= setTimeout(@close,20000).unref() unless @closed
   voiceReady: =>
-    clearTimeout @voiceTimer
-    clearTimeout @rejoinTimer
-    @voiceTimer = @rejoinTimer = undefined
+    @cancelTimers 'voiceTimer','rejoinTimer'
     @rejoins = 0
   recoverConnection: =>
     return if @closed or @connection.state.status isnt Voice.Disconnected
@@ -114,16 +117,9 @@ export class MusicSession
       ),1000 * 2**(@rejoins-1)).unref()
   # events.once (used by entersState) also rejects on a recoverable 'error'.
   waitForVoice: (signal) ->
-    new Promise (resolve,reject) =>
-      ready = ->
-        signal.removeEventListener 'abort',cancel
-        resolve()
-      cancel = =>
-        @connection.off Voice.Ready,ready
-        reject signal.reason
-      signal.throwIfAborted()
-      @connection.once Voice.Ready,ready
-      signal.addEventListener 'abort',cancel,once:true
+    ready = Promise.withResolvers()
+    @connection.once Voice.Ready,ready.resolve
+    interruptible signal,(-> ready.promise),(=> @connection.off Voice.Ready,ready.resolve)
   # Only the head can participate in a crossfade. The second intro is
   # independently decoded and survives promotion or failure of its predecessor.
   releaseIntro: (entry,consume=false) ->
@@ -136,18 +132,24 @@ export class MusicSession
     if track then return @releaseIntro track,true
     @releaseIntro entry for entry from @intros.keys()
     return
+  failedIntro: (entry) ->
+    # Leave one fresh attempt for the foreground, including after a timeout.
+    @player.state.resource?.failedIntros?.add entry
+    @releaseIntro entry
+  describe: (entry,details) ->
+    return if @closed or (entry isnt @current and entry not in @queue)
+    Object.assign entry,details
+    @changed()
   load: (entry) ->
+    controller = new AbortController()
+    describe = (details) => @describe entry,details unless controller.signal.aborted
     onFailure = (failed,err) =>
-      if @intros.get(entry) is failed
-        # The foreground gets a fresh attempt. Don't spin every mixer tick.
-        @player.state.resource?.failedIntros?.add entry
-        @releaseIntro entry
-      else if @controller is failed.controller
-        entry.problemCode = err?.code
-        entry.problem = failureText.get(err?.code) or 'Audio source unavailable'
-        @finish entry, 'recording'
+      return @failedIntro entry if @intros.get(entry) is failed
+      return unless @controller is controller
+      problemFor entry,err?.code
+      @finish entry,'recording'
     trim = if entry is @current and not @history.length then 60 else 30
-    resource = openAudio entry, new AbortController, onFailure, {trim}
+    resource = openAudio entry,controller,onFailure,{trim,describe}
     resource.mix = (frame) => @mix resource, frame
     resource.transition = =>
       return unless @active(resource) and @connection.state.status is Voice.Ready
@@ -170,16 +172,15 @@ export class MusicSession
   prefetch: (entry) ->
     intro = @load entry
     @intros.set entry,intro
-    intro.deadline = setTimeout (=>
-      return unless @intros.get(entry) is intro
-      @releaseIntro entry unless intro.playbackDuration or intro.playStream.readableLength
-    ),27000
-    intro.deadline.unref()
+    intro.deadline = setTimeout((=>
+      return if intro.playbackDuration or intro.playStream.readableLength
+      @failedIntro entry if @intros.get(entry) is intro
+    ),27000).unref()
   mix: (resource, frame) ->
-    return frame unless @active(resource) and (next = @queue[0])
+    return frame unless resource.complete and @active(resource) and (next = @queue[0])
     left = resource.playStream.readableLength+1
     intro = @prepared
-    return frame unless resource.complete and left <= 100 and intro?.metadata is next
+    return frame unless left <= 100 and intro?.metadata is next
     return frame if intro.controller.signal.aborted or intro.playStream.readableLength <= left
     # Keep both tracks intact if either fits entirely inside the two-second fade.
     return frame if resource.playbackDuration + (left-1)*20 <= 2000
@@ -216,17 +217,12 @@ export class MusicSession
     return false if @closed or not tracks.length
     # Reserve one full queue for new requests when earlier entries are on hold.
     # Keep memory bounded without silently deleting any accepted entry.
-    occupied = @queue.length - Math.min(QUEUE_LIMIT, @queue.filter(held).length)
-    return false if occupied + tracks.length > QUEUE_LIMIT
+    excess = @queue.length + tracks.length - QUEUE_LIMIT
+    return false if excess>0 and (excess>QUEUE_LIMIT or excess>@queue.filter(held).length)
     if tracks.length > 1
       catalog = Boolean(collection) or tracks.every (t) -> t.externalUrl or (t.artist and t.title and t.catalogUrl)
       batch = {failures:0,catalog}
-    entries = tracks.map (track) =>
-      entry = {...track,batch,notify,id:crypto.randomUUID()}
-      entry.describe = (details) =>
-        Object.assign entry,details
-        @changed() unless @closed
-      entry
+    entries = tracks.map (track) -> {...track,batch,notify,id:crypto.randomUUID()}
     @queue[if next then 'unshift' else 'push'] ...entries
     @queueChanged()
   shuffle: ->
@@ -244,10 +240,9 @@ export class MusicSession
 
   advance: ->
     return if @closed or @current
-    clearTimeout @retryTimer
+    @cancelTimers 'retryTimer'
     return @waitForAudience() if @emptyRoom
-    clearTimeout @idleTimer
-    @idleTimer = undefined
+    @cancelTimers 'idleTimer'
     if not @queue.length or held @queue[0]
       @scheduleRetry()
       @waitForAudience() unless @hasAudience()
@@ -260,7 +255,7 @@ export class MusicSession
     @changed()
     try
       deadline = within 30000,signal
-      await @waitForVoice signal unless @connection.state.status is Voice.Ready
+      await @waitForVoice deadline unless @connection.state.status is Voice.Ready
       return if signal.aborted or @current isnt track
       @player.play resource
       await entersState @player, 'playing', deadline if @player.state.status is 'buffering'
@@ -305,42 +300,36 @@ export class MusicSession
   finish: (track, outcome, seamless = false, resource = @player?.state?.resource) ->
     return unless track and track is @current
     track.report? resource.playbackDuration,outcome is 'finished',false if resource?.metadata is track and resource.playbackDuration
-    failed = outcome in ['recording','voice']
-    if failed
+    batch = track.batch
+    if outcome in ['recording','voice']
       @stats.failed++
       track.failedBefore = true
-    else
-      @rememberTrack()
-      if outcome is 'skipped' then @stats.skipped++
-      else
-        @stats.finished++
-        @stats.recovered++ if track.failedBefore or track.retried
-    batch = track.batch
-    if failed
       {name,artist,title,duration} = track
       problem = {name,artist,title,duration,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
       batch ?= {catalog:true,failures:0}
-    if batch
-      if failed
-        batch.failures++
-        batch.problem = problem
-        # A missing recording says nothing about the next item in a catalog list.
-        if batch.catalog or outcome is 'voice'
-          @deferRecording track,batch,problem
-        else if batch.failures >= 3 or (batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry)
-          batch.held = true
-          @queue.sort activeFirst
-          @takeIntro() if @prepared?.metadata.batch is batch
-      else batch.failures = 0
+      batch.failures++
+      batch.problem = problem
+      notify = not batch.notified
+      batch.notified = true
+      # A missing recording says nothing about the next item in a catalog list.
+      if batch.catalog or outcome is 'voice'
+        @deferRecording track,batch,problem
+      else if batch.failures >= 3 or (batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry)
+        batch.held = true
+        @queue.sort activeFirst
+        @takeIntro() if @prepared?.metadata.batch is batch
+    else
+      @rememberTrack()
+      @stats[outcome]++
+      @stats.recovered++ if outcome is 'finished' and (track.failedBefore or track.retried)
+      batch.failures = 0 if batch
     Object.assign this, current: undefined, pausedForAbsence:undefined, failure: problem
     @controller.abort()
     if seamless then @advance()
     else
       @player.stop true
       @changed()
-      if failed and not batch?.notified
-        if batch then batch.notified = true
-        track.notify? track.name, track
+      track.notify? track.name,track if notify
       queueMicrotask => @advance()
     true
   skip: -> @finish @current, 'skipped'
@@ -349,10 +338,7 @@ export class MusicSession
     @current?.report? resource.playbackDuration,false,false if (resource = @player?.state?.resource)?.playbackDuration
     Object.assign this, closed: true, current: undefined, pausedForAbsence:undefined
     cancelRequests this
-    clearTimeout @voiceTimer
-    clearTimeout @rejoinTimer
-    clearTimeout @idleTimer
-    clearTimeout @retryTimer
+    @cancelTimers 'voiceTimer','rejoinTimer','idleTimer','retryTimer'
     @takeIntro()
     @queue.length = 0
     @changed()

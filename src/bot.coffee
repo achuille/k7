@@ -160,7 +160,7 @@ play = (i,modalNext,albumInput=false) ->
         return "#{prefix}#{name} · #{count} #{if tracks.length is 1 then 'track' else 'tracks'}\nFirst · #{trackLabel(first)}"
       entry = first.external and [s.current,...s.queue].find((t) -> t?.openSource is first.openSource)
       if entry?.resolving and caption = await pageTitle(first.external).catch(->)
-        entry.describe({...caption,resolving:false}) if entry.resolving and not s.closed
+        s.describe entry,{...caption,resolving:false} if entry.resolving
       prefix+trackLabel(entry or first)
     remember guild.id,q unless ytm or url q
     reply i,message,ack

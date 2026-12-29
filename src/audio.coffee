@@ -44,7 +44,7 @@ decode = (resource) ->
     child = source = abort = undefined
     signal.throwIfAborted()
     try
-      pending = track.openSource signal, track.describe, attempt > 0 and not bytes, rejected
+      pending = track.openSource signal, resource.describe, attempt > 0 and not bytes, rejected
       if pending.then
         discard = -> pending.then ((stream) -> stream.destroy()), ->
         source = await interruptible signal,(-> pending),discard
@@ -110,8 +110,8 @@ export frames = (source, prebuffer = 1, track, trim = 30) ->
     yield if frame.length < FRAME_BYTES then Buffer.concat([frame], FRAME_BYTES) else frame
   return
 
-export openAudio = (track, controller, onFailure, {trim = 30} = {}) ->
-  resource = {playbackDuration: 0, metadata: track, complete: false, controller}
+export openAudio = (track, controller, onFailure, {trim = 30, describe = track.describe} = {}) ->
+  resource = {playbackDuration: 0, describe, metadata: track, complete: false, controller}
   pcm = levelFrames frames(decode(resource), BLOCK_FRAMES+5, track, (if track.window then 0 else trim)), resource
   stream = resource.playStream = Readable.from pcm, signal: controller.signal, highWaterMark: 300
   stream.on('error', (err) -> onFailure resource,err unless controller.signal.aborted).read 0

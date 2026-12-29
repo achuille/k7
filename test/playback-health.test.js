@@ -373,3 +373,49 @@ test('one album plays verified recordings from different sources in order, even 
   assert.equal(opens.filter(name=>name==='upload/Five').length,1);
   assert.equal(s.stats.finished,4);
 });
+
+test('late metadata from a cancelled attempt cannot rename the track now waiting for retry',async t=>{
+  const session=start(t),failed=Promise.withResolvers();
+  let describe;
+  session.enqueue({name:'Expected',openSource(signal,info){
+    describe=info;
+    throw Object.assign(Error(),{code:'K7_MATCH'});
+  }},failed.resolve);
+  await failed.promise;
+  assert.equal(session.queue[0].name,'Expected');
+  describe({name:'Stale result',duration:1});
+  assert.equal(session.queue[0].name,'Expected');
+});
+
+test('a timed-out intro is not restarted by unrelated queue changes before its foreground turn',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const session=start(t);
+  const started=[];
+  session.current={name:'Current'};
+  const state={status:'playing',resource:{metadata:session.current}};
+  Object.defineProperty(session.player,'state',{get:()=>state});
+  session.player.stop=()=>true;
+  session.load=entry=>{
+    started.push(entry.name);
+    return {metadata:entry,controller:new AbortController(),playStream:{readableLength:entry.name==='Blocked'?0:120}};
+  };
+  session.enqueueMany([{name:'Blocked'},{name:'Ready'}]);
+  const blocked=session.prepared;
+  const ready=session.intros.get(session.queue[1]);
+  t.mock.timers.tick(28000);
+  assert.ok(blocked.controller.signal.aborted);
+  assert.ok(!ready.controller.signal.aborted);
+  session.enqueue({name:'Later'});
+  session.prime();
+  assert.deepEqual(started,['Blocked','Ready']);
+});
+
+test('a completed profile track reports its actual playback duration exactly once at idle',async t=>{
+  const session=start(t),played=[];
+  const entry={...tone('Profile',0.6),report:(...args)=>played.push(args)};
+  const finished=once(session.player,'idle',{signal:t.signal});
+  session.enqueue(entry);
+  await finished;
+  session.close();
+  assert.deepEqual(played,[[600,true,false]]);
+});

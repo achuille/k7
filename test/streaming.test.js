@@ -234,3 +234,26 @@ test('two decoders retry the exact page each started, even for an unpinned searc
   assert.deepEqual(resumed,started);
   assert.equal(new Set(resumed.values()).size,2);
 });
+
+test('resuming a catalog recording cannot rename it after its uploader',async t=>{
+  const {PublicAudio}=await import('../dist/external.js');
+  const player=new PublicAudio('stub');
+  const item={artist:'Workshop',title:'Resume',name:'Workshop — Resume',duration:2,catalogUrl:'https://music.apple.com/fr/song/203'};
+  const track=player.fromCatalog(item);
+  const cut=syntheticWav(0.55),full=syntheticWav(2);
+  let attempts=0;
+  player.recordings=async()=>[{...item,url:page}];
+  player.openResolved=(url,signal,describe)=>{
+    describe?.({artist:'Uploader',title:'Upload',name:'Uploader — Upload',sourcePage:url,duration:2});
+    return Readable.from([++attempts===1?cut:full]);
+  };
+  const controller=new AbortController();
+  t.after(()=>controller.abort());
+  const resource=openAudio(track,controller,()=>{},{describe:data=>Object.assign(track,data)});
+  assert.equal((await Array.fromAsync(resource.playStream)).length,100);
+  assert.equal(attempts,2);
+  assert.equal(track.sourcePage,page);
+  assert.equal(track.name,item.name);
+  assert.equal(track.title,item.title);
+  assert.equal(track.artist,item.artist);
+});

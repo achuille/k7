@@ -42,7 +42,7 @@ export class PublicAudio
       @memory.forget key if source and @memory.get(key)?.url is source
     openSource = (signal,describe,retry=false,playback) =>
       playback ?= standalone ?= {}
-      return @openResolved(playback.source,signal,describe) if playback.source and not retry
+      return @openResolved(playback.source,signal) if playback.source and not retry
       @replays.delete(playback.source or key) if retry
       capture = (data) ->
         playback.source = data.sourcePage if data.sourcePage

@@ -258,42 +258,50 @@ export sameRecording = (a,b) ->
   text = "#{b.artist} #{b.title}"
   Math.abs(a.duration-b.duration)<=Math.max(8,a.duration*0.05) and coverage(a.title.replace(PAREN,''),text)>=0.9 and coverage(a.artist,text)>=0.8
 providers = [
-  ['www.youtube.com', 'WEB', '2.20261201.01.00', 'EgIQAQ==', 'videoRenderer',
-    'contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents/itemSectionRenderer/contents/videoRenderer(videoId,ownerText,longBylineText,title,lengthText,ownerBadges/metadataBadgeRenderer/style)'],
-  ['music.youtube.com', 'WEB_REMIX', '1.20261201.01.00', 'EgWKAQIIAWoMEA4QChADEAQQCRAF', 'musicResponsiveListItemRenderer',
-    'contents/tabbedSearchResultsRenderer/tabs/tabRenderer/content/sectionListRenderer/contents/musicShelfRenderer/contents/musicResponsiveListItemRenderer(thumbnail/musicThumbnailRenderer/thumbnail/thumbnails/url,playlistItemData/videoId,flexColumns/musicResponsiveListItemFlexColumnRenderer/text/runs/text,overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType)'],
+  {host:'www.youtube.com', clientName:'WEB', clientVersion:'2.20261201.01.00', params:'EgIQAQ==', renderer:'videoRenderer',
+    fields:'contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents/itemSectionRenderer/contents/videoRenderer(videoId,ownerText,longBylineText,title,lengthText,ownerBadges/metadataBadgeRenderer/style)'},
+  {host:'music.youtube.com', clientName:'WEB_REMIX', clientVersion:'1.20261201.01.00', params:'EgWKAQIIAWoMEA4QChADEAQQCRAF', renderer:'musicResponsiveListItemRenderer',
+    fields:'contents/tabbedSearchResultsRenderer/tabs/tabRenderer/content/sectionListRenderer/contents/musicShelfRenderer/contents/musicResponsiveListItemRenderer(thumbnail/musicThumbnailRenderer/thumbnail/thumbnails/url,playlistItemData/videoId,flexColumns/musicResponsiveListItemFlexColumnRenderer/text/runs/text,overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType)'},
 ]
-line = (obj) -> obj?.runs?.map((r) -> r.text).join('') or obj?.simpleText or ''
-seconds = (s) -> s.split(':').reduce(((n,v) -> n*60+Number(v)),0) if /^\d{1,2}:\d\d(:\d\d)?$/.test(s)
+export line = (obj) -> obj?.runs?.map((r) -> r.text).join('') or obj?.simpleText or ''
+export seconds = (s) -> s.split(':').reduce(((n,v) -> n*60+Number(v)),0) if /^(?:\d+:)?\d+:[0-5]\d$/.test(s)
+export column = (row,i) -> row.flexColumns?[i]?.musicResponsiveListItemFlexColumnRenderer?.text
+# Follow display order, without recursively walking every section after a hit.
+export renderers = (root,key) ->
+  stack = [root]
+  while stack.length
+    node = stack.pop()
+    continue unless node and typeof node is 'object'
+    if node[key] then yield node[key]
+    else stack.push child for child in Object.values(node) by -1
+  return
+export youtubeApi = (music,method,params,fields,signal,hl='en') ->
+  {host,clientName,clientVersion} = providers[Number(music)]
+  context = {client:{clientName,clientVersion,hl,gl:'FR'}}
+  guarded host,signal,(scope) -> fetchJson "https://#{host}/youtubei/v1/#{method}?prettyPrint=false",scope,{context,params...},{},fields
 export youtubeResults = (data,music,quick=false) ->
   songs = []
-  key = providers[Number(music)][4]
-  visit = (node) ->
-    return unless node and typeof node is 'object' and songs.length<16
-    return Object.values(node).forEach(visit) unless row = node[key]
+  for row from renderers data.contents,providers[Number(music)].renderer
     id = if music then row.playlistItemData?.videoId else row.videoId
-    return unless /^[\w-]{11}$/.test(id or '')
-    cols = row.flexColumns?.map (c) -> c.musicResponsiveListItemFlexColumnRenderer?.text
-    runs = cols?[1]?.runs or []
+    continue unless /^[\w-]{11}$/.test(id or '')
+    runs = column(row,1)?.runs or []
     owner = line(row.ownerText or row.longBylineText)
     topic = not music and owner.endsWith(' - Topic')
     artist = if music then runs[if quick then 2 else 0]?.text else owner.replace(/ - Topic$/,'')
-    title = line(if music then cols?[0] else row.title)
+    title = line(if music then column(row,0) else row.title)
     duration = seconds(if music then runs.at(-1)?.text else line(row.lengthText))
-    return unless artist and title and (duration or quick)
+    continue unless artist and title and (duration or quick)
     videoType = row.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer?.playNavigationEndpoint?.watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType
     official = music or row.ownerBadges?.some((b) -> /ARTIST/.test(b.metadataBadgeRenderer?.style))
     artwork = row.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails?.at(-1)?.url
     songs.push {artist,title,duration,topic,videoType,official,artwork,rank:songs.length,provider:(if music then 'music' else 'video'),url:"https://www.youtube.com/watch?v=#{id}"}
-  visit data.contents
+    break if songs.length is 16
   songs
 youtube = (query,music,quick=false) ->
-  [host,clientName,clientVersion,params,_,fields] = providers[Number(music)]
-  context = {client:{clientName,clientVersion,hl:'fr',gl:'FR'}}
-  base = "https://#{host}/youtubei/v1/"
-  data = await guarded host,within(if quick then 350 else 1900),(signal) ->
-    if quick then fetchJson base+'music/get_search_suggestions?prettyPrint=false',signal,{context,input:query}
-    else fetchJson base+'search?prettyPrint=false',signal,{context,query,params},{},fields
+  {params,fields} = providers[Number(music)]
+  data = if quick
+    await youtubeApi music,'music/get_search_suggestions',{input:query},null,within(350),'fr'
+  else await youtubeApi music,'search',{query,params},fields,within(1900),'fr'
   youtubeResults data,music,quick
 
 cache = new LRUCache max:120

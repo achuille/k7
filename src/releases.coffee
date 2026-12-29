@@ -1,4 +1,4 @@
-import {fetchJson, fold, guarded, recordingMatch, searchLimited, within} from './discovery.js'
+import {fold, recordingMatch, searchLimited, within, youtubeApi, renderers, column, line, seconds} from './discovery.js'
 import {sharedMetadata} from './metadata.js'
 
 # Resolve once per import. Cache identifiers only, never signed audio URLs.
@@ -6,17 +6,7 @@ releases = new WeakMap
 key = (s) -> fold(s).replace(/[^\p{L}\p{N}]+/gu,' ').trim()
 artistKey = (s) -> key s?.replace(/\s*(?:,|&| feat\.)\s*/gi,' ')
 albumKey = (s) -> key s.replace(/\s+- (?:EP|Single)$/i,'')
-text = (field) -> field?.runs?.map((r) -> r.text).join('') or ''
-column = (row,i) -> text row.flexColumns?[i]?.musicResponsiveListItemFlexColumnRenderer?.text
-find = (node,key) ->
-  return [] unless node and typeof node is 'object'
-  return [node[key]] if node[key]
-  Object.values(node).flatMap (child) -> find child,key
-
 api = (method,params,signal,music=true) ->
-  host = if music then 'music' else 'www'
-  [clientName,clientVersion] = if music then ['WEB_REMIX','1.20261201.01.00'] else ['WEB','2.20261201.01.00']
-  context = {client:{clientName,clientVersion,hl:'en',gl:'FR'}}
   columns = 'flexColumns/musicResponsiveListItemFlexColumnRenderer/text/runs/text'
   fields = if method is 'browse'
     shelf = if params.browseId.startsWith('VL') then 'musicPlaylistShelfRenderer' else 'musicShelfRenderer'
@@ -25,7 +15,7 @@ api = (method,params,signal,music=true) ->
     "contents/tabbedSearchResultsRenderer/tabs/tabRenderer/content/sectionListRenderer/contents/musicShelfRenderer/contents/musicResponsiveListItemRenderer(navigationEndpoint/browseEndpoint/browseId,#{columns})"
   else
     'contents/twoColumnSearchResultsRenderer/primaryContents/sectionListRenderer/contents/itemSectionRenderer/contents/lockupViewModel(contentId,metadata/lockupMetadataViewModel(title/content,metadata/contentMetadataViewModel/metadataRows/metadataParts/text/content))'
-  data = await guarded "#{host}.youtube.com",signal,(scope) -> fetchJson "https://#{host}.youtube.com/youtubei/v1/#{method}?prettyPrint=false",scope,{context,params...},{},fields
+  data = await youtubeApi music,method,params,fields,signal
   data.contents
 
 candidates = (album,signal,playlist) ->
@@ -33,7 +23,7 @@ candidates = (album,signal,playlist) ->
   if playlist
     title = name.replace(/\s*\(original (?:game )?soundtrack\)$/i,'')
     data = await api 'search',{query:"#{artist} #{title}",params:'EgIQAw=='},signal,false
-    return find(data,'lockupViewModel').flatMap (row) ->
+    return [...renderers(data,'lockupViewModel')].flatMap (row) ->
       meta = row.metadata?.lockupMetadataViewModel
       owner = meta?.metadata?.contentMetadataViewModel?.metadataRows?[0]?.metadataParts?[0]?.text?.content
       return [] unless /^PL[\w-]{10,80}$/.test(row.contentId) and artistKey(owner) is artistKey(artist)
@@ -41,20 +31,18 @@ candidates = (album,signal,playlist) ->
       return [] unless label is key(name) or label in ["#{key(title)} complete original soundtrack","#{key(title)} original soundtrack","#{key(title)} ost"]
       "VL#{row.contentId}"
   data = await api 'search',{query:"#{artist} #{name}",params:'EgWKAQIYAWoMEA4QChADEAQQCRAF'},signal
-  find(data,'musicResponsiveListItemRenderer').flatMap (row) ->
+  [...renderers(data,'musicResponsiveListItemRenderer')].flatMap (row) ->
     id = row.navigationEndpoint?.browseEndpoint?.browseId
-    owner = column(row,1).split(' • ')[1]
+    owner = line(column(row,1)).split(' • ')[1]
     return [] unless /^MPRE[\w-]+$/.test(id) and artistKey(owner) is artistKey(artist)
-    if albumKey(column(row,0)) is albumKey(name) then id else []
+    if albumKey(line(column(row,0))) is albumKey(name) then id else []
 
 rowSong = (album,track,row,playlist) ->
   id = row?.playlistItemData?.videoId
   return unless /^[\w-]{11}$/.test(id or '') and not row.musicItemRendererDisplayPolicy?.includes('GREY_OUT')
-  time = text row.fixedColumns?[0]?.musicResponsiveListItemFixedColumnRenderer?.text
-  return unless /^(?:\d+:)?\d+:\d\d$/.test time
-  duration = time.split(':').reduce ((n,v) -> n*60+Number(v)),0
-  title = column row,0
-  artist = column(row,1) or (unless playlist then album.artist)
+  duration = seconds line row.fixedColumns?[0]?.musicResponsiveListItemFixedColumnRenderer?.text
+  title = line column row,0
+  artist = line(column(row,1)) or (unless playlist then album.artist)
   return unless title and artist and duration
   song = {title,artist,duration,provider:'video',url:"https://www.youtube.com/watch?v=#{id}"}
   song.artist = track.artist if artistKey(artist) is artistKey(track.artist)
@@ -77,7 +65,7 @@ resolve = (album,signal) ->
     for browseId in ids[...2]
       data = await api('browse',{browseId},signal).catch(-> null)
       shelf = if playlist then 'musicPlaylistShelfRenderer' else 'musicShelfRenderer'
-      for list in find(data,shelf)
+      for list from renderers(data,shelf)
         return songs if songs = matchRelease(album,list.contents,playlist)
   return
 

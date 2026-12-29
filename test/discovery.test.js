@@ -48,6 +48,19 @@ test('autocomplete pins a valid video ID and preserves the displayed title', asy
   assert.equal(selectedSong(choice.value).artist,'Aphex Twin');
 });
 
+test('deep catalog shelves keep their display order and stop after 16 playable songs',()=>{
+  const result=i=>({videoRenderer:{
+    videoId:String(i).padStart(11,'0'), title:{simpleText:'Part '+i},
+    ownerText:{simpleText:'Artist - Topic'}, lengthText:{simpleText:'3:01'}
+  }});
+  let first=result(0);
+  for(let i=0;i<12000;i++) first={nested:first};
+  const contents=[null,first,...Array.from({length:24},(_,i)=>result(i+1))];
+  const songs=youtubeResults({contents},false);
+  assert.deepEqual(songs.map(s=>s.title),Array.from({length:16},(_,i)=>'Part '+i));
+  assert.ok(songs.every(s=>s.artist==='Artist' && s.duration===181));
+});
+
 test('audio is preferred even at equal duration, but a clip requested explicitly wins',()=>{
   const track=song('Ninajirachi','Infohazard',233,5);
   const clip={...song('Ninajirachi','Infohazard (Official Video)',233,0,'video'),official:true};

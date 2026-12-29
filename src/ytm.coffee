@@ -79,6 +79,7 @@ export ytmTrack = (ctx,item,audio) ->
     direct = {url:sourcePage,duration,ytm:item}
     {openSource:track.openSource,invalidate:track.invalidate} = audio.fromCatalog {name,title,artist,duration,catalogUrl:sourcePage,direct}
   else
+    track.ytm.originalOnly = true
     track.openSource = (signal,describe,retry) ->
       return audio.openResolved(sourcePage,signal) if retry and audio and not ctx.profile
       provider.stream ctx,item,signal

@@ -305,7 +305,8 @@ export class MusicSession
       @stats.failed++
       track.failedBefore = true
       {name,artist,title,duration} = track
-      problem = {name,artist,title,duration,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
+      problem = {name,reason:track.problem or 'Couldn’t play',url:track.catalogUrl or track.externalUrl}
+      Object.assign problem,{artist,title,duration} unless track.ytm?.originalOnly
       batch ?= {catalog:true,failures:0}
       batch.failures++
       batch.problem = problem

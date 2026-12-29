@@ -419,3 +419,27 @@ test('a completed profile track reports its actual playback duration exactly onc
   session.close();
   assert.deepEqual(played,[[600,true,false]]);
 });
+
+test('a failed private recording, podcast or timed cut never submits its name to public stores',async t=>{
+  const {VoicePanel}=await import('../dist/panel.js');
+  const {ytmTrack}=await import('../dist/ytm.js');
+  const requests=t.mock.method(globalThis,'fetch',async()=>Response.json({results:[],data:[]}));
+  const item={kind:'track',artist:'Personal recording',title:'Private title',name:'Personal recording — Private title',
+    duration:80,key:'abcdefghijk',video:'abcdefghijk'};
+  async function fail(ctx,item){
+    const s=start(t),failed=Promise.withResolvers();
+    const track=ytmTrack(ctx,item,{fromCatalog:()=>({})});
+    track.openSource=()=>{throw Object.assign(Error(),{code:'K7_MATCH'});};
+    s.enqueue(track,failed.resolve);
+    await failed.promise;
+    const issue=s.queue[0].issue;
+    assert.equal(issue.name,item.name);
+    await new VoicePanel({id:'output'},s).loadLinks(issue);
+    s.close();
+  }
+  await fail({profile:'default',owner:'me'},item);
+  for(const patch of [{kind:'podcast_episode'},{start:12},{end:14}])await fail({},{...item,...patch});
+  assert.equal(requests.mock.callCount(),0);
+  await fail({},{...item,artist:'Public artist',title:'Public song',name:'Public artist — Public song'});
+  assert.ok(requests.mock.callCount()>0);
+});

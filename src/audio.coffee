@@ -1,9 +1,10 @@
 import {addAbortListener, once} from 'node:events'
 import {spawn} from 'node:child_process'
 import {Readable, Transform, pipeline} from 'node:stream'
-import {levelFrames} from './level.js'
+import {BLOCK_FRAMES, levelFrames} from './level.js'
 import {FRAME_BYTES, samples} from './mixer.js'
 import {MAX_SECONDS} from './discovery.js'
+import {interruptible} from './metadata.js'
 
 FORMATS = 'aac,flac,matroska,mp3,mov,mpegts,ogg,wav'
 YOUTUBE = /^https:\/\/(www|music)\.youtube\.com\/watch\?v=/
@@ -26,7 +27,7 @@ export prepareDecoder = ->
 
 feed = (source, child, remaining) ->
   buffer = new Transform
-    readableHighWaterMark: 8 * 1024 * 1024
+    readableHighWaterMark: 512 * 1024
     transform: (chunk, _, done) -> done (Error('Oversize audio') if (remaining -= chunk.length) < 0),chunk
   pipeline source, buffer, child.stdin, (error) ->
     child.stdout.destroy error if error and error.code not in ['EPIPE', 'ERR_STREAM_PREMATURE_CLOSE']
@@ -43,14 +44,18 @@ decode = (resource) ->
     child = source = abort = undefined
     signal.throwIfAborted()
     try
+      pending = track.openSource signal, track.describe, attempt > 0 and not bytes, rejected
+      if pending.then
+        discard = -> pending.then ((stream) -> stream.destroy()), ->
+        source = await interruptible signal,(-> pending),discard
+      else source = pending
+      signal.throwIfAborted()
       offset = track.window?.start or 0
       limit = if track.window?.end then Math.min(MAX_SECONDS,track.window.end-offset) else MAX_SECONDS
       child = if not start and not track.window and ready() then standby else decoder(offset+start,limit-start)
       standby = undefined if child is standby
       abort = addAbortListener signal, -> child.kill 'SIGKILL'
       completed = once(child, 'close').then (([code]) -> code is 0), -> false
-      source = await track.openSource signal, track.describe, attempt > 0 and not bytes, rejected
-      signal.throwIfAborted()
       feed source.once('end', -> resource.downloaded = true),child,160 * 1024 * 1024
       # Use the normal truncated-stream recovery at the exact decoded position.
       # Only the active mixer can trigger it, never a paused or prefetched track.
@@ -88,10 +93,14 @@ export crossfade = (outgoing, incoming, offset = 0, total = outgoing.length / 4)
 
 export frames = (source, prebuffer = 1, track, trim = 30) ->
   pcm = new Readable read: ->
+  started = performance.now()
   for await chunk from source
     pcm.push chunk
-    continue if pcm.readableLength < prebuffer * FRAME_BYTES
-    prebuffer = 1
+    if prebuffer > 1
+      # Start on a full 400 ms block if it arrived with 100 ms to spare.
+      fast = pcm.readableLength >= BLOCK_FRAMES * FRAME_BYTES and performance.now()-started < 300
+      continue unless fast or pcm.readableLength >= prebuffer * FRAME_BYTES
+      prebuffer = 1
     while frame = pcm.read FRAME_BYTES
       continue if trim-- > 0 and frame.equals(silence) and YOUTUBE.test(track?.sourcePage)
       trim = 0
@@ -103,7 +112,7 @@ export frames = (source, prebuffer = 1, track, trim = 30) ->
 
 export openAudio = (track, controller, onFailure, {trim = 30} = {}) ->
   resource = {playbackDuration: 0, metadata: track, complete: false, controller}
-  pcm = levelFrames frames(decode(resource), 25, track, (if track.window then 0 else trim)), resource
+  pcm = levelFrames frames(decode(resource), BLOCK_FRAMES+5, track, (if track.window then 0 else trim)), resource
   stream = resource.playStream = Readable.from pcm, signal: controller.signal, highWaterMark: 300
   stream.on('error', (err) -> onFailure resource,err unless controller.signal.aborted).read 0
   resource

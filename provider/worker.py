@@ -268,7 +268,9 @@ async def main():
     loop = asyncio.get_running_loop()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
     jobs = {}
-    async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), timeout=aiohttp.ClientTimeout(total=35)) as session:
+    # A queue can hold a prefetched range for minutes. Time only network I/O.
+    timeout = aiohttp.ClientTimeout(connect=35, sock_read=35)
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), timeout=timeout) as session:
         accounts = Accounts(session)
         async for line in reader:
             req = json.loads(line)

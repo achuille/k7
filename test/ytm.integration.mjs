@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
+import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
+import {buffer} from 'node:stream/consumers';
 import {ProviderClient} from '../dist/provider.js';
 import {openAudio} from '../dist/audio.js';
 
@@ -24,4 +27,18 @@ test('the real provider delivers parallel streams through FFmpeg and honors a tr
   await new Promise(resolve=>paused.once('close',resolve));
   assert.equal(client.jobs.size,0);
   await assert.rejects(client.call({op:'ready',owner:'unknown',profile:'default'}),/profile/);
+});
+
+test('a range held longer than the 35 s network deadline resumes without losing bytes', {timeout:55000}, async t=>{
+  const client = new ProviderClient(fileURLToPath(new URL('provider-fixture.py',import.meta.url)));
+  t.after(()=>client.close());
+  const open = () => client.stream({profile:''},{kind:'track',key:'abcdefghijk'},t.signal);
+  const paused = open();
+  await once(paused,'readable',{signal:t.signal});
+  const reference = await buffer(open());
+  assert.equal(reference.length,8*192000+44);
+  await delay(37000,undefined,{signal:t.signal});
+  assert.equal(await client.call({op:'ready'}),'1.7.1');
+  assert.deepEqual(await buffer(paused),reference);
+  assert.equal(client.jobs.size,0);
 });

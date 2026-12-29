@@ -4,7 +4,9 @@ import {addAbortListener} from 'node:events'
 # underlying promise settles late, and always remove the abort listener.
 export interruptible = (signal,work,onAbort) ->
   return work() unless signal
-  signal.throwIfAborted()
+  if signal.aborted
+    onAbort?()
+    throw signal.reason
   cancelled = Promise.withResolvers()
   listener = addAbortListener signal, ->
     cancelled.reject signal.reason

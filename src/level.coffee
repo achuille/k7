@@ -1,6 +1,8 @@
 import {scheduler} from 'node:timers/promises'
 import {samples} from './mixer.js'
 
+export BLOCK_FRAMES = 20 # 400 ms
+
 # ITU-R BS.1770-4 K-weighting at 48 kHz, two interleaved biquad states.
 export class TrackLevel
   constructor: -> Object.assign this, k: new Float64Array(8), energy: 0, blocks: 0, desired: 1, gain: 1
@@ -44,7 +46,7 @@ export levelFrames = (source, resource) ->
     level.measure block
     yield level.apply(part) for part in block.splice(0)
     return
-  for await frame from source when block.push(frame) is 20
+  for await frame from source when block.push(frame) is BLOCK_FRAMES
     yield from flush()
     await scheduler.yield()
   yield from flush() if block.length

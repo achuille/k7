@@ -86,7 +86,9 @@ export songInfo = (data,sourcePage) ->
 
 export directAudio = (data,target,signal,describe) ->
   scope = AbortSignal.any [signal,(controller = new AbortController).signal]
-  timer = setTimeout (-> controller.abort()),4000
+  # A prefetched stream can wait minutes for the next read. Only time the CDN.
+  deadline = -> setTimeout (-> controller.abort()),4000
+  timer = deadline()
   try
     validate data,target if data.prefix
     prefix = await data.prefix
@@ -95,14 +97,17 @@ export directAudio = (data,target,signal,describe) ->
     if prefix
       delete data.prefix
       describe? songInfo(data,target)
+      clearTimeout timer
       yield prefix
+      timer = deadline()
     r = await range data,target,scope,total,data.filesize
     for await chunk from r.body
-      timer.refresh()
+      clearTimeout timer
       scope.throwIfAborted()
       describe? songInfo(data,target) unless total
       total += chunk.length
       yield Buffer.from chunk.buffer,chunk.byteOffset,chunk.byteLength
+      timer = deadline()
     throw Error('Incomplete audio') unless total is data.filesize
   finally
     clearTimeout timer

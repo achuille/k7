@@ -25,7 +25,6 @@ export mixFrame = (music) -> master music, Buffer.allocUnsafe FRAME_BYTES
 export class Mixer extends AudioPlayer
   constructor: (connection) ->
     super behaviors: maxMissedFrames: 1500
-    @encoder = createEncoder()
     @pcm = Buffer.allocUnsafe FRAME_BYTES
     connection.subscribe this
     @on 'error', ->
@@ -47,7 +46,8 @@ export class Mixer extends AudioPlayer
           @emit 'buffer', @state.rebuffering = false if @state.rebuffering
           @encoder ?= createEncoder()
           frame = resource.mix frame if resource.mix
-          return Buffer.from @encoder.encode master frame, @pcm
+          packet = @encoder.encode master frame, @pcm
+          return Buffer.from packet.buffer,packet.byteOffset,packet.byteLength
         unless finished
           @emit 'buffer', @state.rebuffering = true if ++misses is 3 and resource.mix
           # Ten seconds of missing frames, leaving twenty seconds before the hard stop.

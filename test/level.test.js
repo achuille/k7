@@ -37,3 +37,15 @@ test('silence stays silent, gain is per track, peaks never wrap, last short bloc
   assert.ok(peak[24]>26500 && peak[24]<32767 && peak[72]<-26500);
   assert.deepEqual((await Array.fromAsync(levelFrames(tone(.05,20))))[0],out[20]);
 });
+
+test('owned decoder frames and borrowed PCM level identically, even with an odd byte offset',async()=>{
+  const original=[...tone(.05,20),...tone(.95,21)];
+  const copy=original.map((frame,i)=>i%2 ? Buffer.from(frame) : Buffer.concat([Buffer.alloc(1),frame]).subarray(1));
+  const reference=await Array.fromAsync(levelFrames(original));
+  assert.deepEqual(original,copy);
+  const resource={};
+  const output=await Array.fromAsync(levelFrames(copy,resource));
+  assert.ok(resource.complete);
+  assert.equal(output[1],copy[1]);
+  assert.deepEqual(output,reference);
+});

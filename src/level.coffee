@@ -27,12 +27,15 @@ export class TrackLevel
     db = -14 + 0.691 - 10 * Math.log10(@energy)
     @desired = 10 ** (Math.max(-15, Math.min(12, db)) / 20)
     @gain = @desired if @blocks is 1
-  apply: (frame) ->
-    output = samples out = Buffer.allocUnsafe frame.length
+  apply: (frame, owned) ->
+    # FFmpeg hands us disjoint frames. Callers with shared PCM keep their input.
+    out = if owned and not (frame.byteOffset & 1) then frame else Buffer.allocUnsafe frame.length
+    output = samples out
+    input = if out is frame then output else samples frame
     start = @gain
     @gain += (@desired - start) * (if @desired < start then 0.12 else 0.012)
     slope = (@gain - start) / output.length
-    for value,i in samples frame
+    for value,i in input
       sample = value * (start + ((i & ~1) + 2) * slope)
       over = Math.abs(sample) - 26500
       sample = Math.sign(sample) * (26500 + 6200 * over / (6200 + over)) if over > 0
@@ -44,8 +47,8 @@ export levelFrames = (source, resource) ->
   block = []
   flush = ->
     level.measure block
-    yield level.apply(part) for part in block.splice(0)
-    return
+    yield level.apply(part,resource?) for part in block
+    block.length = 0
   for await frame from source when block.push(frame) is BLOCK_FRAMES
     yield from flush()
     await scheduler.yield()

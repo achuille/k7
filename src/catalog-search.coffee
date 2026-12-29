@@ -2,7 +2,7 @@ import {albumText, albumInfo, rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
 import {LRUCache} from 'lru-cache'
 import {interruptible,sharedMetadata} from './metadata.js'
-import {fetchJson, normalize, fitsQuery, within, asksForClip, rankSongs, MAX_SECONDS} from './discovery.js'
+import {fetchJson, normalize, queryFilter, within, asksForClip, rankSongs, MAX_SECONDS} from './discovery.js'
 
 # Retain only catalog metadata and cover art. Construct listening links from validated IDs.
 cache = new LRUCache max:160,ttl:120000
@@ -77,8 +77,9 @@ queryStore = (kind,term,apple,signal) ->
 ranked = (kind,term,rows) ->
   return rankAlbums(term,rows) if kind is 'album'
   query = normalize term
+  matches = queryFilter query
   hits = []
-  for row in rows when fitsQuery(query,row.artist,row.title)
+  for row in rows when matches(row.artist,row.title)
     artist = normalize row.artist
     title = normalize row.title
     key = JSON.stringify [artist,title]
@@ -111,28 +112,28 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
         seed = rankAlbums term,prior
         break if seed.length
     return seed if pending.size>=16
-    job = {kind,rows:[],seed,grace:90,ready:Promise.withResolvers()}
+    job = {kind,rows:[],hits:[],seed,grace:90,ready:Promise.withResolvers()}
     scope = AbortSignal.timeout 2200
-    tasks = [true,false].map (apple) ->
-      rows = await lookup kind,term,apple,scope
+    append = (rows) ->
+      return unless rows.length
       job.rows.push rows...
-      [top] = ranked kind,term,rows
-      if top
+      job.hits = ranked kind,term,job.rows
+      if top = job.hits[0]
         # A partial title can arrive before an exact album on the other service.
         job.grace = 350 if kind is 'album' and (top.format isnt 'album' or top.score<130)
         job.ready.resolve()
+    tasks = [true,false].map (apple) -> lookup(kind,term,apple,scope).then append
     job.done = Promise.allSettled(tasks).then (results) ->
-      if not quick and kind is 'album' and not seed.length and not rankAlbums(term,job.rows).length and not scope.aborted
+      if not quick and kind is 'album' and not seed.length and not job.hits.length and not scope.aborted
         parts = term.trim().split /\s+/
         if parts.length >= 2
           prefix = parts[...-1].join ' '
           suffix = parts[1..].join ' '
           broader = await Promise.allSettled [lookup(kind,prefix,false,scope),lookup(kind,suffix,true,scope)]
-          job.rows.push result.value... for result in broader when result.status is 'fulfilled'
-        unless scope.aborted or rankAlbums(term,job.rows).length
-          job.rows.push (await bandcampAlbums(term,scope).catch(-> []))...
+          append broader.flatMap (result) -> result.value or []
+        append await bandcampAlbums(term,scope).catch(-> []) unless scope.aborted or job.hits.length
       pending.delete key
-      hits = ranked kind,term,job.rows
+      hits = job.hits
       complete = results.every((r) -> r.status is 'fulfilled')
       # Full searches broaden only on a miss. The same positive response
       # from both stores is safe to reuse, unlike an older prefix suggestion.
@@ -157,9 +158,7 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
     unless deadline.aborted
       timer = setTimeout timeout.resolve,job.grace unless waitForBoth
       await Promise.race [job.done,timeout.promise]
-    return job.hits if job.hits
-    hits = ranked kind,term,job.rows
-    if hits.length then hits else job.seed
+    if job.hits.length then job.hits else job.seed
   finally
     clearTimeout timer
     deadline.removeEventListener 'abort',timeout.resolve

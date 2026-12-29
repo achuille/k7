@@ -1,8 +1,8 @@
-import {normalize, fitsQuery} from './discovery.js'
+import {normalize, queryFilter} from './discovery.js'
 
 # Keep symbols that are meaningful release names, including when typed alone.
-export albumText = (text) ->
-  normalize text.replace(/[†✝]/g,' cross ').replace(/[♡♥]/g,' heart ').replace(/∞/g,' infinity ')
+symbols = {'†':' cross ','✝':' cross ','♡':' heart ','♥':' heart ','∞':' infinity '}
+export albumText = (text) -> normalize text.replace /[†✝♡♥∞]/g,(symbol) -> symbols[symbol]
 
 export albumInfo = (row,apple,title) ->
   count = if apple then row.trackCount else row.nb_tracks
@@ -28,6 +28,8 @@ abbreviate = (title) ->
 export rankAlbums = (term,rows) ->
   query = albumText term
   return [] unless query
+  matches = queryFilter query
+  terms = query.split ' '
   numbers = query.match(/\b\d+\b/g) or []
   # A cover act can put the requested artist's name in its release title.
   named = (artist) -> artist.length > 2 and " #{query} ".includes(" #{artist} ")
@@ -36,15 +38,16 @@ export rankAlbums = (term,rows) ->
   for row in rows
     {format,year} = row
     artist = albumText row.artist
-    title = albumText row.title.replace(/ - (EP|Single)$/i,'')
+    original = row.title.replace(/ - (EP|Single)$/i,'')
+    title = albumText original
     continue unless artist
     continue if TRIBUTE.test(title) and not TRIBUTE.test(query)
     label = if format in ['single','ep'] then format else ''
     full = [artist,title,label,year].filter(Boolean).join ' '
     continue unless numbers.every (n) -> n in full.split(' ')
     abbr = abbreviate title
-    plain = albumText row.title.replace(/ - (EP|Single)$/i,'').replace(EDITION,'')
-    names = [title,abbr,(plain if plain isnt title)].filter(Boolean)
+    plain = original.replace EDITION,''
+    names = [title,abbr,(albumText(plain) if plain isnt original)].filter(Boolean)
     # Both services may list a symbolic debut under the artist's own name.
     if title is artist and row.rank is 0 and query in ["#{artist} cross","#{artist} heart","#{artist} infinity"]
       symbol = query.slice(artist.length+1)
@@ -52,13 +55,14 @@ export rankAlbums = (term,rows) ->
       if related and rows.some((r) -> r.apple isnt row.apple and not r.rank and albumText(r.artist) is artist and albumText(r.title) is title)
         names.push query.slice(artist.length+1)
         full += ' '+names.at(-1)
-    continue unless fitsQuery query,full,abbr
+    continue unless matches full,abbr
     q = query
     q = q.slice(0,-5) if year and q.endsWith(' '+year) and not title.includes(year)
     q = q.slice(0,-label.length-1) if label and q.endsWith(' '+label)
     exact = names.some (s) -> q in ["#{artist} #{s}","#{s} #{artist}"]
     prefix = names.some (s) -> s.startsWith(q) or "#{artist} #{s}".startsWith(q) or "#{s} #{artist}".startsWith(q)
-    joint = q isnt artist and artist.split(' ').some((w) -> w in q.split(' ')) and title.split(' ').some((w) -> w in q.split(' '))
+    parts = if q is query then terms else q.split(' ')
+    joint = q isnt artist and artist.split(' ').some((w) -> w in parts) and title.split(' ').some((w) -> w in parts)
     score = switch
       when exact then 190
       when q in names then 140
@@ -69,7 +73,7 @@ export rankAlbums = (term,rows) ->
     score -= 65 if format is 'single' and not /\bsingle\b/.test query
     score -= 20 if format is 'ep' and not /\bep\b/.test query
     score -= 35 if (title.match(variants) or []).some((w) -> not query.includes(w))
-    score -= 90 if requested and not named(artist) and not artist.split(' ').some((w) -> w.length > 2 and w in query.split(' '))
+    score -= 90 if requested and not named(artist) and not artist.split(' ').some((w) -> w.length > 2 and w in terms)
     score -= 8 if /\bremaster(?:ed)?\b/.test(title) and not /\bremaster/.test query
     score -= row.rank
     key = JSON.stringify [artist,title or row.title,format]

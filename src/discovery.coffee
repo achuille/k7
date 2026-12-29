@@ -54,14 +54,16 @@ export searchLimited = -> [...limits.values()].some paused
 export searchResumeAt = -> Math.max 0, ...[...limits.values()].map((limit) -> limit.until)
 export clearLimits = -> limits.clear()
 
-export normalize = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+canonical = (s) -> fold(s).replace(/&/g,' and ').replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+normalizedNames = new LRUCache max:64,memoMethod:canonical
+export normalize = (s) -> if typeof s is 'string' and s.length<=200 then normalizedNames.memo(s) else canonical(s)
 words = (s) -> normalize(s).split(' ').filter(Boolean)
 cleanQuery = (q) -> normalize q.replace(/\b(?:lyrics?|paroles|official|officiel|audio|video|clip)\b/gi,'')
 exactTitle = (q,a,t) -> q in [t,"#{a} #{t}","#{t} #{a}"]
 primary = (s) -> normalize s?.split(/, | & | feat\. /i)[0]
 PAREN = /\s*\((?:feat\.?|ft\.?|avec|radio edit|remaster(?:ed)?)[^)]*\)/gi
 CLIP = /\b(?:clip|music video|official video|video officielle?|videoclip|video clip)\b/
-export asksForClip = (q) -> CLIP.test(normalize(q)) or /\bvideo$/.test(normalize(q))
+export asksForClip = (q) -> CLIP.test(text = normalize(q)) or /\bvideo$/.test(text)
 export trustedSong = (s) -> s.provider is 'music' or s.official or s.topic
 export isClip = (s) -> s.videoType is 'MUSIC_VIDEO_TYPE_OMV' or CLIP.test(normalize(s.title))
 groups = [
@@ -121,20 +123,23 @@ export albumEdition = (top,signal) ->
     normalize(hit.artistName) is s.artist and normalize(hit.trackName) is s.raw and
     Math.abs(hit.trackTimeMillis/1000-top.duration)<=2 and allowed(s.raw,s,s.mods)
 # Every typed word must have a counterpart, including the unfinished word.
-export fitsQuery = (q,artist,title='') ->
-  tokens = words "#{artist} #{title}"
-  joined = tokens.join ''
-  words(q).every (word) ->
-    (word.length >= 4 and joined.includes(word)) or tokens.some (token) ->
-      token.startsWith(word) or similar(word,token)
+export queryFilter = (q) ->
+  required = words q
+  (artist,title='') ->
+    tokens = words "#{artist} #{title}"
+    joined = tokens.join ''
+    required.every (word) ->
+      (word.length >= 4 and joined.includes(word)) or tokens.some (token) ->
+        token.startsWith(word) or similar(word,token)
 
 export rankedChoices = (q,songs) ->
   all = rankSongs q,songs,suggestions:true
   first = if q.includes(' — ') then rankSongs(q,songs) else playable(all,songs,words(cleanQuery(q)).length,false)
   return [] if ambiguousEdit(q,songs,first)
-  relevant = all.filter (s) -> fitsQuery cleanQuery(q),s.artist,baseTitle(s)
-  preferred = first.filter (s) -> fitsQuery cleanQuery(q),s.artist,baseTitle(s)
-  [...new Map(preferred.concat(relevant).map((s) -> [s.url,s])).values()]
+  matches = queryFilter cleanQuery q
+  unique = new Map()
+  unique.set s.url,s for s in first.concat(all) when matches(s.artist,baseTitle(s))
+  [...unique.values()]
 export rankSongs = (q,songs,{suggestions,known}={}) ->
   request = normalize q
   clean = cleanQuery q

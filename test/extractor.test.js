@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,writeFile,stat,readdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {PublicAudio} from '../dist/external.js';
+
+const alive = pid=>{
+  try { process.kill(pid,0); return true; }
+  catch (error) { assert.equal(error.code,'ESRCH'); return false; }
+};
+
+for (const mode of ['stop','abandon']) {
+  test('a stalled extractor and its working folder are released on '+mode,{timeout:5000,skip:process.platform==='win32'},async t=>{
+    const folder=await mkdtemp(join(tmpdir(),'k7-extractor-test-'));
+    const file=join(folder,'extractor');
+    const controller=new AbortController();
+    let pid;
+    t.after(async()=>{
+      controller.abort();
+      if (pid && alive(pid)) process.kill(pid,'SIGKILL');
+      await rm(folder,{recursive:true,force:true});
+    });
+    await writeFile(file,`#!${process.execPath}
+process.on('SIGTERM',()=>{});
+process.stdout.on('error',()=>{});
+process.stdout.write(JSON.stringify({pid:process.pid,cwd:process.cwd()})+'\\n');
+setTimeout(()=>process.exit(2),3000);
+`,{mode:0o700});
+    const player=new PublicAudio(file);
+    const iterator=player.open('https://example.invalid/synthetic',controller.signal);
+    const info=JSON.parse((await iterator.next()).value.toString());
+    pid=info.pid;
+    assert.ok(alive(pid));
+    assert.ok((await stat(info.cwd)).isDirectory());
+    const closing=mode==='stop'?iterator.next():iterator.return();
+    const settled=mode==='stop'?assert.rejects(closing,{name:'AbortError'}):closing.then(result=>assert.ok(result.done));
+    if (mode==='stop') controller.abort();
+    for(let i=0;i<50 && alive(pid);i++) await delay(10);
+    assert.equal(alive(pid),false);
+    await settled;
+    await assert.rejects(stat(info.cwd),{code:'ENOENT'});
+  });
+}
+
+test('stop also releases an extractor helper holding the output pipe open',{timeout:5000,skip:process.platform==='win32'},async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'k7-extractor-tree-'));
+  const file=join(folder,'extractor');
+  const controller=new AbortController();
+  const owned=[];
+  t.after(async()=>{
+    controller.abort();
+    for(const pid of owned) if(alive(pid)) process.kill(pid,'SIGKILL');
+    await rm(folder,{recursive:true,force:true});
+  });
+  await writeFile(file,`#!${process.execPath}
+const {spawn}=require('node:child_process');
+const helper=spawn(process.execPath,['-e','setTimeout(()=>{},3000)'],{stdio:['ignore','inherit','inherit']});
+process.stdout.write(JSON.stringify({parent:process.pid,helper:helper.pid,cwd:process.cwd()})+'\\n');
+`,{mode:0o700});
+  const player=new PublicAudio(file);
+  const output=player.open('https://example.invalid/synthetic',controller.signal);
+  const info=JSON.parse((await output.next()).value.toString());
+  owned.push(info.parent,info.helper);
+  assert.ok(owned.every(alive));
+  const settled=assert.rejects(output.next(),{name:'AbortError'});
+  controller.abort();
+  for(let i=0;i<60 && owned.some(alive);i++) await delay(10);
+  assert.deepEqual(owned.map(alive),[false,false]);
+  await settled;
+  await assert.rejects(stat(info.cwd),{code:'ENOENT'});
+});
+
+test('cancellation during setup and a missing executable leave no temporary files',{timeout:3000},async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'k7-extractor-cleanup-'));
+  const old=process.env.TMPDIR;
+  process.env.TMPDIR=dir;
+  t.after(async()=>{
+    if(old) process.env.TMPDIR=old;
+    else delete process.env.TMPDIR;
+    await rm(dir,{recursive:true,force:true});
+  });
+  const player=new PublicAudio(join(dir,'not-installed'));
+  const next=signal=>player.open('https://example.invalid/synthetic',signal).next();
+  const controller=new AbortController();
+  const stopped=assert.rejects(next(controller.signal),{name:'AbortError'});
+  controller.abort();
+  await stopped;
+  await assert.rejects(next(t.signal),{code:'ENOENT'});
+  assert.deepEqual(await readdir(dir),[]);
+});

@@ -2,7 +2,8 @@ import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {Readable} from 'node:stream'
 import {MAX_SECONDS} from './discovery.js'
-export run = promisify execFile
+execute = promisify execFile
+export run = (binary,args,options) -> execute binary,args,{killSignal:'SIGKILL',...options}
 entities = {'&quot;': '"', '&#39;': "'", '&amp;': '&'}
 
 export bandcampPage = (page, signal) ->

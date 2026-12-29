@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process'
-import {once} from 'node:events'
+import {addAbortListener} from 'node:events'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -218,23 +218,37 @@ export class PublicAudio
     filters = "!is_live & duration <=? #{MAX_SECONDS} & title !~= (?i)\\b(teaser|preview|snippet|extrait|trailer)\\b"
     # Segmented streams use fixed fragment names in the working directory.
     # Separate folders keep the current song and the preloaded one apart.
-    cwd = await mkdtemp join(tmpdir(),'k7-stream-')
-    child = spawn @binary, [
+    args = [
       '--ignore-config','--no-plugin-dirs','--no-remote-components','--no-js-runtimes','--js-runtimes',"node:#{process.execPath}"
       '--no-playlist','--playlist-items','1','--no-progress','--quiet','--socket-timeout','5','--retries','2','--fragment-retries','6','--retry-sleep','fragment:0.3'
       '--match-filter',filters,'--print','before_dl:K7%(.{title,track,artist,uploader,duration,thumbnail})j','--no-simulate'
-      '-f',AUDIO_FORMATS,'-o','-','--',target], {cwd,stdio:['ignore','pipe','pipe'],signal}
-    done = once(child,'close').then (([code]) -> code is 0),(-> false)
-    createInterface({input:child.stderr}).on 'line',(line) ->
-      return unless info and not signal.aborted and line.startsWith('K7{')
-      try
-        data = JSON.parse line.slice(2)
-        info {...songInfo(data,target),artwork:data.thumbnail} if data.title
-      catch err then child.stdout.destroy err
+      '-f',AUDIO_FORMATS,'-o','-','--',target]
+    cwd = await mkdtemp join(tmpdir(),'k7-stream-')
     try
+      signal.throwIfAborted()
+      # Extractor helpers can inherit stdout. On POSIX, give each attempt its own group.
+      detached = process.platform isnt 'win32'
+      child = spawn @binary,args,{cwd,detached,stdio:['ignore','pipe','pipe']}
+      stop = ->
+        try return process.kill(-child.pid,'SIGKILL') if detached and child.pid
+        child.kill 'SIGKILL'
+      abort = addAbortListener signal, -> stop?()
+      done = new Promise (resolve) ->
+        child.on 'error',(err) -> child.stdout.destroy err
+        child.once 'close',(code) ->
+          stop = undefined
+          resolve code is 0
+      createInterface({input:child.stderr}).on 'line',(line) ->
+        return unless info and not signal.aborted and line.startsWith('K7{')
+        try
+          data = JSON.parse line.slice(2)
+          info {...songInfo(data,target),artwork:data.thumbnail} if data.title
+        catch err then child.stdout.destroy err
       yield from child.stdout
+      signal.throwIfAborted()
       throw Error('Source audio unavailable.') unless await done
     finally
-      child.kill()
-      done.then -> rm(cwd,recursive:true,force:true).catch(->)
-      undefined
+      abort?[Symbol.dispose]()
+      stop?()
+      await done
+      await rm(cwd,recursive:true,force:true).catch(->)

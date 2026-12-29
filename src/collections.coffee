@@ -6,7 +6,7 @@ export {librarySearch}
 import {LRUCache} from 'lru-cache'
 import {fetchHtml,sharedMetadata,run} from './metadata.js'
 import {bandcampPage} from './bandcamp.js'
-import {fetchJson, isHttps, within} from './discovery.js'
+import {fetchJson, isHttps, sameEdition, within} from './discovery.js'
 cache = new LRUCache max: 24, ttl: 90000
 export QUEUE_LIMIT = 200
 
@@ -82,15 +82,18 @@ export collectionRequest = (input) ->
 item = (artist, title, catalogUrl, ms, image) ->
   {artist, title, name: "#{artist} — #{title}", catalogUrl, duration: (ms / 1000 if ms), cover:coverArt(image)}
 apple = (path, params, signal) -> (await fetchJson(new URL("https://itunes.apple.com/#{path}?#{new URLSearchParams(params)}"), signal)).results
-artistTracks = (songs,country) ->
+artistTracks = (songs,apple,country) ->
   distinct = []
-  for song in songs when song.trackName and song.artistName and song.trackId
-    track = storeTrack song,true,storeUrl(true,'track',song.trackId,country)
-    prior = distinct.find (other) ->
-      other.catalogUrl is track.catalogUrl or (other.title is track.title and other.artist is track.artist and other.explicitness is song.trackExplicitness and
-        Math.abs(other.duration-track.duration) <= 1)
-    continue if prior
-    distinct.push {...track,explicitness:song.trackExplicitness}
+  for song in songs
+    id = if apple then song.trackId else song.id
+    continue unless Number.isSafeInteger(id) and id>0
+    track = storeTrack song,apple,storeUrl(apple,'track',id,country)
+    continue unless track.artist and track.title
+    track.explicitness = if apple then song.trackExplicitness else song.explicit_lyrics
+    continue if distinct.some (other) ->
+      other.catalogUrl is track.catalogUrl or (other.explicitness is track.explicitness and other.title is track.title and
+        Math.abs(other.duration-track.duration) <= 1 and sameEdition(other,track) and sameEdition(track,other))
+    distinct.push track
     break if distinct.length is 10
   distinct
 trackLink = (url) -> try identifyExternalLink url
@@ -139,17 +142,13 @@ load = ({provider, kind, value, country, url}, signal) ->
   switch provider
     when 'spotify' then parseSpotify await fetchHtml(value, signal), kind
     when 'deezer'
-      artist = kind is 'artist'
-      path = if artist then "artist/#{value}/top?limit=30" else "album/#{value}?limit=#{QUEUE_LIMIT+1}"
-      data = await fetchJson "https://api.deezer.com/#{path}",signal
-      rows = if artist then data.data else data.tracks?.data
-      tracks = []
-      seen = new Set
-      for t in rows or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id) and not (artist and seen.has(t.id))
-        seen.add t.id
-        tracks.push storeTrack t,false,storeUrl(false,'track',t.id),data.cover_medium
-        break if artist and tracks.length is 10
-      return {name:tracks[0]?.artist,tracks} if artist
+      if kind is 'artist'
+        {data} = await fetchJson "https://api.deezer.com/artist/#{value}/top?limit=30",signal
+        tracks = artistTracks data or [],false
+        return {name:tracks[0]?.artist,tracks}
+      data = await fetchJson "https://api.deezer.com/album/#{value}?limit=#{QUEUE_LIMIT+1}",signal
+      tracks = for t in data.tracks?.data or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id)
+        storeTrack t,false,storeUrl(false,'track',t.id),data.cover_medium
       {name:data.title,artist:data.artist?.name,tracks,total:data.nb_tracks}
     when 'apple playlist' then parseApple await fetchHtml(value, signal)
     when 'bandcamp'
@@ -167,7 +166,7 @@ load = ({provider, kind, value, country, url}, signal) ->
       limit = if artist then 30 else QUEUE_LIMIT + 1
       rows = await apple 'lookup', {id: value, country, entity: 'song', limit}, signal
       songs = rows.filter (t) -> t.kind is 'song' and t.artistName and t.trackName
-      return {name:rows[0]?.artistName, tracks:artistTracks(songs,country)} if artist
+      return {name:rows[0]?.artistName, tracks:artistTracks(songs,true,country)} if artist
       songs.sort (a, b) -> a.discNumber - b.discNumber or a.trackNumber - b.trackNumber
       tracks = for t in songs[...limit]
         storeTrack t,true,(if t.trackId then storeUrl(true,'track',t.trackId,country) else url)

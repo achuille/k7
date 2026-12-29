@@ -181,3 +181,17 @@ test('Apple artist links import ten distinct recordings across releases without 
   assert.ok(list.tracks.at(-1).catalogUrl.endsWith('/11'));
   assert.ok(list.tracks.every(s=>!s.previewUrl && !s.url));
 });
+
+test('Deezer top songs also merge reissued singles but keep distinct cuts, mixes and ratings',async t=>{
+  const song=(id,title='Song',duration=180,explicit_lyrics=false)=>({
+    id,title,duration,explicit_lyrics,artist:{name:'Example'},album:{title:'Album '+id}
+  });
+  const songs=[song(1),song(2,'Song',181),song(1),song(3,'Song (Remix)'),song(4,'Song',220),
+    {...song(23),album:{title:'Album (2022 Remaster)'}},
+    song(5,'Song',180,true),song('invalid'),...Array.from({length:10},(_,i)=>song(i+6,'Track '+i))];
+  t.mock.method(globalThis,'fetch',async()=>Response.json({data:songs}));
+  const list=await resolveCollection(collectionRequest('https://www.deezer.com/artist/891'));
+  assert.equal(list.name,'Example');
+  assert.equal(list.tracks.length,10);
+  assert.deepEqual(list.tracks.map(t=>t.catalogUrl.split('/').pop()),['1','3','4','23','5','6','7','8','9','10']);
+});

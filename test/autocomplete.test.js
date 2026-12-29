@@ -2,10 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as tick} from 'node:timers/promises';
 import {autocomplete,exactChoice,suggestedAlbum} from '../dist/suggestions.js';
+import {complete} from '../dist/requests.js';
 
 const listener = (commandName='album',guildId='room') => ({commandName,guildId,user:{id:'me'},respond:rows=>rows});
 const album = {id:101,artist:{name:'Studio'},title:'Rivière',nb_tracks:4,record_type:'album'};
 const response = () => Response.json({results:[],data:[album]});
+
+test('only an outstanding interaction retains its 2.3 second deadline',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const i=listener(), started=Promise.withResolvers();
+  const fast=await complete(i,null,signal=>signal);
+  const stalled=complete(i,null,signal=>{
+    started.resolve(signal);
+    return new Promise(()=>{});
+  });
+  const slow=await started.promise;
+  t.mock.timers.tick(2299);
+  assert.equal(slow.aborted,false);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await stalled,[]);
+  assert.equal(slow.aborted,true);
+  assert.equal(fast.aborted,false);
+});
 
 test('a known release answers on the next turn without a second typing delay or network call',async t=>{
   const fetch = t.mock.method(globalThis,'fetch',async()=>response());

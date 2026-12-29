@@ -9,13 +9,16 @@ export complete = (i,uncached,lookup) ->
   previous = turns.get key
   previous?.abort()
   turns.set key,turn = new AbortController()
-  signal = AbortSignal.any [turn.signal,AbortSignal.timeout(2300)]
+  {signal} = turn
+  deadline = setTimeout (-> turn.abort()),2300
   try
     if uncached? then await scheduler.wait (if previous or uncached.length<5 then 120 else 45),{signal}
     else await scheduler.yield()
     await interruptible signal, -> lookup signal
-  catch then [] unless turn.signal.aborted
-  finally turns.delete key if turns.get(key) is turn
+  catch then [] if turns.get(key) is turn
+  finally
+    clearTimeout deadline
+    turns.delete key if turns.get(key) is turn
 
 # Accept Music Assistant's public item identifiers and the bare links people
 # paste into Discord. Only map known formats to the existing HTTPS parser.

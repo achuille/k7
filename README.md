@@ -1,4 +1,4 @@
-![K7, a black cat wearing orange headphones](brand/banner.png)
+![K7 with musical notes and orange sound marks](brand/banner.png)
 
 # K7
 

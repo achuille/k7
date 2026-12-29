@@ -147,6 +147,16 @@ test('a replay owns only the bytes played, even if a source reuses its larger bu
   assert.equal(cache.calculatedSize,expected.length);
 });
 
+test('a known oversized recording never enters the replay cache, even on early EOF',async t=>{
+  const cache=new ReplayCache();
+  const packet=Buffer.alloc(65536,55);
+  const meta={sourcePage:'demo',duration:650,filesize:12*1024*1024};
+  const stream=cache.capture('long',Readable.from([packet]),t.signal,meta);
+  assert.deepEqual(await buffer(stream),packet);
+  assert.equal(cache.has('long'),false);
+  assert.equal(cache.calculatedSize,0);
+});
+
 test('finishing an exact artist and title can reuse an album suggestion without another lookup',async t=>{
   const { discover, rememberSuggestion }=await import('../dist/discovery.js');
   const song={artist:'Aphex Twin',title:'Windowlicker',rank:0,provider:'music',videoType:'MUSIC_VIDEO_TYPE_ATV',url:'first'};

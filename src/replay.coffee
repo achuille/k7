@@ -16,7 +16,7 @@ export class ReplayCache extends LRUCache
       for await chunk from stream
         signal.throwIfAborted()
         # A tiny view may otherwise pin a large network buffer for ten minutes.
-        chunks = null if size+chunk.length>maxEntrySize
+        chunks = null if meta?.filesize>maxEntrySize or size+chunk.length>maxEntrySize
         offset = 0
         while chunks and offset<chunk.length
           start = size % block

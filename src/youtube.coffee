@@ -90,6 +90,7 @@ export songInfo = (data,sourcePage) ->
 
 export directAudio = (data,target,signal,describe) ->
   scope = AbortSignal.any [signal,(controller = new AbortController).signal]
+  announce = -> describe? {...songInfo(data,target),filesize:data.filesize}
   # A prefetched stream can wait minutes for the next read. Only time the CDN.
   deadline = -> setTimeout (-> controller.abort()),4000
   timer = deadline()
@@ -100,7 +101,7 @@ export directAudio = (data,target,signal,describe) ->
     total = prefix?.length or 0
     if prefix
       delete data.prefix
-      describe? songInfo(data,target)
+      announce()
       clearTimeout timer
       yield prefix
       timer = deadline()
@@ -108,7 +109,7 @@ export directAudio = (data,target,signal,describe) ->
     for await chunk from r.body
       clearTimeout timer
       scope.throwIfAborted()
-      describe? songInfo(data,target) unless total
+      announce() unless total
       total += chunk.length
       yield Buffer.from chunk.buffer,chunk.byteOffset,chunk.byteLength
       timer = deadline()

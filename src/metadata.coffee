@@ -3,7 +3,16 @@ import {addAbortListener} from 'node:events'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 execute = promisify execFile
-export run = (binary,args,options) -> execute binary,args,{killSignal:'SIGKILL',...options}
+# execFile applies killSignal to its timeout but can still send SIGTERM on abort.
+export run = (binary,args,{signal,input,options...}) ->
+  signal?.throwIfAborted()
+  job = execute binary,args,{killSignal:'SIGKILL',...options}
+  job.child.stdin.on('error', ->).end input if input
+  cancel = addAbortListener signal,(-> job.child.kill 'SIGKILL') if signal
+  try await job
+  finally
+    cancel?[Symbol.dispose]()
+    signal?.throwIfAborted()
 
 export MAX_SECONDS = 7200
 export QUEUE_LIMIT = 200

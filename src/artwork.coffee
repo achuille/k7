@@ -18,9 +18,8 @@ export renderDisc = (image, signal, youtube = false) ->
     'split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer']
   args = ['-n', '12', 'ffmpeg', '-v', 'error', '-threads', '1', '-filter_complex_threads', '1', '-protocol_whitelist', 'pipe',
     '-f', 'image2pipe', '-i', 'pipe:0', '-filter_complex', filters.join(','), '-loop', '0', '-f', 'gif', 'pipe:1']
-  job = run 'nice', args, {encoding: 'buffer', timeout: 6000, maxBuffer: 1600000, signal}
-  job.child.stdin.on('error', ->).end image
-  (await job).stdout
+  {stdout} = await run 'nice',args,{encoding:'buffer',timeout:6000,maxBuffer:1600000,signal,input:image}
+  stdout
 
 covers = new LRUCache max:6,ttl:600000,ttlAutopurge:true
 allowed = /(^|\.)(googleusercontent\.com|mzstatic\.com|spotifycdn\.com|scdn\.co|ytimg\.com|sndcdn\.com|bcbits\.com|vimeocdn\.com)$/

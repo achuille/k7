@@ -4,12 +4,41 @@ import {mkdtemp,rm,writeFile,stat,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {once,getEventListeners} from 'node:events';
+import {subscribe,unsubscribe} from 'node:diagnostics_channel';
 import {PublicAudio} from '../dist/external.js';
+import {run} from '../dist/metadata.js';
 
 const alive = pid=>{
   try { process.kill(pid,0); return true; }
   catch (error) { assert.equal(error.code,'ESRCH'); return false; }
 };
+
+test('metadata subprocesses release their signal and stop even if SIGTERM is ignored',{timeout:5000,skip:process.platform==='win32'},async t=>{
+  const controller=new AbortController(),{signal}=controller;
+  const echo=await run(process.execPath,['-e','process.stdin.pipe(process.stdout)'],{signal,input:Buffer.from('cover')});
+  assert.equal(echo.stdout,'cover');
+  assert.equal(getEventListeners(signal,'abort').length,0);
+  const launches=[];
+  const watch=({process})=>launches.push(process);
+  subscribe('child_process',watch);
+  t.after(()=>{unsubscribe('child_process',watch);controller.abort();});
+  const job=run(process.execPath,['-e',`
+    process.on('SIGTERM',()=>{});
+    process.stdout.write('ready');
+    setTimeout(()=>process.exit(2),3000);
+  `],{signal});
+  const [child]=launches;
+  await once(child.stdout,'data',{signal:t.signal});
+  const reason=new DOMException('Stopped','AbortError');
+  controller.abort(reason);
+  await assert.rejects(job,e=>e===reason);
+  assert.equal(child.signalCode,'SIGKILL');
+  assert.equal(alive(child.pid),false);
+  assert.equal(getEventListeners(signal,'abort').length,0);
+  await assert.rejects(run(process.execPath,['--version'],{signal}),e=>e===reason);
+  assert.equal(launches.length,1);
+});
 
 for (const mode of ['stop','abandon']) {
   test('a stalled extractor and its working folder are released on '+mode,{timeout:5000,skip:process.platform==='win32'},async t=>{

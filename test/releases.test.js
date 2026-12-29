@@ -34,6 +34,15 @@ test('accepts the ordered soundtrack prefix of a longer artist playlist only',()
     assert.equal(matchRelease(a,rows,true),undefined);
 });
 
+test('a same-position song still needs the correct symbolic title and edition',()=>{
+  const a=album();
+  a.tracks[1].title='† (2011 Remaster)';
+  const check=title=>matchRelease(a,[first,row(title,'NXXyIYXmu_M','4:59')]);
+  assert.equal(check('♥ (2011 Remaster)'),undefined);
+  assert.equal(check('† (2015 Remaster)'),undefined);
+  assert.ok(check('† (2011 Remaster)'));
+});
+
 test('one lookup serves the whole album and skips wrong editions and owners',async t=>{
   const a=album();
   a.name='Original';

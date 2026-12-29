@@ -180,10 +180,27 @@ playable = (ranked,songs,count,split) ->
   agreed = ranked.filter (s) -> s.provider is 'music' and s.rank<2 and songs.some (v) ->
     v.provider is 'video' and v.rank<3 and sameRecording(s,v)
   if agreed.length then agreed else strong
+# A remaster can be dated on the song or on its parent release, in either order.
+MASTER = /\b(?:(\d{4}) (?:digital(?:ly)? )?)?remaster(?:ed)?(?: (?:in )?(\d{4}))?\b/
+master = ({title,album}) -> MASTER.exec(normalize title) or MASTER.exec(normalize album)
+symbol = (s) -> /^[^\p{L}\p{N}\s(\[]+(?=\s*(?:$|[(\[]))/u.exec(s)?[0]
+compatibleEdition = (record,song) ->
+  return false unless symbol(record.title) is symbol(song.title)
+  return true unless /remaster/i.test(song.title) or /remaster/i.test(song.album)
+  return true unless offered = master song
+  return false unless wanted = master record
+  year = wanted[1] or wanted[2]
+  not year or year in [offered[1],offered[2]]
+editionPair = (a,b) ->
+  pair = [norm(a),norm(b)]
+  if /remaster/i.test b.title
+    row.title = row.title.replace(/ \d{4} (?:digital(?:ly)? )?remaster(?:ed)?$/, '') for row in pair
+  pair
 export sameEdition = (a,b) ->
   return true if a.url and a.url is b.url
-  [x,y] = [a,b].map norm
-  Math.abs(a.duration-b.duration)<=2 and x.clip is y.clip and x.artist is y.artist and x.title is y.title and x.mods is y.mods
+  return false unless Math.abs(a.duration-b.duration)<=2 and compatibleEdition(a,b)
+  [x,y] = editionPair a,b
+  x.clip is y.clip and x.artist is y.artist and x.title is y.title and x.mods is y.mods
 # Soundtrack uploads often put the album before the track name.
 export albumUpload = (record,song) ->
   return false unless record.album and record.duration and song.provider is 'video'
@@ -191,22 +208,18 @@ export albumUpload = (record,song) ->
   return false unless album and normalize(song.artist) is normalize(record.artist)
   return false unless normalize(song.title) in ["#{album} official #{normalize(record.title)}", "#{album} #{normalize(record.title)}"]
   Math.abs(song.duration-record.duration)<=3
-export catalogMatch = (record,candidate) ->
+export catalogMatch = (record,candidate) -> compatibleEdition(record,candidate) and exactRecording(record,candidate)
+exactRecording = (record,candidate) ->
   return false if record.duration and Math.abs(record.duration-candidate.duration)>Math.max(3,record.duration*0.012)
-  [r,c] = [record,candidate].map norm
+  [r,c] = editionPair record,candidate
   return false if /\bradio edit\b/.test(r.raw) isnt /\bradio edit\b/.test(c.raw)
-  if /\bremaster(?:ed)?\b/.test(c.raw)
-    requested = normalize "#{record.album or ''} #{record.title}"
-    return false unless /\bremaster(?:ed)?\b/.test(requested)
-    year = /\b(\d{4}) remaster(?:ed)?\b/.exec(requested)?[1]
-    return false if year and not c.raw.includes(year)
-    c.title = c.title.replace(/ \d{4} remaster(?:ed)?$/, '')
   performer = primary candidate.artist
   return false unless performer and (performer is primary(record.artist) or c.artist is r.artist)
+  return true if record.title and record.title is candidate.title
   Boolean(r.title and c.title) and (r.title.replaceAll(' ','') is c.title.replaceAll(' ','') or
     c.title.startsWith(r.title+' x ') and " #{r.artist} #{r.raw} ".includes(" #{c.title.slice(r.title.length+3)} "))
 # Store credits differ between services. Drop only notes that never name another recording.
-CREDIT = /[(\[](?:(?:feat|ft|with|avec|prod)\b|bof\b|bande originale|from\b|(?:\d{4} )?(?:digital )?remaster|(?:\d{4} )?(?:mix|version)[)\]]|album version|official|audio|visuali[sz]er|lyrics?|explicit|clean|hd\b|hq\b|mono\b|stereo\b)[^)\]]*[)\]]?/gi
+CREDIT = /[(\[](?:(?:feat|ft|with|avec|prod)\b|bof\b|bande originale|from\b|(?:\d{4} )?(?:digital )?remaster|album version|official|audio|visuali[sz]er|lyrics?|hd\b|hq\b)[^)\]]*[)\]]?/gi
 export primaryArtist = (s) -> String(s or '').split(/, | & | feat\. | x /i)[0].trim()
 export plainTitle = (s) -> String(s or '').replace(CREDIT,' ').replace(/\s(?:ft|feat)\.?\s.+$/i,'').replace(/\s+/g,' ').trim() or String(s or '')
 FILLER = new Set 'official audio video lyrics lyric hd hq prod by ft feat with and explicit full song track music visualizer'.split ' '
@@ -218,8 +231,8 @@ export otherCut = (record,song) ->
 # 3: same artist and title. 2: same with other credits. 1: a labeled upload. 0: no match.
 export recordingMatch = (record,song) ->
   gap = Math.abs record.duration-song.duration
-  return 0 unless record.duration > 0 and gap <= Math.max(3,record.duration*0.012)
-  return (if isClip(song) then 1 else 3) if catalogMatch(record,song) or albumUpload(record,song)
+  return 0 unless record.duration > 0 and gap <= Math.max(3,record.duration*0.012) and compatibleEdition(record,song)
+  return (if isClip(song) then 1 else 3) if exactRecording(record,song) or albumUpload(record,song)
   return 0 if gap > 2
   wanted = normalize plainTitle record.title
   return 0 unless wanted

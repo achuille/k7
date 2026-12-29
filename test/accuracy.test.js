@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { setTimeout as wait } from 'node:timers/promises';
-import { rankSongs, sameEdition } from '../dist/discovery.js';
+import { rankSongs, sameEdition, recordingMatch, catalogMatch, otherCut } from '../dist/discovery.js';
 import { autocomplete, suggestions } from '../dist/suggestions.js';
 import { ReplayCache } from '../dist/replay.js';
 import { PublicAudio } from '../dist/external.js';
@@ -15,6 +15,40 @@ const album=song('Census Designated','album',7,'video');
 const official=song('Jane Remover - Census Designated (Official Audio)','audio',1,'video');
 const namesake={...song('Census Designated','other',1),artist:'Other Artist'};
 const clip=song('Jane Remover - Census Designated (Official Video)','clip',0,'video');
+
+test('duration and credits cannot override conflicting release, mix or channel labels',()=>{
+  const version=label=>song('Title'+(label?' ('+label+')':''),label,0);
+  for(const [a,b] of [['2011 Remaster','2015 Remaster'],['','2015 Remaster'],['Remastered 2009','Remaster 2018'],
+    ['Remastered in 2009','2018 Remaster'],['2024 Mix','2006 Mix'],['2012 Version','2013 Version'],
+    ['Mono','Stereo'],['Clean','Explicit'],['','Clean']]){
+    const wanted=version(a),other=version(b);
+    assert.equal(catalogMatch(wanted,other),false,b);
+    assert.equal(sameEdition(wanted,other),false,b);
+    assert.equal(recordingMatch(wanted,other),0,b);
+    assert.equal(otherCut(wanted,{...other,duration:328}),false,b);
+  }
+  const wanted={...version(''),album:'Album (Remastered 2011)'};
+  assert.ok(recordingMatch(wanted,version('2011 Remaster'))>=2);
+  assert.ok(sameEdition(version('2011 Remaster'),version('Remastered 2011')));
+  assert.ok(catalogMatch(version('2011 Remaster'),version('2011 Remaster')));
+  assert.equal(recordingMatch(version('2011 Remaster'),version('Remastered 2011')),3);
+  assert.equal(recordingMatch(wanted,version('2008 Remaster')),0);
+  assert.equal(recordingMatch(wanted,{...version(''),album:'Album (2018 Remaster)'}),0);
+  assert.ok(recordingMatch(version('Mono'),version('Mono'))>=2);
+});
+
+test('a version note cannot stand in for the title of a symbolic recording',()=>{
+  for(const [a,b] of [['♥','†'],['!','?'],['∞','+'],['🌒','🌕']]){
+    for(const suffix of ['',' (Clean)',' (2012 Mix)',' (2019 Remaster)']){
+      const request=song(a+suffix,'selected',0);
+      const copy=title=>song(title+suffix,'other',1);
+      assert.equal(recordingMatch(request,copy(b)),0);
+      assert.equal(catalogMatch(request,copy(b)),false);
+      assert.equal(sameEdition(request,copy(b)),false);
+      assert.ok(recordingMatch(request,copy(a))>=2);
+    }
+  }
+});
 
 test('Census Designated keeps the artist and excludes same-length edits and pitch changes',()=>{
   const results=[edit,namesake,album,official,clip];

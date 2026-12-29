@@ -6,7 +6,6 @@ releases = new WeakMap
 key = (s) -> fold(s).replace(/[^\p{L}\p{N}]+/gu,' ').trim()
 artistKey = (s) -> key s?.replace(/\s*(?:,|&| feat\.)\s*/gi,' ')
 albumKey = (s) -> key s.replace(/\s+- (?:EP|Single)$/i,'')
-trackKey = (s) -> key(s).replace(/ album version$/, '')
 text = (field) -> field?.runs?.map((r) -> r.text).join('') or ''
 column = (row,i) -> text row.flexColumns?[i]?.musicResponsiveListItemFlexColumnRenderer?.text
 find = (node,key) ->
@@ -58,8 +57,8 @@ rowSong = (album,track,row,playlist) ->
   artist = column(row,1) or (unless playlist then album.artist)
   return unless title and artist and duration
   song = {title,artist,duration,provider:'video',url:"https://www.youtube.com/watch?v=#{id}"}
-  same = artistKey(artist) is artistKey(track.artist) and trackKey(title) is trackKey(track.title) and Math.abs(duration-track.duration)<=3
-  song if same or recordingMatch({track...,albumArtist:album.artist},song) >= 2
+  song.artist = track.artist if artistKey(artist) is artistKey(track.artist)
+  song if recordingMatch({track...,albumArtist:album.artist},song) >= 2
 
 # Validate each position. A few missing rows leave gaps, a different edition is refused.
 export matchRelease = (album,rows,playlist=false) ->

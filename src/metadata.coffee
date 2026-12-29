@@ -18,11 +18,15 @@ export fetchHtml = (url,signal,redirect='manual',limit=12) ->
   throw Error 'Collection unavailable.'
 
 # A short head start for a preferred catalog, without a timer left after every hit.
-export upTo = (ms,work) ->
+export upTo = (ms,work,signal) ->
+  return if signal?.aborted
   timeout = Promise.withResolvers()
-  timer = setTimeout timeout.resolve,ms
+  timer = setTimeout timeout.resolve,ms if ms?
+  listener = addAbortListener signal,timeout.resolve if signal
   try await Promise.race [work,timeout.promise]
-  finally clearTimeout timer
+  finally
+    clearTimeout timer
+    listener?[Symbol.dispose]()
 
 # Some clients keep waiting after an abort. Release the caller even if the
 # underlying promise settles late, and always remove the abort listener.

@@ -1,7 +1,7 @@
 import {albumText, albumInfo, rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
 import {LRUCache} from 'lru-cache'
-import {interruptible,sharedMetadata} from './metadata.js'
+import {interruptible,sharedMetadata,upTo} from './metadata.js'
 import {fetchJson, normalize, queryFilter, within, asksForClip, rankSongs, MAX_SECONDS} from './discovery.js'
 
 # Retain only catalog metadata and cover art. Construct listening links from validated IDs.
@@ -97,8 +97,7 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
   query = searchText kind,term
   key = fullKey = "#{kind}:#{query}"
   return [] unless query and appleFields[kind]
-  if hits = cache.get key
-    return hits
+  return hits if hits = cache.get key
   # A mixed /play suggestion needs only the initial album results. Do not
   # broaden a song fragment or cache a partial result as a full album search.
   if quick
@@ -150,18 +149,9 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
     pending.set key,job
   job.ready.resolve() if job.seed[0]?.score>=170
   deadline = within 2000,signal
-  timeout = Promise.withResolvers()
-  deadline.addEventListener 'abort',timeout.resolve,once:true
-  try
-    deadline.throwIfAborted()
-    await Promise.race [job.ready.promise,timeout.promise]
-    unless deadline.aborted
-      timer = setTimeout timeout.resolve,job.grace unless waitForBoth
-      await Promise.race [job.done,timeout.promise]
-    if job.hits.length then job.hits else job.seed
-  finally
-    clearTimeout timer
-    deadline.removeEventListener 'abort',timeout.resolve
+  await upTo null,job.ready.promise,deadline
+  await upTo (job.grace unless waitForBoth),job.done,deadline
+  if job.hits.length then job.hits else job.seed
 
 export songMatches = (q,signal,strict=false) ->
   hits = await searchCatalog 'track',q,signal
@@ -175,9 +165,15 @@ export songMatches = (q,signal,strict=false) ->
     tracks.set url,{artist,title,duration,album,cover,name:"#{artist} — #{title}",catalogUrl:url}
   matches
 
-export librarySearch = (kind,term,signal) ->
+export catalogChoices = (rows,label) ->
   results = new Map
-  for {artist,title,url,key,count,year,format,apple,clean} in await searchCatalog(kind,term,signal) when not results.has key
+  for row in rows when not results.has row.key
+    results.set row.key,{name:label(row)[...100].toWellFormed(),value:row.url}
+    break if results.size is 9
+  [...results.values()]
+
+export librarySearch = (kind,term,signal) ->
+  catalogChoices (await searchCatalog kind,term,signal),({artist,title,count,year,format,apple,clean}) ->
     title += " - #{if format is 'ep' then 'EP' else 'Single'}" if format in ['single','ep'] and not / - (ep|single)$/i.test(title)
     name = if title then "#{title} — #{artist}" else artist
     if kind is 'album'
@@ -185,9 +181,7 @@ export librarySearch = (kind,term,signal) ->
       detail = if apple then year else if count then "#{count} #{if count is 1 then 'track' else 'tracks'}"
       detail = ['Clean',detail].filter(Boolean).join(' · ') if clean
       name = name[...97-detail.length].toWellFormed()+' · '+detail if detail
-    results.set key,{name:name[...100].toWellFormed(),value:url}
-    break if results.size is 9
-  [...results.values()]
+    name
 
 # Require the same metadata on a second service before linking a failed track.
 export listeningLinks = ({artist,title,duration,url},signal) ->

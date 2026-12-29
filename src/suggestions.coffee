@@ -1,7 +1,7 @@
 import {LRUCache} from 'lru-cache'
-import {upTo} from './metadata.js'
-import {collectionRequest,identifyExternalLink,librarySearch,pageTitle} from './collections.js'
-import {songMatches,cachedSong,searchCatalog,hasResults} from './catalog-search.js'
+import {sharedMetadata,upTo} from './metadata.js'
+import {collectionRequest,identifyExternalLink,pageTitle} from './collections.js'
+import {songMatches,cachedSong,searchCatalog,hasResults,librarySearch,catalogChoices} from './catalog-search.js'
 import {complete,promptKey} from './requests.js'
 import {albumText,rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
@@ -23,13 +23,8 @@ export lastSearch = (guild) -> recent.get(guild)?[0] or ''
 export remember = (guild,text) ->
   value = clip text.trim(),100
   recent.set guild,[...new Set([value,...(recent.get(guild) or [])])][...8] if value
-catalogChoices = (songs) ->
-  choices = new Map()
-  for {title,artist,url,duration,key} in songs when not choices.has key
-    name = clip("#{title} — #{artist}",89)+' · '+clock(duration)
-    choices.set key,{name,value:url}
-    break if choices.size is 9
-  [...choices.values()]
+songChoices = (songs) -> catalogChoices songs,({title,artist,duration}) ->
+  clip("#{title} — #{artist}",89)+' · '+clock(duration)
 albumChoice = (title,artist,url,exact=false) ->
   {name:clip("Album · #{title} — #{artist}",100),value:url,album:true,exact}
 remaster = /\s*\((?:(?:\d{4} )?remaster(?:ed)?(?: \d{4})?|\d{4} mix)\)$/i
@@ -48,20 +43,20 @@ playChoices = (q) ->
   started = performance.now()
   budget = AbortSignal.timeout 800
   tracks = songMatches(q,budget).catch(-> [])
-  return catalogChoices(await tracks) unless q.length>=3 and not asksForClip(q) and albumText(q)
+  return songChoices(await tracks) unless q.length>=3 and not asksForClip(q) and albumText(q)
   # If one catalog stalls, keep enough time for the album search.
   fast = await upTo 190,tracks
   first = fast?[0]
   hasAlbum = first?.albumUrl and nameMatch(q,first.artist,first.album) is 'both'
   if first and (not first.album or hasAlbum) and nameMatch(q,first.artist,first.title) is 'both'
-    choices = catalogChoices fast
+    choices = songChoices fast
     choices.splice 1,0,albumChoice(first.album,first.artist,first.albumUrl) if first.albumUrl
     return choices[...9]
   [songs,albums] = await Promise.all [tracks,searchCatalog('album',q,budget,false,true).catch(-> [])]
   if not songs.length and not albums.length and q.trim().split(/\s+/).length>=3
     deadline = AbortSignal.timeout Math.max(1,Math.floor(1250-(performance.now()-started)))
     albums = rankAlbums q,await bandcampAlbums(q,deadline).catch(-> [])
-  choices = catalogChoices songs
+  choices = songChoices songs
   first = songs[0]
   song = first and nameMatch(q,first.artist,first.title)
   seen = new Set
@@ -83,13 +78,8 @@ playChoices = (q) ->
 # A fast submit can arrive before Discord shows autocomplete. Reuse the same
 # short metadata lookup so the decision does not depend on which event won.
 mixedChoices = (q) ->
-  key = q.toLowerCase()
-  return hits if hits = mixedResults.get key
-  hits = playChoices(q).catch(-> []).then (rows) ->
-    mixedResults.delete(key) if not rows.length and mixedResults.peek(key) is hits
-    rows
-  mixedResults.set key,hits
-  hits
+  load = -> playChoices(q).catch(-> [])
+  sharedMetadata "mixed:#{q.toLowerCase()}",null,load,mixedResults
 selection = (q,choice) ->
   return unless http.test choice?.value
   return {album:choice.value} if /^album /i.test(q) or choice.album and choice.exact
@@ -132,7 +122,7 @@ export suggestions = (guild,value,current = (-> true),mixed=false) ->
     seen = new Set()
     video = asksForClip q
     # Give the catalogs a head start. A good match needs no video search.
-    catalog = if mixed then mixedChoices(q) else songMatches(q,AbortSignal.timeout(850)).then(catalogChoices,-> [])
+    catalog = if mixed then mixedChoices(q) else songMatches(q,AbortSignal.timeout(850)).then(songChoices,-> [])
     early = if mixed then await catalog else (await upTo 290,catalog) or []
     return early if early.length or not current()
     remaining = Math.max 1,Math.min(510,840-(performance.now()-started))
@@ -156,7 +146,7 @@ export autocomplete = (i,q,next,resolver) ->
   mixed = i.commandName is 'play'
   [,kind='track',input] = /^(?:(album|playlist|artiste?)\s+)?(.*)$/is.exec q
   if q.length>=2 and input and not http.test(input)
-    warm = if mixed and kind is 'track' then mixedResults.has(q.toLowerCase()) else hasResults(kind.toLowerCase().replace(/e$/,''),input)
+    warm = if mixed and kind is 'track' then mixedResults.has("mixed:#{q.toLowerCase()}") else hasResults(kind.toLowerCase().replace(/e$/,''),input)
     uncached = input unless warm
   choices = await complete i,uncached,(signal) ->
     return [] if i.commandName in ['artist','album'] and q.trim() is i.commandName

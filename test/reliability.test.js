@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {getEventListeners} from 'node:events';
 import assert from 'node:assert/strict';
 import {rankSongs} from '../dist/discovery.js';
 import {VoiceStatus} from '../dist/status.js';
@@ -439,7 +440,8 @@ test('predictions leave room for playback and shutdown cancels every outstanding
   assert.ok(pending.size>0 && pending.size<=4);
   const shared=y.resolve(url(0),false,first.signal);
   assert.equal(guesses[0],shared);
-  const started=Array.from({length:12},(_,i)=>y.resolve(url(100+i),false,t.signal));
+  const rooms=[new AbortController(),new AbortController()];
+  const started=Array.from({length:12},(_,i)=>y.resolve(url(100+i),false,rooms[i%2].signal));
   const id=url(111).slice(-11);
   pending.get(id).resolve({id});
   assert.deepEqual(await started.pop(),{id});
@@ -448,7 +450,10 @@ test('predictions leave room for playback and shutdown cancels every outstanding
   y.close();
   assert.ok([...pending.values()].every(job=>job.signal.aborted));
   assert.ok((await Promise.all([...started,...guesses])).every(x=>x==null));
-  assert.equal(t.signal.aborted,false);
+  for(const {signal} of rooms){
+    assert.equal(signal.aborted,false);
+    assert.equal(getEventListeners(signal,'abort').length,0);
+  }
 });
 
 test('evicting a speculative intro releases its network stream',async t=>{

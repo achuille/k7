@@ -1,12 +1,12 @@
-"""K7's local provider host. Only JSON frames on stdout, no listening socket."""
+"""K7's local provider host. Framed replies on stdout, no listening socket."""
 import asyncio
-import base64
 import json
 import logging
 import os
 import re
 import sys
 import sqlite3
+import struct
 from contextlib import aclosing
 from pathlib import Path
 
@@ -231,8 +231,15 @@ async def dispatch(p, req):
     return result
 
 
-def emit(seq, **fields):
-    print(json.dumps(dict(seq=seq, **fields), separators=(',', ':')), flush=True)
+def emit(seq, chunk=None, **fields):
+    # Reserve stream 0 for JSON controls. Audio never passes through base64.
+    if chunk is None:
+        chunk = json.dumps(dict(seq=seq, **fields), separators=(',', ':')).encode()
+        seq = 0
+    out = sys.stdout.buffer
+    out.write(struct.pack('!II', seq, len(chunk)))
+    out.write(chunk)
+    out.flush()
 
 
 async def serve(accounts, req, credit):
@@ -251,7 +258,7 @@ async def serve(accounts, req, credit):
                 # A consumer that pauses must not block other guilds or searches.
                 await credit.wait()
                 credit.clear()
-                emit(seq, chunk=base64.b64encode(chunk).decode('ascii'))
+                emit(seq, chunk=chunk)
         emit(seq, result=True)
     except InvalidTrim:
         emit(seq, error='trim')
@@ -277,8 +284,10 @@ async def main():
             seq = req['seq']
             if req['op'] in ('cancel', 'next'):
                 if seq in jobs:
-                    task, credit = jobs[seq]
-                    task.cancel() if req['op'] == 'cancel' else credit.set()
+                    if req['op'] == 'cancel':
+                        jobs.pop(seq)[0].cancel()
+                    else:
+                        jobs[seq][1].set()
                 continue
             if len(jobs) >= 32:
                 emit(seq, error='busy')

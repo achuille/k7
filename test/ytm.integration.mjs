@@ -42,3 +42,21 @@ test('a range held longer than the 35 s network deadline resumes without losing 
   assert.deepEqual(await buffer(paused),reference);
   assert.equal(client.jobs.size,0);
 });
+
+test('cancelling a full worker immediately frees its slots for a new listener',{timeout:20000},async t=>{
+  const client = new ProviderClient(fileURLToPath(new URL('provider-fixture.py',import.meta.url)));
+  t.after(()=>client.close());
+  for (let round=0; round<4; round++) {
+    const streams = Array.from({length:32},()=>client.stream({profile:''},
+      {kind:'track',key:'abcdefghijk'},AbortSignal.timeout(20000)));
+    await Promise.all(streams.map(stream=>once(stream,'readable')));
+    await assert.rejects(client.call({op:'ready'}),{code:'K7_SOURCE'});
+    await Promise.all(streams.map(stream=>{
+      const closed = once(stream,'close');
+      stream.destroy();
+      return closed;
+    }));
+    assert.equal(client.jobs.size,0);
+    assert.equal(await client.call({op:'ready'}),'1.7.1');
+  }
+});

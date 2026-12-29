@@ -12,9 +12,9 @@ const clock = `function audioCycleStep() {
     player._stepDispatch();
   }
   if (nextTime < 0 || tick !== audioCycleInterval) return;
-  // Ease back to the deadline by at most 3 ms per packet, even when preparation ran late.
+  // Recover at most 4 ms per packet. Keep the 16 ms floor even after a long stall.
   const sent = performance.now();
-  audioCycleInterval = setTimeout(audioCycleStep, Math.max(FRAME_LENGTH - 3, nextTime - sent));
+  audioCycleInterval = setTimeout(audioCycleStep, Math.max(FRAME_LENGTH - 4, nextTime - sent));
 }
 `;
 for (const path of [createRequire(import.meta.url).resolve('@discordjs/voice'), new URL(import.meta.resolve('@discordjs/voice'))]) {

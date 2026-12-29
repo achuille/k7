@@ -1,13 +1,5 @@
-import {interruptible} from './metadata.js'
+import {timedLookup} from './metadata.js'
 import {scheduler} from 'node:timers/promises'
-
-lookupWithin = (job,ms,lookup) ->
-  timer = setTimeout (-> job.abort new DOMException('Search timed out.','TimeoutError')),ms
-  try await interruptible job.signal, -> lookup job.signal
-  catch err
-    job.abort err
-    throw err
-  finally clearTimeout timer
 
 # Answer superseded interactions promptly, even if a catalog ignores cancellation.
 turns = new Map()
@@ -18,7 +10,7 @@ export complete = (i,uncached,lookup) ->
   previous?.abort()
   turns.set key,turn = new AbortController()
   try
-    await lookupWithin turn,2300,(signal) ->
+    await timedLookup turn,2300,(signal) ->
       if uncached? then await scheduler.wait (if previous or uncached.length<5 then 120 else 45),{signal}
       else await scheduler.yield()
       signal.throwIfAborted()
@@ -61,7 +53,7 @@ export inRequestOrder = (session,lookup,commit,timeout=12000) ->
   refresh = -> session.panel?.update() unless session.current or session.closed
   batch = session.pendingMusic ?= {jobs:new Set()}
   batch.jobs.add job = new AbortController()
-  task = Promise.resolve().then -> lookupWithin job,timeout,lookup
+  task = Promise.resolve().then -> timedLookup job,timeout,lookup
   turn = Promise.allSettled [batch.done,task]
   # Carry only completion to the next request, never a chain of album results.
   batch.done = turn.then(->)

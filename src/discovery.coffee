@@ -1,6 +1,6 @@
 import {setTimeout as wait} from 'node:timers/promises'
 import {LRUCache} from 'lru-cache'
-import {interruptible,readText,upTo} from './metadata.js'
+import {interruptible,readText,timedLookup,upTo} from './metadata.js'
 export fold = (s) -> String(s ? '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
 export isHttps = (u) -> u?.protocol is 'https:' and not (u.username or u.password or u.port)
 export within = (ms,signal) -> if signal then AbortSignal.any([signal,AbortSignal.timeout(ms)]) else AbortSignal.timeout(ms)
@@ -40,8 +40,7 @@ export guarded = (host,signal,request) ->
     limit.strikes++
   await interruptible signal, ->
     try
-      deadline = AbortSignal.timeout PATIENCE
-      result = await interruptible deadline, -> request deadline
+      result = await timedLookup null,PATIENCE,request
       limit.strikes = 0 unless Date.now() < limit.until
       result
     catch err

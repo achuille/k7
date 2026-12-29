@@ -397,21 +397,33 @@ test('a provider ignoring both deadlines cannot keep the search host muted forev
   clearLimits();
   t.after(clearLimits);
   t.mock.timers.enable({apis:['Date','setTimeout'],now:5000});
-  const hard=new AbortController(), listener=new AbortController();
-  t.mock.method(AbortSignal,'timeout',ms=>{
-    assert.equal(ms,12000);
-    return hard.signal;
-  });
+  const listener=new AbortController(),deadlines=[];
   const held=Array.from({length:2},()=>assert.rejects(
-    guarded('unresponsive',listener.signal,()=>new Promise(()=>{})),{name:'AbortError'}));
+    guarded('unresponsive',listener.signal,scope=>{
+      deadlines.push(scope);
+      return new Promise(()=>{});
+    }),{name:'AbortError'}));
   listener.abort();
   await Promise.all(held);
   t.mock.timers.tick(2500);
   assert.equal(searchLimited(),true);
-  hard.abort(new DOMException('timeout','TimeoutError'));
+  t.mock.timers.tick(9499);
+  assert.deepEqual(deadlines.map(s=>s.aborted),[false,false]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(deadlines.map(s=>s.reason.name),['TimeoutError','TimeoutError']);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(searchLimited(),true);
   t.mock.timers.tick(60100);
+  assert.equal(searchLimited(),false);
+});
+
+test('a successful background search releases its hard deadline immediately',async t=>{
+  clearLimits();
+  t.after(clearLimits);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const signal=await guarded('responsive',t.signal,scope=>scope);
+  t.mock.timers.tick(12001);
+  assert.equal(signal.aborted,false);
   assert.equal(searchLimited(),false);
 });
 

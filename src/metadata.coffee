@@ -52,6 +52,18 @@ export interruptible = (signal,work,onAbort) ->
     return await Promise.race [cancelled.promise,action]
   finally listener[Symbol.dispose]()
 
+# A background catalog check may finish after the listener leaves. Only an
+# interactive deadline needs to keep Node alive. Clear both kinds on success.
+export timedLookup = (owner,ms,lookup) ->
+  job = owner or new AbortController()
+  timer = setTimeout (-> job.abort new DOMException('Search timed out.','TimeoutError')),ms
+  timer.unref() unless owner
+  try await interruptible job.signal, -> lookup job.signal
+  catch err
+    job.abort err
+    throw err
+  finally clearTimeout timer
+
 # Share only public metadata. Each listener keeps an independent deadline.
 # Never store voice state, live media streams or a rejected result here.
 pending = new Map()

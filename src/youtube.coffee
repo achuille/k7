@@ -1,6 +1,6 @@
 import {LRUCache} from 'lru-cache'
 import {isHttps, within, fetchJson, MAX_SECONDS} from './discovery.js'
-import {interruptible} from './metadata.js'
+import {interruptible,timedLookup} from './metadata.js'
 
 PREFIX = 96 * 1024
 export videoId = (url) -> /^https:\/\/(?:www|music)\.youtube\.com\/watch\?v=([\w-]{11})$/.exec(url)?[1]
@@ -39,10 +39,9 @@ export class YouTubeResolver
       # Leave two of the six HTTP connections free for actual playback.
       return if speculative and @pending.size>=4
       @pending.set id,job = {controller:new AbortController(),users:0}
-      scope = within 1800,job.controller.signal
-      job.promise = interruptible(scope,=> @lookup id,scope).catch(-> null).then (data) =>
+      job.promise = timedLookup(job.controller,1800,(scope) => @lookup id,scope).catch(-> null).then (data) =>
         @pending.delete id if @pending.get(id) is job
-        return null if scope.aborted or data?.id isnt id
+        return null if job.controller.signal.aborted or data?.id isnt id
         if speculative and not job.users and data.filesize>PREFIX
           request = range data,url,within(1500,job.controller.signal),0,PREFIX
           data.prefix = request.then((r) -> r.arrayBuffer()).then((bytes) -> Buffer.from(bytes) if bytes.byteLength is PREFIX).catch(-> null)

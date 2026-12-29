@@ -15,7 +15,7 @@ export class RecordingMemory
   remember: (key,{url,duration}) ->
     return unless key and PAGE.test(url) and duration > 0
     prior = @entries.peek key
-    return if prior?.url is url
+    return if prior?.url is url and prior.duration is duration
     @entries.set key,{url,duration}
     @later()
   forget: (key) -> @later() if @entries.delete key

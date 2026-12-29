@@ -328,3 +328,34 @@ test('a provider ignoring both deadlines cannot keep the search host muted forev
   t.mock.timers.tick(60100);
   assert.equal(searchLimited(),false);
 });
+
+test('two album rows without individual IDs cannot reuse the same remembered video',async t=>{
+  const audio=new PublicAudio('stub');
+  const url='https://music.apple.com/fr/album/123456789';
+  const tracks=['First','Second'].map(title=>({...record,name:title,title,catalogUrl:url}));
+  const album={kind:'album',name:'Shared page',artist:record.artist,url,tracks,total:3};
+  const pages=[youtube,youtube.replace('aaaaaaaaaaa','bbbbbbbbbbb')];
+  audio.recordings=async item=>[{...item,url:pages[tracks.findIndex(t=>t.title===item.title)]}];
+  audio.openResolved=playing;
+  const heard=[];
+  for(const [index,track] of tracks.entries())
+    heard.push(await text(audio.fromCatalog(track,album,index).openSource(t.signal)));
+  assert.deepEqual(heard,pages);
+  assert.equal(audio.memory.get(url),undefined);
+});
+
+test('a saved source with an incompatible recording length is rechecked against the current edition',async t=>{
+  const audio=new PublicAudio('stub');
+  audio.memory.remember(record.catalogUrl,{url:youtube,duration:150});
+  const replacement=youtube.replace('aaaaaaaaaaa','bbbbbbbbbbb');
+  const urls=[];
+  audio.recordings=async()=>[{...record,url:replacement}];
+  audio.openResolved=(url,signal,describe)=>{
+    urls.push(url);
+    describe({sourcePage:url,duration:url===youtube?150:record.duration});
+    return Readable.from([url]);
+  };
+  assert.equal(await text(audio.fromCatalog(record).openSource(t.signal)),replacement);
+  assert.deepEqual(urls,[replacement]);
+  assert.equal(audio.memory.get(record.catalogUrl).url,replacement);
+});

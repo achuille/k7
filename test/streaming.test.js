@@ -134,3 +134,52 @@ test('two prefetched intros cannot download entire long recordings while paused'
     controller.abort();
   }));
 });
+
+function syntheticWav(seconds){
+  return execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=598:sample_rate=48000:duration='+seconds,
+    '-ac','2','-f','wav','pipe:1']);
+}
+
+test('recovery bypasses a complete HTTP body when the recording itself was cut short',async t=>{
+  const {PublicAudio}=await import('../dist/external.js');
+  const player=new PublicAudio('stub');
+  const item={artist:'Workshop',title:'Resume',name:'Workshop — Resume',duration:2,catalogUrl:'https://music.apple.com/fr/song/201'};
+  const cut=syntheticWav(0.6),full=syntheticWav(2);
+  let attempts=0;
+  player.candidates=async()=>[{...item,url:page}];
+  player.open=async function*(url,signal,describe){
+    assert.equal(url,page);
+    describe({...item,sourcePage:page});
+    yield ++attempts===1?cut:full;
+  };
+  const decode=async track=>{
+    const controller=new AbortController();
+    t.after(()=>controller.abort());
+    return Buffer.concat(await Array.fromAsync(openAudio(track,controller,()=>{}).playStream));
+  };
+  const result=await decode(player.fromCatalog(item));
+  assert.equal(attempts,2);
+  assert.equal(result.length,100*FRAME_BYTES);
+  const reference=await decode({...item,openSource:()=>Readable.from([full])});
+  assert.deepEqual(result,reference);
+  assert.deepEqual(await decode(player.fromCatalog(item)),reference);
+  assert.equal(attempts,2);
+});
+
+test('a recording that never decodes cannot become the preferred source on the next play',async t=>{
+  const {PublicAudio}=await import('../dist/external.js');
+  const player=new PublicAudio('stub');
+  const item={artist:'Workshop',title:'Missing',name:'Missing',duration:2,catalogUrl:'https://music.apple.com/fr/song/202'};
+  const pages=Array.from({length:5},(_,i)=>'https://www.youtube.com/watch?v=abcdefghij'+i);
+  player.recordings=async()=>pages.map(url=>({...item,url}));
+  player.open=async function*(url,signal,describe){
+    describe({...item,sourcePage:url});
+    yield Buffer.from('not an audio recording');
+  };
+  const controller=new AbortController();
+  t.after(()=>controller.abort());
+  const resource=openAudio(player.fromCatalog(item),controller,()=>{});
+  await assert.rejects(Array.fromAsync(resource.playStream),{code:'K7_DECODE'});
+  assert.equal(player.memory.get(item.catalogUrl),undefined);
+  assert.ok(pages.every(url=>!player.replays.has(url)));
+});

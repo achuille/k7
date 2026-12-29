@@ -36,6 +36,9 @@ export class PublicAudio
     @catalogs.unshift(@providerMatches) if @provider
   track: (key,details,open) ->
     source = null
+    invalidate = =>
+      @replays.delete source or key
+      @memory.forget key if source and @memory.get(key)?.url is source
     openSource = (signal,describe,retry=false,rejected) =>
       return @openResolved(source,signal,describe) if source and not retry and (not rejected or rejected.size)
       @replays.delete(source or key) if retry
@@ -43,7 +46,7 @@ export class PublicAudio
         source = data.sourcePage or source
         describe? data
       open signal,capture,retry,rejected
-    {resolving:true,...details,openSource}
+    {resolving:true,...details,openSource,invalidate}
   fromLink: (external,selection) ->
     {url,service} = external
     details = if selection then {...selection,resolving:false} else {external,name:service}
@@ -113,9 +116,10 @@ export class PublicAudio
     throw Object.assign(Error('Search paused.'),code:'K7_SEARCH') if not songs.length and searchLimited()
     songs
   openItem: (queries,item,album,index,signal,describe,retry,rejected=new Set) ->
-    key = item.catalogUrl
+    # A store can omit track IDs and give every row the album's own URL.
+    key = item.catalogUrl unless item.catalogUrl is album?.url
     known = @memory.get key
-    if retry and known
+    if known and (retry or item.duration and Math.abs(known.duration-item.duration)>3)
       @memory.forget key
       known = null
     matched = await releaseTrack(album,index,signal) if album and not (retry or known)

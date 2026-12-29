@@ -72,6 +72,8 @@ decode = (resource) ->
       return if played > start and await completed and expected - played <= tolerance
       throw Object.assign Error('Invalid audio.'),code:(if played then 'K7_SHORT' else 'K7_DECODE')
     catch error
+      # A complete HTTP response can still be an undecodable or incomplete recording.
+      track.invalidate?() if not signal.aborted and error.code in ['K7_DECODE','K7_SHORT','K7_STALL']
       # A first packet can be an undecodable response. Only extend retries
       # when the resolver can exclude a new candidate before any PCM played.
       exhausted = attempt >= 4 or (attempt and (bytes or rejected.size is prior))

@@ -77,7 +77,7 @@ export ytmTrack = (ctx,item,audio) ->
   # Only an uncut public song may substitute the same recording from another source.
   if publicSong and not track.window
     direct = {url:sourcePage,duration,ytm:item}
-    track.openSource = audio.fromCatalog({name,title,artist,duration,catalogUrl:sourcePage,direct}).openSource
+    {openSource:track.openSource,invalidate:track.invalidate} = audio.fromCatalog {name,title,artist,duration,catalogUrl:sourcePage,direct}
   else
     track.openSource = (signal,describe,retry) ->
       return audio.openResolved(sourcePage,signal) if retry and audio and not ctx.profile

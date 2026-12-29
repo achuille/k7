@@ -8,23 +8,7 @@ import {getGlobalDispatcher, setGlobalDispatcher} from 'undici';
 import {commands} from '../dist/commands.js';
 import {provider} from '../dist/provider.js';
 import {RecordingMemory} from '../dist/memory.js';
-
-function isolate(t){
-  const keys=['K7_PYTHON','K7_YTM_TRIMS','K7_MEMORY','K7_YTM_WARM','MUSIC_CATALOG_FILE','DISCORD_TOKEN',
-    'SOUNDCLOUD_CLIENT_ID','SOUNDCLOUD_CLIENT_SECRET'];
-  const env=new Map(keys.map(k=>[k,process.env[k]]));
-  for(const key of keys)delete process.env[key];
-  t.after(()=>{
-    for(const [key,value] of env)if(value===undefined)delete process.env[key];else process.env[key]=value;
-  });
-  const before=new Set(process.listeners('SIGTERM'));
-  return ()=>{
-    const [shutdown]=process.listeners('SIGTERM').filter(fn=>!before.has(fn));
-    assert.ok(shutdown);
-    for(const signal of ['SIGINT','SIGTERM'])process.off(signal,shutdown);
-    return shutdown;
-  };
-}
+import {isolate} from './fixtures/startup.mjs';
 
 test('Home Assistant starts offline, keeps the registered commands and saves recording links on shutdown',async t=>{
   const getStop=isolate(t);
@@ -81,49 +65,4 @@ test('Home Assistant starts offline, keeps the registered commands and saves rec
   assert.equal(leave.mock.callCount(),2);
   assert.equal(close.mock.callCount(),1);
   assert.equal(save.mock.callCount(),1);
-});
-
-test('stopping during login cancels the startup watchdog and ignores late gateway events',async t=>{
-  const getStop=isolate(t);
-  const gate=Promise.withResolvers();
-  t.mock.timers.enable({apis:['setTimeout']});
-  const exit=t.mock.method(process,'exit',()=>{});
-  t.mock.method(Client.prototype,'login',()=>gate.promise);
-  process.env.DISCORD_TOKEN='offline';
-  const {client}=await import('../dist/bot.js?early-stop');
-  const destroy=t.mock.method(client,'destroy');
-  const shutdown=getStop();
-  shutdown();
-  shutdown();
-  await tick();
-  t.mock.timers.tick(60000);
-  const get=t.mock.fn(async()=>[...commands.values()]);
-  client.emit(Events.ClientReady,{guilds:{cache:new Map([['a',{}]])},
-    application:{id:'offline',client:{rest:{get}}}});
-  gate.reject(new Error('Gateway closed during login'));
-  await tick();
-  assert.equal(exit.mock.callCount(),0);
-  assert.equal(get.mock.callCount(),0);
-  assert.equal(destroy.mock.callCount(),1);
-});
-
-test('a failed command sync retries only while the bot is running',async t=>{
-  const getStop=isolate(t);
-  t.mock.timers.enable({apis:['setTimeout']});
-  t.mock.method(Client.prototype,'login',async()=>{});
-  t.mock.method(console,'warn',()=>{});
-  process.env.DISCORD_TOKEN='offline';
-  const {client}=await import('../dist/bot.js?sync-retry');
-  const get=t.mock.fn(async()=>{throw Error('Gateway unavailable');});
-  client.emit(Events.ClientReady,{guilds:{cache:new Map([['a',{}]])},
-    application:{id:'offline',client:{rest:{get}}}});
-  await tick();
-  t.mock.timers.tick(60000);
-  await tick();
-  assert.equal(get.mock.callCount(),2);
-  const stop=getStop();
-  stop();
-  t.mock.timers.tick(60000);
-  await tick();
-  assert.equal(get.mock.callCount(),2);
 });

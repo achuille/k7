@@ -86,6 +86,10 @@ Run `npm run bench` for repeatable offline measurements, or select scenarios wit
 
 The audio timer starts at enqueue and stops at the first audio packet sent to the simulated voice adapter. The queue scenarios move 12 tracks 90 ms apart on two servers. The cache scenario pauses six separate 12 MiB responses near the 8 MiB replay limit and measures the retained buffers. CPU and memory figures cover Node. Provider bytes measure the local pipe. Catalog timings include simulated network delays.
 
+To include Python and FFmpeg on macOS or Linux, install the optional test dependency with `python -m pip install psutil`. After `npm run build`, run `K7_BENCH_SAMPLES=1 python test/bench-processes.py` with the same optional scenarios. The last JSON row gives user and system CPU seconds, peak process counts, Node file descriptors and summed resident memory in MiB. The sampler checks the process tree about every 100 ms. Short peaks can be missed and shared pages can count more than once.
+
+For comparison with 3.5.0, copy `test/bench.mjs`, `test/bench-processes.py` and `test/provider-fixture.py` into a separate checkout of that version before running the benchmark. Install and build each checkout separately. Pool latency samples per version and take the median of each run's resource measurements.
+
 ## Player artwork
 
 To use the cat and headphones on your own bot, set the avatar and app icon to [icon.png](icon.png). The [profile banner](brand/banner.png) and [app cover](brand/cover.png) have separate crops.

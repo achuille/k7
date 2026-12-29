@@ -184,6 +184,29 @@ test('a recording that never decodes cannot become the preferred source on the n
   assert.ok(pages.every(url=>!player.replays.has(url)));
 });
 
+test('a catalog link inside a playlist skips a corrupt recording before the first frame',async t=>{
+  const {PublicAudio}=await import('../dist/external.js');
+  const player=new PublicAudio('stub');
+  const link={service:'Deezer',id:'505',url:'https://www.deezer.com/track/505'};
+  t.mock.method(globalThis,'fetch',async()=>Response.json({
+    id:505,title:'Synthetic',artist:{name:'Example'},duration:2
+  }));
+  const urls=['https://soundcloud.com/demo/corrupt','https://soundcloud.com/demo/working'];
+  const seen=[],wav=syntheticWav(2);
+  player.recordings=async item=>urls.map(url=>({...item,url}));
+  player.openResolved=(url,signal,describe)=>{
+    seen.push(url);
+    describe({sourcePage:url,duration:2});
+    return Readable.from([url===urls[0]?Buffer.from('corrupt'):wav]);
+  };
+  const controller=new AbortController();
+  t.after(()=>controller.abort());
+  const resource=openAudio(player.fromLink(link),controller,()=>{});
+  assert.equal((await Array.fromAsync(resource.playStream)).length,100);
+  assert.deepEqual(seen,urls);
+  assert.equal(player.memory.get(link.url).url,urls[1]);
+});
+
 test('two decoders retry the exact page each started, even for an unpinned search',async t=>{
   const {PublicAudio}=await import('../dist/external.js');
   const player=new PublicAudio('stub');

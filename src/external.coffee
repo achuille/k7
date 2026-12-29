@@ -36,11 +36,12 @@ export class PublicAudio
     @catalogs = [bandcampMatches,soundcloudMatches]
     @catalogs.unshift(@providerMatches) if @provider
   track: (key,details,open) ->
-    standalone = {}
-    invalidate = ({source}=standalone) =>
+    standalone = null
+    invalidate = ({source}=standalone or {}) =>
       @replays.delete source or key
       @memory.forget key if source and @memory.get(key)?.url is source
-    openSource = (signal,describe,retry=false,playback=standalone) =>
+    openSource = (signal,describe,retry=false,playback) =>
+      playback ?= standalone ?= {}
       return @openResolved(playback.source,signal,describe) if playback.source and not retry
       @replays.delete(playback.source or key) if retry
       capture = (data) ->
@@ -51,28 +52,24 @@ export class PublicAudio
   fromLink: (external,selection) ->
     {url,service} = external
     details = if selection then {...selection,resolving:false} else {external,name:service}
-    @track url,{...details,externalUrl:url},(signal,info,retry) =>
-      unless external.id
-        # A suggestion carries its artist, title and length, so another copy can be verified.
-        return @openResolved(url,signal,info) unless @catalogs.length and service not in ['SoundCloud','Bandcamp'] and selection?.artist and selection.title and selection.duration
-        describe = (data) -> info {...data,artist:selection.artist,title:selection.title,name:selection.name}
-        return asStream @openFirst([[((scope,report) => @openResolved url,scope,report),5000],@otherCopies(selection)...],signal,describe),signal
-      item = await catalogSong(external,within(6000,signal)) or throw Error 'Track unavailable.'
-      @fromCatalog(item).openSource signal,info,retry
+    @track url,{...details,externalUrl:url},(signal,info,retry,rejected) =>
+      if external.id
+        item = await catalogSong(external,within(6000,signal)) or throw Error 'Track unavailable.'
+        return asStream @openItem(item,signal,info,retry,rejected),signal
+      # A suggestion carries its artist, title and length, so another copy can be verified.
+      return @openResolved(url,signal,info) unless @catalogs.length and service not in ['SoundCloud','Bandcamp'] and selection?.artist and selection.title and selection.duration
+      describe = (data) -> info {...data,artist:selection.artist,title:selection.title,name:selection.name}
+      direct = (scope,report) => @openResolved url,scope,report
+      asStream @openFirst([[direct,5000],@otherCopies(selection)...],signal,describe),signal
   fromCatalog: (item,album,index) ->
-    title = item.title.replace(/\s*\((?:feat\.?|ft\.?|avec) [^)]*\)$/i,'')
-    names = new Set [item.artist.split(/, | & | feat\. /i)[0],item.artist]
-    [first,rest...] = Array.from names,(a) -> "#{a} — #{title}".slice(0,200)
-    @fromSearch first,rest,item,album,index
-  fromSearch: (q,alternatives=[],item,album,index) ->
+    @track item.catalogUrl,{...item,resolving:false},(signal,info,retry,rejected) =>
+      asStream @openItem(item,signal,info,retry,rejected,album,index),signal
+  fromSearch: (q,alternatives=[]) ->
     name = queryName q
-    details = if item then {...item,resolving:false} else {name}
-    @track item?.catalogUrl or name,details,(signal,info,retry,rejected) =>
-      describe = if item then (d) -> info {...d,artist:item.artist,title:item.title,name:item.name} else info
-      return asStream(@search(name,signal,info,retry),signal) unless item or alternatives.length
-      return asStream @openItem([name,alternatives...],item,album,index,signal,describe,retry,rejected),signal if item
+    @track name,{name},(signal,info,retry) =>
+      return asStream(@search(name,signal,info,retry),signal) unless alternatives.length
       open = (query) => (scope,report) => @search query,scope,report,retry
-      asStream @openFirst(([open(query)] for query in [name,alternatives...]),signal,describe),signal
+      asStream @openFirst(([open(query)] for query in [name,alternatives...]),signal,info),signal
   openFirst: (sources,signal,describe) -> yield from playMatch await raceAudio(signal,sources),describe
   # Independent of the native YouTube search. A hit is a candidate only
   # after the same recording and edition checks as the other catalogs.
@@ -101,7 +98,10 @@ export class PublicAudio
       @openFirst @copies(found[...2]),scope,report
     ),1600]
   # Rank every verified copy of one catalog entry, asking another query only when needed.
-  recordings: (item,queries,signal) ->
+  recordings: (item,signal) ->
+    title = item.title.replace(/\s*\((?:feat\.?|ft\.?|avec) [^)]*\)$/i,'')
+    names = new Set [item.artist.split(/, | & | feat\. /i)[0],item.artist]
+    queries = Array.from names,(a) -> "#{a} — #{title}".slice(0,200).trim()
     found = new Map
     for query in queries
       hits = (await @candidates(query,signal,item)).filter (t) -> catalogMatch(item,t) or albumUpload(item,t)
@@ -117,7 +117,7 @@ export class PublicAudio
     songs = [...found.values()]
     throw Object.assign(Error('Search paused.'),code:'K7_SEARCH') if not songs.length and searchLimited()
     songs
-  openItem: (queries,item,album,index,signal,describe,retry,rejected=new Set) ->
+  openItem: (item,signal,describe,retry,rejected=new Set,album,index) ->
     # A store can omit track IDs and give every row the album's own URL.
     key = item.catalogUrl unless item.catalogUrl is album?.url
     known = @memory.get key
@@ -138,7 +138,7 @@ export class PublicAudio
       sources.push [@openSong.bind(this,song),1400]
     sameItem = {...item,albumArtist:album?.artist}
     candidates = =>
-      songs = (await @recordings sameItem,queries,signal).filter (t) -> not tried.has t.url
+      songs = (await @recordings sameItem,signal).filter (t) -> not tried.has t.url
       exact = songs.filter (t) -> t.tier isnt 0.5
       # Different cuts can only follow the other catalogs, never replace an exact match.
       if exact.length then exact else [null,null,...songs]
@@ -154,7 +154,7 @@ export class PublicAudio
     yield from @openFirst sources,signal,(data) ->
       played = data
       rejected.add data.sourcePage if data.sourcePage
-      describe data
+      describe {...data,artist:item.artist,title:item.title,name:item.name}
     @memory.remember key,{url:played.sourcePage,duration:played.duration} if played?.sourcePage
   pick: (query,signal) ->
     q = queryName query

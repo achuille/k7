@@ -168,3 +168,31 @@ test('one cancelled lookup does not cancel the shared public list for another se
   assert.equal((await keep).tracks[0].name,'One');
   assert.equal(requests,1);
 });
+
+test('filtering a large playlist stops at the last visible choice or the first selected row',async t=>{
+  const root={name:'Long playlist',kind:'playlist',key:'many'};
+  let scanned=0;
+  const rows=Array.from({length:4000},(_,i)=>({...song,get name(){scanned++;return 'Track '+i;}}));
+  t.mock.method(provider,'call',async r=>r.op==='search'?[root]:rows);
+  const values={query:'Long playlist',type:'playlist'};
+  values.query=(await suggestYtm(interaction(values)))[0].value;
+  const choices=await suggestYtm(interaction({...values,item:'TraCk '},'item'));
+  assert.equal(choices.length,25);
+  assert.ok(scanned<=50,'visited '+scanned+' rows and names');
+  scanned=0;
+  const {tracks}=await lookupYtm(interaction({...values,item:'Track 350'}),t.signal);
+  assert.equal(tracks[0].name,'Track 350');
+  assert.ok(scanned<=352);
+});
+
+test('a provider returning a podcast instead of its episodes cannot loop',async t=>{
+  const root={name:'Cyclic podcast',kind:'podcast',key:'cycle'};
+  let calls=0;
+  t.mock.method(provider,'call',async()=>{
+    if(++calls>3) throw Error('Unexpected extra request');
+    return [root];
+  });
+  const i=interaction({query:'Cyclic podcast',type:'podcast',profile:'profile'});
+  await assert.rejects(lookupYtm(i,t.signal),/No YouTube Music results/);
+  assert.equal(calls,2);
+});

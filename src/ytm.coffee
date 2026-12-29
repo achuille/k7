@@ -12,7 +12,9 @@ personal = (mode) -> /^(library_|home$|uploads$)/.test mode
 playable = (row) -> row.kind in ['track','podcast_episode']
 missing = -> Error 'No YouTube Music results.'
 expired = -> Error 'Select a fresh YouTube Music suggestion.'
-matches = (rows,text) -> rows.filter (row) -> row.name.toLowerCase().includes text.toLowerCase()
+matches = (rows,text) ->
+  term = text.toLowerCase()
+  rows.values().filter (row) -> row.name.toLowerCase().includes term
 
 context = ({options,user}) ->
   mode = options.getString('type') or 'track'
@@ -54,11 +56,12 @@ export suggestYtm = (i) ->
     if name is 'item'
       root = target or await choose i,ctx,parent,signal
       rows = matches (await providerRows(ctx,root,signal)),value
-    else rows = await providerRows ctx,target,signal
+    else rows = (await providerRows ctx,target,signal).values()
     signal.throwIfAborted()
-    for row in rows[...25]
+    owner = scope i,ctx,parent
+    for row from rows.take 25
       token = 'ytm:'+crypto.randomUUID()
-      choices.set token,{scope:scope(i,ctx,parent),row}
+      choices.set token,{scope:owner,row}
       duration = if row.duration then ' · '+clock(row.duration) else ''
       {name:clip(row.name.replace(/\s+/g,' ')+duration,100),value:token}
   results or []
@@ -93,10 +96,11 @@ expand = (ctx,root,signal,audio,pick) ->
     throw missing() if pick
     return {tracks:[ytmTrack(ctx,root,audio)]}
   rows = await providerRows ctx,root,signal
-  rows = matches rows,pick if pick
   throw missing() unless rows.length
   if pick or root.kind in ['podcast','shelf'] or ctx.mode is 'releases'
-    return expand {...ctx,mode:rows[0].kind},rows[0],signal,audio
+    row = if pick then matches(rows,pick).next().value else rows[0]
+    throw missing() if not row or row.kind is 'shelf' or root.kind is 'podcast' and not playable row
+    return expand {...ctx,mode:row.kind},row,signal,audio
   throw Error 'Collection exceeds the 200-track limit.' if rows.length>QUEUE_LIMIT
   tracks = rows.map (row) -> ytmTrack ctx,row,audio
   {tracks,collection:{name:root.name,kind:root.kind,total:tracks.length}}

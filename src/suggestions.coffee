@@ -2,7 +2,7 @@ import {LRUCache} from 'lru-cache'
 import {upTo} from './metadata.js'
 import {collectionRequest,identifyExternalLink,librarySearch,pageTitle} from './collections.js'
 import {songMatches,cachedSong,searchCatalog,hasResults} from './catalog-search.js'
-import {complete} from './requests.js'
+import {complete,promptKey} from './requests.js'
 import {albumText,rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
 import {songInfo} from './youtube.js'
@@ -10,16 +10,13 @@ import {clock,clip,hasArtistPrefix} from './views.js'
 import {discover,rememberSuggestion,rankedChoices,trustedSong,isClip,asksForClip} from './discovery.js'
 selections = new LRUCache max:500,ttl:60000
 recent = new LRUCache max:200
-shownSongs = new LRUCache max:500,ttl:60000
-shownAlbums = new LRUCache max:500,ttl:60000
+shown = new LRUCache max:500,ttl:60000
 mixedResults = new LRUCache max:100,ttl:3000
-listener = (i) -> "#{i.guildId}:#{i.user.id}"
-export suggestedSong = (i,q) ->
-  shown = shownSongs.get listener(i)
-  shown.url if shown?.query is q
-export suggestedAlbum = (i,q) ->
-  shown = shownAlbums.get listener(i)
-  shown.url if shown?.query is q
+suggested = (kind) -> (i,q) ->
+  hit = shown.get promptKey(i)
+  hit[kind] if hit?.query is q
+export suggestedSong = suggested 'song'
+export suggestedAlbum = suggested 'album'
 http = /^https?:/i
 export selectedSong = (url) -> selections.get url
 export lastSearch = (guild) -> recent.get(guild)?[0] or ''
@@ -93,14 +90,15 @@ mixedChoices = (q) ->
     rows
   mixedResults.set key,hits
   hits
-exactSong = (q,url) ->
-  if song = cachedSong url
-    {artist,title} = song
-    song.catalogUrl if nameMatch(q,artist,title) is 'both'
+selection = (q,choice) ->
+  return unless http.test choice?.value
+  return {album:choice.value} if /^album /i.test(q) or choice.album and choice.exact
+  if song = cachedSong choice.value
+    {song:song.catalogUrl} if nameMatch(q,song.artist,song.title) is 'both'
 export exactChoice = (q) ->
   return if q.length < 3 or q.length>100 or http.test(q) or /^(album|playlist|artiste?)\s/i.test(q)
-  [top] = await mixedChoices q
-  if top?.album then (top.value if top.exact) else exactSong q,top?.value
+  hit = selection q,(await mixedChoices q)[0]
+  hit?.album or hit?.song
 
 linkChoice = (input) ->
   try
@@ -154,7 +152,7 @@ export suggestions = (guild,value,current = (-> true),mixed=false) ->
   items = if q then [q,...history.filter((t) -> t.toLowerCase().includes(q.toLowerCase()))] else history
   {name,value:name} for name in [...new Set(items)][...9]
 export autocomplete = (i,q,next,resolver) ->
-  key = listener i
+  key = promptKey i
   mixed = i.commandName is 'play'
   [,kind='track',input] = /^(?:(album|playlist|artiste?)\s+)?(.*)$/is.exec q
   if q.length>=2 and input and not http.test(input)
@@ -167,12 +165,8 @@ export autocomplete = (i,q,next,resolver) ->
   if i.commandName in ['artist','album']
     for choice in choices when choice.value.startsWith(i.commandName+' ')
       choice.value = choice.value.slice(i.commandName.length+1)
-  if (/^album /i.test(q) or choices[0]?.album and choices[0].exact) and http.test(choices[0]?.value)
-    shownAlbums.set key,{query:q,url:choices[0].value}
-  else shownAlbums.delete key
-  shownSongs.delete key
-  if song = exactSong q,choices[0]?.value
-    shownSongs.set key,{query:q,url:song}
+  if hit = selection q,choices[0] then shown.set key,{query:q,...hit}
+  else shown.delete key
   if not http.test(q) and not choices[0]?.album and selections.has(choices[0]?.value)
     try resolver?.resolve choices[0].value,true
   i.respond ({name,value:(if next then 'play next '+value else value)} for {name,value} in choices when not next or value.length<=90)

@@ -3,8 +3,9 @@ import {scheduler} from 'node:timers/promises'
 
 # Answer superseded interactions promptly, even if a catalog ignores cancellation.
 turns = new Map()
+export promptKey = ({guildId,user,commandName}) -> "#{guildId}:#{user.id}:#{commandName}"
 export complete = (i,uncached,lookup) ->
-  key = "#{i.guildId}:#{i.user.id}:#{i.commandName}"
+  key = promptKey i
   previous = turns.get key
   previous?.abort()
   turns.set key,turn = new AbortController()

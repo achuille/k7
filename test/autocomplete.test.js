@@ -61,6 +61,18 @@ test('an empty mixed result is retried immediately after a provider recovers',as
   assert.equal(await exactChoice('Studio Zephyr'),'https://www.deezer.com/track/111');
 });
 
+test('one listener switching slash commands keeps the first result of each prompt',async t=>{
+  const albumRequest=listener('album','prompts'), playRequest=listener('play','prompts');
+  t.mock.method(globalThis,'fetch',async()=>response());
+  const query='album Studio Rivière';
+  const [picked]=await autocomplete(albumRequest,query,false);
+  assert.equal(suggestedAlbum(playRequest,query),undefined);
+  await autocomplete(playRequest,'x',false);
+  assert.equal(suggestedAlbum(albumRequest,query),picked.value);
+  await autocomplete(albumRequest,'album x',false);
+  assert.equal(suggestedAlbum(albumRequest,query),undefined);
+});
+
 test('fast catalog replies leave no delayed fallback timers running',async t=>{
   const timers=()=>process.getActiveResourcesInfo().filter(type=>type==='Timeout').length;
   const before=timers();

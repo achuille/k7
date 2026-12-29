@@ -29,14 +29,16 @@ test('YouTube commands register with the right mode and preserve video vs playli
 });
 
 test('autocomplete pins one release and one track without a second search',async t=>{
-  const root={name:'Same album',kind:'album',key:'album2'};
+  const root={name:'Same album',kind:'album',key:'album2',year:2024,count:2};
   const calls=t.mock.method(provider,'call',async r=>{
     if(r.op==='search')return [{...root,key:'album1'},root];
     assert.equal(r.item.key,'album2');
     return [song,other];
   });
   const values={query:'Same album',type:'album'};
-  values.query=(await suggestYtm(interaction(values)))[1].value;
+  const [,choice]=await suggestYtm(interaction(values));
+  assert.equal(choice.name,'Same album  [2024 · 2 tracks]');
+  values.query=choice.value;
   values.item=(await suggestYtm(interaction(values,'item')))[1].value;
   const {tracks}=await lookupYtm(interaction(values),t.signal);
   assert.equal(tracks[0].name,'Two');
@@ -195,4 +197,17 @@ test('a provider returning a podcast instead of its episodes cannot loop',async 
   const i=interaction({query:'Cyclic podcast',type:'podcast',profile:'profile'});
   await assert.rejects(lookupYtm(i,t.signal),/No YouTube Music results/);
   assert.equal(calls,2);
+});
+
+test('an album with no count reuses the visible listing when selected',async t=>{
+  const root={name:'Blue Skies',kind:'album',key:'blue-skies',year:2021,count:0};
+  const calls=t.mock.method(provider,'call',async r=>r.op==='search'?[root]:[song,other]);
+  const values={query:root.name,type:'album'};
+  const [choice]=await suggestYtm(interaction(values));
+  assert.equal(choice.name,'Blue Skies  [2021 · 2 tracks]');
+  values.query=choice.value;
+  const {collection}=await lookupYtm(interaction(values),t.signal);
+  assert.equal(collection.year,2021);
+  assert.equal(collection.total,2);
+  assert.equal(calls.mock.callCount(),2);
 });

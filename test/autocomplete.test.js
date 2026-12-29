@@ -5,7 +5,7 @@ import {autocomplete,exactChoice,suggestedAlbum} from '../dist/suggestions.js';
 import {complete} from '../dist/requests.js';
 
 const listener = (commandName='album',guildId='room') => ({commandName,guildId,user:{id:'me'},respond:rows=>rows});
-const album = {id:101,artist:{name:'Studio'},title:'Rivière',nb_tracks:4,record_type:'album'};
+const album = {id:101,artist:{name:'Studio'},title:'Rivière',release_date:'1997-09-11',nb_tracks:4,record_type:'album'};
 const response = () => Response.json({results:[],data:[album]});
 
 test('only an outstanding interaction retains its 2.3 second deadline',async t=>{
@@ -103,4 +103,29 @@ test('fast catalog replies leave no delayed fallback timers running',async t=>{
   for (let n=0;n<12;n++)
     assert.equal(await exactChoice('Studio Number '+n),'https://www.deezer.com/track/210');
   assert.ok(timers()<=before);
+});
+
+test('a missing release date does not cause repeated failed lookups or hide the count',async t=>{
+  const partial={...album,id:309,title:'Unknown',release_date:null};
+  const fetch=t.mock.method(globalThis,'fetch',async input=>{
+    if(new URL(input).pathname==='/album/309')return new Response(null,{status:503});
+    return Response.json({results:[],data:[partial]});
+  });
+  const i=listener();
+  for(let n=0;n<2;n++){
+    const [hit]=await autocomplete(i,'album Studio Unknown',false);
+    assert.equal(hit.name,'Unknown — Studio  [4 tracks]');
+  }
+  assert.equal(fetch.mock.callCount(),3);
+});
+
+test('pasting an album into play or album shows the same release details',async t=>{
+  const url='https://www.deezer.com/album/332';
+  const fetch=t.mock.method(globalThis,'fetch',async()=>Response.json({...album,id:332,
+    tracks:{data:[{id:1,title:'First',artist:album.artist,duration:123}]}}));
+  for (const cmd of ['play','album']){
+    const [choice]=await autocomplete(listener(cmd),cmd==='play'?url:'album '+url,false);
+    assert.deepEqual(choice,{name:'Album · Rivière — Studio  [1997 · 4 tracks]',value:url});
+  }
+  assert.equal(fetch.mock.callCount(),1);
 });

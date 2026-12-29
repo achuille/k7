@@ -1,3 +1,4 @@
+import {releaseYear} from './albums.js'
 import {LRUCache} from 'lru-cache'
 import {fetchJson,sharedMetadata,within} from './metadata.js'
 import {normalize,plainTitle,primaryArtist,recordingMatch} from './discovery.js'
@@ -17,12 +18,12 @@ api = (text,filter,signal) ->
 ALBUM = /^https:\/\/([a-z\d-]+)\.bandcamp\.com\/album\/[\w%-]{1,180}$/
 export bandcampAlbums = (term,signal) ->
   rows = await sharedMetadata "albums:#{term.toLowerCase()}",signal,(scope) -> api term,'a',scope
-  rows.flatMap ({band_name,name,item_url_path},rank) ->
+  rows.flatMap ({band_name,name,item_url_path,release_date,track_count},rank) ->
     site = ALBUM.exec(item_url_path or '')?[1]
     owner = squash band_name
     # The listener has to name the artist, since any page can reuse an album title.
     return [] unless site and owner and squash(site).includes(owner) and squash(term).includes owner
-    {artist:band_name,title:name,url:item_url_path,rank,apple:false,format:'album'}
+    {artist:band_name,title:name,url:item_url_path,rank,apple:false,format:'album',year:releaseYear(release_date),count:track_count}
 
 export bandcampMatches = (item,signal) ->
   query = "#{primaryArtist item.artist} #{plainTitle item.title}"

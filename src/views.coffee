@@ -1,3 +1,4 @@
+import {albumDetails} from './albums.js'
 import {badge,buttonIcon,cursor,gold,orange,cream} from './theme.js'
 import {hash} from 'node:crypto'
 import {ButtonStyle,ComponentType,escapeMarkdown,hideLinkEmbed,hyperlink,time,userMention} from 'discord.js'
@@ -20,7 +21,6 @@ card = (embed,components) -> {allowedMentions:{parse:[]},components,embeds:[embe
 buttons = (panel,specs...) ->
   components = for [id,text,style=Secondary,disabled=false,key] in specs.filter(Boolean)
     emoji = buttonIcon panel,key
-    style = Secondary if emoji?.id and style isnt Danger
     {type:ComponentType.Button,style,label:text,custom_id:"k7:#{panel.instance}:#{id}",disabled,emoji}
   row components...
 export playerCard = (panel) ->
@@ -59,6 +59,8 @@ export playerCard = (panel) ->
     controls.push buttons(panel,["continue:#{queue[0].id}",clip(action,65),Primary,false,'retry'])
   if t
     lines.push label(t.artist) if t.artist and not hasArtistPrefix(title,t.artist)
+    if t.release
+      lines.push "**Album** · #{label(t.release.name)}  `#{albumDetails(t.release)}`"
     fields.push {name:'Requested by',value:userMention(t.requestedBy),inline:true} if t.requestedBy
     if t.duration and (playing or paused)
       elapsed = Math.min(t.duration,Math.max(0,(resource?.playbackDuration or 0)/1000))
@@ -69,14 +71,14 @@ export playerCard = (panel) ->
     next = queue[0] unless held
     skip = if next then clip('Skip to '+(next.title or next.name),55) else 'Skip · End queue'
     toggle = if paused then ["resume:#{t.id}",'Resume',Success,false,'play'] else ["pause:#{t.id}",'Pause',Primary,not playing,'pause']
-    controls.push buttons(panel,toggle,["skip:#{t.id}:#{next?.id or 'end'}",skip,Secondary,false,'skip'],['stop','Stop',Danger,false,'stop'])
+    controls.push buttons(panel,toggle,["skip:#{t.id}:#{next?.id or 'end'}",skip,Secondary,false,'skip'],['stop','Stop & clear',Danger,false,'stop'])
   waiting = ("#{i+1}. #{trackLabel(song)}" for song,i in upcoming[...3])
   waiting.pop() while waiting.join('\n').length>1024
   group = if retry then 'Skipped' else if held then 'On hold' else 'Up next'
   fields.push {name:"#{group} · #{upcoming.length}",value:waiting.join('\n')} if waiting.length
-  add = if t then ['add','Add to queue',Success,false,'add'] else ['add','Play',Success,false,'play']
-  more = if t then ['next','Play next',Secondary,false,'next'] else ['stop','Leave',Danger,false,'stop']
-  album = ['album',(if t then 'Add album' else 'Play album'),Secondary,false,'album']
+  add = if t then ['add','Add to end',Success,false,'add'] else ['add','Play',Success,false,'play']
+  more = if t then ['next','Add next',Primary,false,'next'] else ['stop','Leave',Danger,false,'stop']
+  album = ['album',(if t then 'Add album' else 'Play album'),Success,false,'album']
   controls.push buttons(panel,add,album,more,['view:queue:0',"Queue · #{queue.length}",Secondary,false,'queue'])
   card {author:{name:state,icon_url:badge(panel,symbol)},color,title:(label(title) if title),url:link(t) or issue?.url,description:lines.join('\n\n') or undefined,fields},controls
 # A confirmation belongs to this exact queue, even when its length stays the same.
@@ -95,17 +97,20 @@ export queueCard = (session,view='queue',index=0,selection) ->
   if prior then nav.push ['view:queue:0','Queue',Secondary,false,'queue']
   else
     nav.push ['view:history:0','History',Secondary,false,'history'] if history.length
-    nav.push ['add','Add',Success,false,'add']
+    nav.push ['add','Add to end',Success,false,'add']
   controls = [buttons(panel,nav...)]
   if items.length
     placeholder = if prior then 'Choose a track to replay' else 'Choose a track to move or remove'
     options = for t,i in items
-      {label:clip("#{start+i+1}. #{t.name}",100),value:t.id,default:t is selected,description:(clock(t.duration) if t.duration)}
+      info = [(clock(t.duration) if t.duration)]
+      if t.release
+        info.push albumDetails(t.release),t.release.name
+      {label:clip("#{start+i+1}. #{t.name}",100),value:t.id,default:t is selected,description:clip(info.filter(Boolean).join(' · '),100) or undefined}
     controls.push row({type:ComponentType.StringSelect,custom_id:"k7:#{panel.instance}:view:#{view}:#{page}:select",placeholder,options})
     key = ":#{page}:#{selected?.id}"
     actions = switch
-      when selected and prior then [["replay#{key}",'Add to queue',Success,false,'add']]
-      when selected then [["promote#{key}",(if selected.batch?.held then 'Retry track' else 'Play next'),Primary,selected is tracks[0] and not selected.batch?.held,(if selected.batch?.held then 'retry' else 'next')],["remove#{key}",'Remove',Danger,false,'remove']]
+      when selected and prior then [["replay#{key}",'Add to end',Success,false,'add']]
+      when selected then [["promote#{key}",(if selected.batch?.held then 'Retry track' else 'Move to front'),Primary,selected is tracks[0] and not selected.batch?.held,(if selected.batch?.held then 'retry' else 'next')],["remove#{key}",'Remove',Danger,false,'remove']]
       when prior then []
       when selection is 'confirm' then [["view:queue:#{page}",'Cancel'],["clear:#{page}:#{queueKey(tracks)}","Clear all #{tracks.length} tracks",Danger,false,'clear']]
       else [tracks.length>1 and ['shuffle','Shuffle',Secondary,false,'shuffle'],["view:queue:#{page}:confirm",'Clear queue',Danger,false,'clear']]

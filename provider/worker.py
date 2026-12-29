@@ -25,9 +25,13 @@ class InvalidTrim(ValueError):
 
 
 class Provider(ytm.YoutubeMusicFreeProvider):
+    def _parse_album(self, album_obj, album_id=None):
+        album = super()._parse_album(album_obj, album_id)
+        album.k7_count = self._parse_playlist_track_count(album_obj) or len(album_obj.get('tracks') or [])
+        return album
+
     async def _attach_album_years(self, tracks):
-        # Discord never displays these years. Avoid a separate metadata
-        # request per album on the playback and autocomplete paths.
+        # Album listings already carry their year. Avoid a lookup per song.
         pass
 
     def _collection_track(self, row, position):
@@ -98,6 +102,10 @@ def item(obj):
     name = f'{artists} — {title}' if artists else title
     data = dict(kind=kind, key=key, title=title, artist=artists, name=name,
                 duration=getattr(obj, 'duration', None))
+    if kind == 'album':
+        data.update(year=obj.year, count=getattr(obj, 'k7_count', None))
+    elif kind == 'track' and (year := getattr(getattr(obj, 'album', None), 'year', None)):
+        data['albumYear'] = year
     if kind == 'track' and key.startswith('catalog-only-'):
         return dict(data, catalogOnly=True)
     if kind in TRACKS:

@@ -1,3 +1,4 @@
+import {albumLabel,fillAlbums} from './albums.js'
 import {LRUCache} from 'lru-cache'
 import {provider} from './provider.js'
 import {collectionRequest,identifyExternalLink} from './collections.js'
@@ -58,11 +59,23 @@ export suggestYtm = (i) ->
     else rows = (await providerRows ctx,target,signal).values()
     signal.throwIfAborted()
     owner = scope i,ctx,parent
-    for row from rows.take 25
+    visible = [...rows.take(25)]
+    if not ctx.profile and visible.some((r) -> r.kind is 'album' and not r.count)
+      remaining = 3
+      await fillAlbums visible,signal,(row,deadline) ->
+        return row unless row.kind is 'album' and not row.count
+        albumCtx = {...ctx,mode:'album'}
+        unless listings.has listKey(albumCtx,row)
+          return row unless remaining
+          remaining--
+        songs = await providerRows albumCtx,row,deadline
+        {...row,count:songs.length,year:row.year or songs[0]?.albumYear}
+    for row in visible
       token = 'ytm:'+crypto.randomUUID()
       choices.set token,{scope:owner,row}
       duration = if row.duration then ' · '+clock(row.duration) else ''
-      {name:clip(row.name.replace(/\s+/g,' ')+duration,100),value:token}
+      label = if row.kind is 'album' then albumLabel(row.name,row) else clip(row.name.replace(/\s+/g,' ')+duration,100)
+      {name:label,value:token}
   results or []
 
 export ytmTrack = (ctx,item,audio) ->
@@ -102,7 +115,12 @@ expand = (ctx,root,signal,audio,pick) ->
     return expand {...ctx,mode:row.kind},row,signal,audio
   checkLength rows.length
   tracks = rows.map (row) -> ytmTrack ctx,row,audio
-  {tracks,collection:{name:root.name,kind:root.kind,total:tracks.length}}
+  collection = {name:root.name,kind:root.kind,total:tracks.length}
+  if root.kind is 'album'
+    collection.title = root.title
+    collection.year = root.year or rows[0].albumYear
+    collection.total = Math.max tracks.length,root.count or 0
+  {tracks,collection}
 
 export lookupYtm = (i,signal,audio) ->
   ctx = context i

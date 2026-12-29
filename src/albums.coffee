@@ -1,12 +1,45 @@
+import {within} from './metadata.js'
 import {normalize, queryFilter} from './discovery.js'
 
 # Keep symbols that are meaningful release names, including when typed alone.
 symbols = {'†':' cross ','✝':' cross ','♡':' heart ','♥':' heart ','∞':' infinity '}
 export albumText = (text) -> normalize text.replace /[†✝♡♥∞]/g,(symbol) -> symbols[symbol]
 
+export releaseYear = (date) -> /(?:^|\s)([12]\d{3})(?=-|\s|$)/.exec(date)?[1]
+
+export albumDetails = ({year,count,clean}) ->
+  year = releaseYear year
+  amount = "#{count} #{if count is 1 then 'track' else 'tracks'}" if Number.isSafeInteger(count) and count>0
+  [year,amount,('Clean' if clean)].filter(Boolean).join ' · '
+
+# Discord autocomplete accepts one plain-text name. Reserve the entire edition
+# suffix before clipping, even if the title alone would use the 100 characters.
+export albumLabel = (name,info) ->
+  detail = albumDetails info
+  suffix = if detail then "  [#{detail}]" else ''
+  name = name.replace(/\s+/g,' ').trim()
+  limit = 100-suffix.length
+  if name.length>limit
+    name = name[...limit-1].replace(/[\uD800-\uDBFF]$/,'').trimEnd()+'…'
+  name+suffix
+
+# Only enrich visible rows. Stop promptly when the user types again, and
+# keep the original label if a catalog is slow or its listing is missing.
+export fillAlbums = (rows,signal,lookup) ->
+  deadline = within 320,signal
+  cursor = 0
+  fill = ->
+    while cursor < rows.length and not deadline.aborted
+      i = cursor++
+      try rows[i] = await lookup rows[i],deadline
+      catch then continue
+    return
+  await Promise.all (fill() for i in [0...Math.min(3,rows.length)])
+  rows
+
 export albumInfo = (row,apple,title) ->
   count = if apple then row.trackCount else row.nb_tracks
-  year = /^(\d{4})-/.exec(row.releaseDate or row.release_date)?[1]
+  year = releaseYear(row.releaseDate or row.release_date)
   format = row.record_type or / - (ep|single)$/i.exec(title)?[1].toLowerCase()
   format ?= if count is 1 then 'single' else 'album'
   {format,year,count,clean:row.collectionExplicitness is 'cleaned'}

@@ -1,10 +1,10 @@
 import {LRUCache} from 'lru-cache'
-import {sharedMetadata,upTo} from './metadata.js'
-import {pageTitle} from './collections.js'
+import {sharedMetadata,upTo,within} from './metadata.js'
+import {pageTitle,collectionRequest,loadCollection,previewAlbum} from './collections.js'
 import {youtubeRequest} from './ytm.js'
-import {songMatches,cachedSong,searchCatalog,hasResults,librarySearch,catalogChoices} from './catalog-search.js'
+import {songMatches,cachedSong,searchCatalog,hasResults,librarySearch,catalogChoices,albumRows} from './catalog-search.js'
 import {complete,promptKey} from './requests.js'
-import {albumText,rankAlbums} from './albums.js'
+import {albumText,albumLabel,fillAlbums,rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
 import {songInfo} from './youtube.js'
 import {clock,clip,hasArtistPrefix} from './views.js'
@@ -28,8 +28,11 @@ export remember = (guild,text) ->
   recent.set guild,[...new Set([value,...(recent.get(guild) or [])])][...8] if value
 songChoices = (songs) -> catalogChoices songs,({title,artist,duration}) ->
   clip("#{title} — #{artist}",89)+' · '+clock(duration)
-albumChoice = (title,artist,url,exact=false) ->
-  {name:clip("Album · #{title} — #{artist}",100),value:url,album:true,exact}
+albumChoice = (hit,exact=false) ->
+  name = "Album · #{hit.albumUrl and hit.album or hit.title}"
+  name += " — #{hit.artist}" if hit.artist
+  info = hit.release or hit
+  {name:albumLabel(name,info),value:hit.albumUrl or hit.url,album:{name,info},exact}
 remaster = /\s*\((?:(?:\d{4} )?remaster(?:ed)?(?: \d{4})?|\d{4} mix)\)$/i
 soundtrack = /\s*\(original (?:game |motion picture )?soundtrack\)(?:\s*[(\[]expanded edition[)\]])?$/i
 # An artist plus a title beats a different artist's song that happens to
@@ -53,7 +56,7 @@ playChoices = (q) ->
   hasAlbum = first?.albumUrl and nameMatch(q,first.artist,first.album) is 'both'
   if first and (not first.album or hasAlbum) and nameMatch(q,first.artist,first.title) is 'both'
     choices = songChoices fast
-    choices.splice 1,0,albumChoice(first.album,first.artist,first.albumUrl) if first.albumUrl
+    choices.splice 1,0,albumChoice(first) if first.albumUrl
     return choices[...9]
   [songs,albums] = await Promise.all [tracks,searchCatalog('album',q,budget,false,true).catch(-> [])]
   if not songs.length and not albums.length and q.trim().split(/\s+/).length>=3
@@ -63,7 +66,7 @@ playChoices = (q) ->
   first = songs[0]
   song = first and nameMatch(q,first.artist,first.title)
   seen = new Set
-  for hit in albums when hit.format isnt 'single' and hit.count isnt 1 and hit.url.length<=100 and not seen.has(hit.key)
+  for hit in albumRows(albums) when hit.format isnt 'single' and hit.count isnt 1 and hit.url.length<=100 and not seen.has(hit.key)
     match = nameMatch q,hit.artist,hit.title
     continue if song is 'both' and albumText(hit.artist) isnt albumText(first.artist)
     related = song is 'both' and albumText(hit.title).includes(albumText(first.title))
@@ -72,10 +75,10 @@ playChoices = (q) ->
     strong = match is 'both' or match is 'title' and albumText(q) isnt albumText(hit.artist)
     wins = strong and (not song or match is 'both' and song isnt 'both')
     index = if wins and seen.size is 1 then 0 else Math.min(choices.length,seen.size+(if song or strong then 0 else 1))
-    choices.splice index,0,albumChoice(hit.title,hit.artist,hit.url,wins)
+    choices.splice index,0,albumChoice(hit,wins)
     break if seen.size is 2
   if not seen.size and song and first.albumUrl
-    choices.splice 1,0,albumChoice(first.album,first.artist,first.albumUrl)
+    choices.splice 1,0,albumChoice(first)
   choices[...9]
 
 # A fast submit can arrive before Discord shows autocomplete. Reuse the same
@@ -103,13 +106,13 @@ linkChoice = (input) ->
   name = title?.replace(/[\r\n\t]+/g,' ') or key
   [{name:clip("#{label} · #{name}",100),value:link.url}]
 
-export suggestions = (guild,value,current = (-> true),mixed=false) ->
+export suggestions = (guild,value,current = (-> true),mixed=false,formatAlbum) ->
   value = value.trim()
   return linkChoice(value) if mixed and /^(?:playlist\s+)?https?:/i.test(value)
   q = clip value,100
   if (m = /^(album|artiste?)\s+(.+)$/i.exec(q)) and not http.test(m[2])
     kind = m[1].toLowerCase().replace(/e$/,'')
-    hits = await librarySearch kind,m[2],AbortSignal.timeout(850)
+    hits = await librarySearch kind,m[2],AbortSignal.timeout(850),formatAlbum
     return hits if hits.length
     return [{name:clip("Search #{kind}s · #{m[2]}",100),value:q}]
   return [] if http.test(q) or /^(album|playlist|artiste?)\s/i.test(q)
@@ -147,7 +150,27 @@ export autocomplete = (i,q,next,resolver) ->
     uncached = input unless warm
   choices = await complete i,uncached,(signal) ->
     return [] if i.commandName in ['artist','album'] and q.trim() is i.commandName
-    suggestions i.guildId,q,(-> not signal.aborted),mixed
+    if http.test(input) and (mixed or kind is 'album')
+      try request = collectionRequest(q)
+      if request?.kind is 'album' or request?.provider in ['apple album','bandcamp']
+        url = request.url or request.value
+        return [] if url.length>100
+        album = await loadCollection request,within(700,signal)
+        return [albumChoice {title:album.name,artist:album.artist,url,year:album.year,count:album.total}]
+    # Deezer search omits release dates. Reuse the same cached listing as
+    # playback and cap the work per keystroke. Never delay a direct submit.
+    labels = new Map()
+    format = (name,info) ->
+      labels.set info.url,{name,info}
+      albumLabel name,info
+    results = await suggestions i.guildId,q,(-> not signal.aborted),mixed,format
+    return results unless labels.size or results.some((row) -> row.album)
+    fillAlbums results.slice(),signal,(choice,deadline) ->
+      release = choice.album or labels.get choice.value
+      return choice unless release
+      {name,info} = release
+      {year,count} = await previewAlbum choice.value,info,deadline
+      {...choice,name:albumLabel(name,{year,count,clean:info.clean})}
   return i.respond([]) unless choices
   if i.commandName in ['artist','album']
     for choice in choices when choice.value.startsWith(i.commandName+' ')

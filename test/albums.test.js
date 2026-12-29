@@ -158,10 +158,10 @@ test('symbolic titles stay distinct and a reissue cannot stand in for the base a
   assert.equal(await first('example band heart',t.signal),undefined);
 });
 
-test('a matching year and title help disambiguate albums without showing a video count as songs',async t=>{
+test('Apple album suggestions separate catalog year and count from the title',async t=>{
   catalogs(t,[],[{artistName:'Bear',collectionName:'Forest',collectionId:79,trackCount:16,releaseDate:'2004-01-03'}]);
   const [choice]=await librarySearch('album','bear forest',t.signal);
-  assert.equal(choice.name,'Forest — Bear · 2004');
+  assert.equal(choice.name,'Forest — Bear  [2004 · 16 tracks]');
 });
 
 test('a late exact album outranks an early partial title from another catalog',async t=>{
@@ -183,4 +183,46 @@ test('a shorter clean release is labelled and its expanded edition stays above u
   assert.match(hits[0].name,/Clean/);
   assert.match(hits[1].name,/Expanded Edition/);
   assert.match(hits[1].name,/15 tracks/);
+});
+
+test('edition details survive long titles and distinguish reissues without guessing a date',async()=>{
+  const {albumLabel}=await import('../dist/albums.js');
+  const {albumRows}=await import('../dist/catalog-search.js');
+  const name=albumLabel('🎧'.repeat(100),{year:'2023-08-03',count:11,clean:true});
+  assert.ok(name.length<=100 && name.isWellFormed());
+  assert.match(name,/…  \[2023 · 11 tracks · Clean\]$/);
+  assert.equal(albumLabel('Blue',{year:'unknown',count:1}),'Blue  [1 track]');
+  const a={key:'blue',apple:true,year:'1999',count:12};
+  const b={...a,year:'2020'};
+  const c={key:'blue',apple:false,count:12};
+  assert.deepEqual(albumRows([a,b,c]).map(r=>r.year),['1999','2020',undefined]);
+  assert.deepEqual(albumRows([c,a]).map(r=>r.year),['1999']);
+});
+
+test('visible albums share bounded lookups, including results below the first two',async t=>{
+  const artist={name:'Twin Birds'};
+  const albums=Array.from({length:6},(_,i)=>({id:71001+i,artist,title:'Summer '+i,nb_tracks:2}));
+  let calls=0,active=0,peak=0;
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);
+    if(url.hostname==='itunes.apple.com') return Response.json({results:[]});
+    if(url.pathname==='/search/album') return Response.json({data:albums});
+    const album=albums.find(a=>url.pathname==='/album/'+a.id);
+    calls++;
+    peak=Math.max(peak,++active);
+    await new Promise(resolve=>setImmediate(resolve));
+    active--;
+    return Response.json({...album,release_date:'2021-10-11',tracks:{data:[
+      {id:123,title:'One',artist,duration:190},{id:124,title:'Two',artist,duration:180}
+    ]}});
+  });
+  const i={guildId:'g',user:{id:'u'},commandName:'album',respond:c=>c};
+  const query='album twin birds summer';
+  const choices=await autocomplete(i,query,false);
+  assert.equal(choices.length,6);
+  assert.ok(choices.every(c=>c.name.endsWith('  [2021 · 2 tracks]')));
+  assert.deepEqual(await autocomplete(i,query,false),choices);
+  assert.equal((await resolveCollection(collectionRequest(choices[4].value),t.signal)).year,'2021');
+  assert.equal(calls,6);
+  assert.ok(peak<=3);
 });

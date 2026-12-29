@@ -19,11 +19,11 @@ Try `/play Jane Remover Revengeseekerz` and choose **Album**. If the song and al
 | `/artist` | Kraftwerk |
 | `/playlist` | A playlist name or a public Spotify, Apple Music, YouTube or SoundCloud link |
 
-To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Play next**. Open **Queue** to move or remove tracks, or **History** to replay one.
+To hear Aphex Twin’s *Xtal* right after Jane Remover’s [*Census Designated*](https://music.apple.com/us/album/census-designated/1703895203?i=1703895346), choose **Add next**. **Add to end** appends a song and **Add album** queues a whole release. Open **Queue** to move or remove tracks, or **History** to replay one.
 
 Paste a YouTube Music link into `/play` to see its title. If the link includes a video and a playlist, `/play` selects the video and `/playlist` selects the list. K7 also opens public `ytmusic_free://` track and playlist links. Append `@0:15-1:30` to a video link to play a cut. Use `@90-` to skip the intro or `@-2m` to stop after two minutes. History keeps the cut.
 
-Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. K7 keeps the displayed song metadata for one minute. If a selected album is unavailable or incomplete, K7 checks the other catalog for the same edition. It keeps the original list if the known tracks don’t match in order.
+Album and artist searches check Apple Music and Deezer in parallel. Use an artist, a partial title or initials, in either order. Try `/album jane remover revenge` or `/album daft punk ram`. Add `deluxe`, `live`, `EP` or `single` to narrow the results. Album suggestions show the year and track count in brackets when available. The player separates these details from the album title. K7 keeps the displayed song metadata for one minute. If a selected album is unavailable or incomplete, K7 checks the other catalog for the same edition. It keeps the original list if the known tracks don’t match in order.
 
 Apple Music and Deezer links supply track lists and metadata. Albums keep disc and track order. Artist links import up to ten distinct songs.
 

@@ -82,7 +82,7 @@ test('one live panel uses one selector and only shows actions for the chosen tra
   const entry=s.queue[4];
   panel.selection=entry.id;
   const actions=panel.payload().components.at(-1).components;
-  assert.deepEqual(actions.map(b=>b.label),['Play next','Remove']);
+  assert.deepEqual(actions.map(b=>b.label),['Move to front','Remove']);
   assert.ok(actions.every(b=>b.custom_id.endsWith(entry.id)));
   s.remove(entry.id);
   assert.ok(!panel.payload().components.at(-1).components.some(b=>b.label==='Remove'));
@@ -250,4 +250,40 @@ test('a removed emoji falls back to native controls without losing the attached 
   assert.equal(posts[1].embeds[0].author.icon_url,undefined);
   assert.equal(posts[1].files[0].name,'art.gif');
   assert.doesNotMatch(posts[1].embeds[0].description,/k7_paw/);
+});
+
+test('album details stay separate from the title through the queue, playback and history',()=>{
+  const s=example();
+  s.queue=[];
+  s.enqueueMany([{name:'One',duration:180},{name:'Two'}],null,false,
+    {kind:'album',name:'Forest',year:'2004',total:16});
+  const option=mode=>queueCard(s,mode).components[1].components[0].options[0];
+  assert.equal(option('queue').description,'3:00 · 2004 · 16 tracks · Forest');
+  s.current=s.queue.shift();
+  const [embed]=s.panel.payload().embeds;
+  assert.equal(embed.title,'One');
+  assert.ok(embed.description.includes('**Album** · Forest  `2004 · 16 tracks`'));
+  s.firstAudioAt=1;
+  s.rememberTrack();
+  assert.equal(option('history').description,'3:00 · 2004 · 16 tracks · Forest');
+});
+
+test('playback and queue buttons keep their action colors with and without application icons',()=>{
+  const s=example();
+  const cache=['pause','skip','stop','add','album','next','queue'].map((key,i)=>({name:'k7_'+key,id:String(i+1)}));
+  s.panel.channel={client:{application:{emojis:{cache}}}};
+  for(const plain of [false,true]){
+    s.panel.plain=plain;
+    const [transport,queue]=s.panel.payload().components.map(r=>r.components);
+    assert.deepEqual(transport.map(b=>b.style),[1,2,4]);
+    assert.equal(transport[2].label,'Stop & clear');
+    assert.match(transport[1].label,/^Skip to /);
+    assert.deepEqual(queue.map(b=>b.label),['Add to end','Add album','Add next','Queue · 200']);
+    assert.deepEqual(queue.map(b=>b.style),[3,3,1,2]);
+    assert.equal(!!transport[0].emoji.id,!plain);
+  }
+  s.player.state.status='paused';
+  const resume=s.panel.payload().components[0].components[0];
+  assert.equal(resume.label,'Resume');
+  assert.equal(resume.style,3);
 });

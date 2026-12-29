@@ -1,5 +1,5 @@
 import {readFileSync} from 'node:fs'
-import {albumText} from './albums.js'
+import {albumText,releaseYear} from './albums.js'
 import {songInfo} from './youtube.js'
 import {librarySearch,searchCatalog,storeUrl,storeTrack,coverArt,lookupDetails,otherCatalog,pendingEdition,equivalent} from './catalog-search.js'
 export {librarySearch}
@@ -9,6 +9,9 @@ import {bandcampPage} from './bandcamp.js'
 import {sameEdition} from './discovery.js'
 cache = new LRUCache max: 24, ttl: 90000
 export {QUEUE_LIMIT}
+# A click returns just the URL. Keep the edition details even if the full
+# track listing has been evicted or doesn't include a date.
+albumEditions = new LRUCache max:500,ttl:3600000
 
 export identifyExternalLink = (input) ->
   u = URL.parse input?.trim()
@@ -111,7 +114,8 @@ export parseSpotify = (html, kind) ->
     cover = (if kind is 'album' then entity else t).visualIdentity?.image?[0]?.url
     item t.subtitle, t.title, "https://open.spotify.com/track/#{id}", t.duration, cover
   return {name: entity?.title, tracks: tracks?[...10], total: undefined} if kind is 'artist'
-  {name: entity?.title, artist:(entity?.subtitle if kind is 'album'), tracks, total: rows?.length}
+  year = releaseYear(entity?.releaseDate?.isoString or entity?.releaseDate or entity?.date?.isoString or entity?.year)
+  {name: entity?.title, artist:(entity?.subtitle if kind is 'album'), year, tracks, total: rows?.length}
 
 export parseApple = (html) ->
   schema = script html, /application\/ld\+json/
@@ -149,13 +153,13 @@ load = ({provider, kind, value, country, url}, signal) ->
       data = await fetchJson "https://api.deezer.com/album/#{value}?limit=#{QUEUE_LIMIT+1}",signal
       tracks = for t in data.tracks?.data or [] when t.title and t.artist?.name and Number.isSafeInteger(t.id)
         storeTrack t,false,storeUrl(false,'track',t.id),data.cover_medium
-      {name:data.title,artist:data.artist?.name,tracks,total:data.nb_tracks}
+      {name:data.title,artist:data.artist?.name,year:releaseYear(data.release_date),tracks,total:data.nb_tracks}
     when 'apple playlist' then parseApple await fetchHtml(value, signal)
     when 'bandcamp'
       {artist, current, trackinfo} = await bandcampPage value, signal
       tracks = for {title, title_link, duration} from trackinfo or [] when title and /^\/track\/[\w%-]+$/.test(title_link)
         {name: title, title, artist, url: new URL(title_link, value).href, duration:(duration if Number.isFinite(duration) and duration > 0)}
-      {name: current?.title, artist, tracks}
+      {name:current?.title,year:releaseYear(current?.release_date or current?.publish_date),artist,tracks}
     when 'extractor'
       args = ['--ignore-config', '--flat-playlist', '--dump-single-json', '--playlist-end', String(QUEUE_LIMIT + 1), '--', value]
       {stdout} = await run 'yt-dlp', args, {signal, maxBuffer: 12 * 1024 * 1024}
@@ -176,21 +180,35 @@ load = ({provider, kind, value, country, url}, signal) ->
       if discs.size is (songs[0]?.discCount or 1) and [...discs.values()].every(Number.isInteger)
         audioCount = [...discs.values()].reduce (sum,n) -> sum+n
         total = audioCount if tracks.length is audioCount
-      {name:rows[0]?.collectionName,artist:rows[0]?.artistName,total,tracks}
+      {name:rows[0]?.collectionName,artist:rows[0]?.artistName,year:releaseYear(rows[0]?.releaseDate),total,tracks}
 
-loadCollection = (request,signal) ->
+export previewAlbum = (url,info,signal) ->
+  saved = albumEditions.get url
+  return saved if saved and (saved.year or not info.year)
+  {year,count} = info
+  unless year and count
+    try
+      album = await loadCollection collectionRequest(url),signal
+      year = album.year or year
+      count = album.total
+    catch then signal.throwIfAborted()
+  albumEditions.set url,{year,count},(if year and count then {} else {ttl:15000})
+  {year,count}
+
+export loadCollection = (request,signal) ->
   keep = ({kind,total,tracks}) -> if kind is 'album' and total > tracks.length then {ttl:10000} else true
   sharedMetadata JSON.stringify(request),signal,((scope) -> readCollection request,scope),cache,keep
 readCollection = (request,signal) ->
-  {name, artist, tracks, total} = await load request, signal
+  {name, artist, tracks, total, year} = await load request, signal
   throw Error 'No public tracks found.' unless tracks?.length
   total = Number(total) or tracks.length
   checkLength Math.max(tracks.length,total)
   kind = request.kind or request.provider.split(' ').at(-1)
+  kind = 'album' if request.provider is 'bandcamp'
   if kind is 'album'
     t.album = name for t in tracks
     artist ?= tracks[0].artist
-  {kind,artist,tracks,total,name:name or 'Collection',url:request.url or request.value}
+  {kind,artist,tracks,total,year,name:name or 'Collection',url:request.url or request.value}
 
 # Accept a complete listing only if the existing songs are a subsequence
 # of the same edition. Never splice individual tracks across catalogs.
@@ -232,12 +250,16 @@ export resolveCollection = (request, signal = AbortSignal.timeout(12000), prefer
     signal.throwIfAborted()
     throw err unless alternate
     return loadCollection collectionRequest(alternate),signal
-  return result unless result.kind is 'album' and result.tracks.length < result.total
+  return result unless result.kind is 'album'
+  unless result.year
+    edition = albumEditions.get(primary.url) or match
+    result = {...result,year:edition.year} if edition?.year and (not edition.count or edition.count is result.total)
+  return result unless result.tracks.length < result.total
   try
     check = within 1400,signal
     if alternate = await counterpart check
       full = await loadCollection collectionRequest(alternate),check
-      return full if completeEdition result,full
+      return {...full,year:full.year or result.year} if completeEdition result,full
   catch then signal.throwIfAborted()
   result
 

@@ -6,7 +6,7 @@ import {searchResumeAt} from './discovery.js'
 import {cancelRequests} from './requests.js'
 import {QUEUE_LIMIT,interruptible,within} from './metadata.js'
 
-HISTORY_KEYS = ['id','name','artist','title','album','cover','sourcePage','externalUrl','permalink','catalogUrl','requestedBy','duration','ytm']
+HISTORY_KEYS = ['id','name','artist','title','album','release','cover','sourcePage','externalUrl','permalink','catalogUrl','requestedBy','duration','ytm']
 held = (entry) -> Boolean entry?.batch?.held
 activeFirst = (a,b) -> held(a) - held(b)
 retryAt = (entry) ->
@@ -233,7 +233,9 @@ export class MusicSession
     if tracks.length > 1
       catalog = Boolean(collection) or tracks.every (t) -> t.externalUrl or (t.artist and t.title and t.catalogUrl)
       batch = {failures:0,catalog}
-    entries = tracks.map (track) -> {...track,batch,notify,id:crypto.randomUUID()}
+    if collection?.kind is 'album'
+      release = {name:collection.title or collection.name,year:collection.year,count:collection.total or tracks.length}
+    entries = tracks.map (track) -> {...track,release:release or track.release,batch,notify,id:crypto.randomUUID()}
     @queue[if next then 'unshift' else 'push'] ...entries
     @queueChanged()
   shuffle: ->

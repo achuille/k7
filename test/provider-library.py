@@ -12,10 +12,16 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'provider'))
 from host import Cache
-from worker import Accounts, Provider, dispatch, search, serve
+from worker import Accounts, Provider, dispatch, item, search, serve
 
 
 class Library(unittest.IsolatedAsyncioTestCase):
+    def test_album_details_from_search(self):
+        p = Provider('test', None, {})
+        album = p._parse_album(dict(browseId='album', title='Forest', year='2004', trackCount='16 songs'))
+        row = item(album)
+        self.assertEqual((row['year'], row['count']), (2004, 16))
+
     async def test_paused_stream_never_starts_an_extra_range(self):
         requests, sent = [], []
         delivered, closed, credit = asyncio.Event(), asyncio.Event(), asyncio.Event()

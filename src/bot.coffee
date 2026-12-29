@@ -1,3 +1,4 @@
+import {albumDetails} from './albums.js'
 import { provider } from './provider.js'
 import { editLibrary, lookupYtm, searchYtm, suggestYtm, youtubeRequest, lookupLink, ytmTrack } from './ytm.js'
 import { prepareDecoder, stopStandby } from './audio.js'
@@ -174,6 +175,10 @@ play = (i,modalNext,albumInput=false) ->
       if collection
         count = if tracks.length < collection.total then "#{tracks.length} of #{collection.total}" else tracks.length
         name = trackLabel name:collection.name,externalUrl:collection.url
+        if collection.kind is 'album'
+          detail = albumDetails {year:collection.year,count:collection.total}
+          partial = if tracks.length < collection.total then " · #{tracks.length} available" else ''
+          return "#{prefix}#{name}  `#{detail}`#{partial}\nFirst · #{trackLabel(first)}"
         return "#{prefix}#{name} · #{count} #{if tracks.length is 1 then 'track' else 'tracks'}\nFirst · #{trackLabel(first)}"
       entry = first.external and [s.current,...s.queue].find((t) -> t?.openSource is first.openSource)
       if entry?.resolving and caption = await pageTitle(first.external).catch(->)
@@ -272,7 +277,7 @@ export handleCommand = (i) ->
       else if entry.catalogUrl and entry.sourcePage and entry.artist and entry.title and entry.duration
         replay = directTrack entry,entry.sourcePage
       else replay = makeTrack(link(entry) or entry.name)
-      ok = s.enqueue {...replay,name:entry.name,requestedBy:i.user.id}
+      ok = s.enqueue {...replay,release:entry.release,name:entry.name,requestedBy:i.user.id}
       panel.show 'player',0,null,(if ok then "#{label} · #{trackLabel(entry)}" else 'Queue full.')
     when 'pause','resume','skip','clear','shuffle'
       if panelAction and action is 'clear'

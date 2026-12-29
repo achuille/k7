@@ -187,7 +187,7 @@ test('Video can be the exact catalog title without turning a clip request into a
 
 test('a same-name song stays first in /play and its album is one selection away',async t=>{
   const {autocomplete,suggestedAlbum,suggestedSong}=await import('../dist/suggestions.js');
-  const row={trackId:1703895346,collectionId:1703895203,trackCount:10,artistName:'Jane Remover',trackName:'Census Designated',
+  const row={trackId:1703895346,collectionId:1703895203,trackCount:10,releaseDate:'2023-10-20',artistName:'Jane Remover',trackName:'Census Designated',
     collectionName:'Census Designated',trackTimeMillis:360512};
   const calls=t.mock.method(globalThis,'fetch',async input=>new URL(input).hostname==='itunes.apple.com'
     ?response({results:[row]}):response({data:[]}));
@@ -195,7 +195,7 @@ test('a same-name song stays first in /play and its album is one selection away'
   const q='Jane Remover Census Designated';
   const hits=await autocomplete(request,q,false);
   assert.equal(hits[0].value,'https://music.apple.com/fr/song/1703895346');
-  assert.match(hits[1]?.name??'',/^Album .*Census Designated/);
+  assert.match(hits[1]?.name??'',/^Album .*Census Designated.*\[2023 · 10 tracks\]$/);
   assert.equal(hits[1].value,'https://music.apple.com/fr/album/1703895203');
   assert.equal(suggestedAlbum(request,q),undefined);
   assert.equal(suggestedSong(request,q),hits[0].value);

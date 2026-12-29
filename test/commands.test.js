@@ -390,16 +390,16 @@ test('album autocomplete, selection and typed submit all enqueue the same ordere
     if(u.pathname==='/search/album') return Response.json({data:[album]});
     assert.equal(u.pathname,'/album/68122');
     const data=['TWICE REMOVED','Psychoboost'].map((title,i)=>({title,artist:album.artist,id:21+i,duration:239}));
-    return Response.json({...album,tracks:{data},nb_tracks:data.length});
+    return Response.json({...album,release_date:'2025-04-04',tracks:{data},nb_tracks:data.length});
   });
   const query='jane remover revenge';
   const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'album'};
   const [choice]=await handleCommand({...base,isAutocomplete:()=>true,options:{getFocused:()=>query},respond:c=>c});
-  assert.equal(choice.name,'Revengeseekerz — Jane Remover');
+  assert.equal(choice.name,'Revengeseekerz — Jane Remover  [2025 · 2 tracks]');
   for(const value of [choice.value,query]){
     const reply=await handleCommand({...base,isAutocomplete:()=>false,isChatInputCommand:()=>true,
       options:{getString:name=>name==='query'?value:null},deferReply:async()=>{},editReply:m=>m});
-    assert.match(reply,/Revengeseekerz.*2 tracks/);
+    assert.match(reply,/Revengeseekerz.*`2025 · 2 tracks`/);
     assert.deepEqual(queue.splice(0).map(t=>t.title),['TWICE REMOVED','Psychoboost']);
   }
 });
@@ -482,7 +482,7 @@ test('/play shows the matching album and accepts both the typed name and the cho
     requests.push(u.hostname+u.pathname);
     if(u.hostname==='itunes.apple.com') return Response.json({results:[]});
     if(u.pathname==='/search/album') return Response.json({data:[album]});
-    if(u.pathname==='/album/722106551') return Response.json({...album,tracks:{data:titles.map((title,i)=>({title,artist:album.artist,id:60+i,duration:times[i]}))}});
+    if(u.pathname==='/album/722106551') return Response.json({...album,release_date:"2025-04-04",tracks:{data:titles.map((title,i)=>({title,artist:album.artist,id:60+i,duration:times[i]}))}});
     return Response.json({data:[],contents:[]});
   });
   const query='Jane Remover Revengeseekerz';
@@ -499,7 +499,7 @@ test('/play shows the matching album and accepts both the typed name and the cho
   await results;
   assert.deepEqual(queue.splice(0).map(t=>t.title),titles);
   const [choice]=await handleCommand({...base,isAutocomplete:()=>true,options:{getFocused:()=>query},respond:c=>c});
-  assert.match(choice.name,/^Album .*Revengeseekerz/);
+  assert.match(choice.name,/^Album .*Revengeseekerz.*\[2025 · 12 tracks\]$/);
   assert.equal(choice.value,'https://www.deezer.com/album/722106551');
   for(const value of [query,choice.value]){
     const reply=await submit(value);

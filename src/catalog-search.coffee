@@ -1,4 +1,4 @@
-import {albumText, albumInfo, rankAlbums} from './albums.js'
+import {albumText, albumInfo, albumLabel, rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
 import {LRUCache} from 'lru-cache'
 import {MAX_SECONDS,fetchJson,interruptible,sharedMetadata,upTo,within} from './metadata.js'
@@ -63,6 +63,7 @@ queryStore = (kind,term,apple,signal) ->
   for row,rank in results or [] when row
     id = if apple then row[{artist:'artistId',album:'collectionId',track:'trackId'}[kind]] else row.id
     continue unless Number.isSafeInteger(id) and id>0
+    continue if kind is 'album' and not apple and row.album and row.duration
     if kind is 'track'
       entry = songData row,apple
       continue unless 0 < entry.duration <= MAX_SECONDS
@@ -70,6 +71,7 @@ queryStore = (kind,term,apple,signal) ->
       # Don't suggest a one-song single as an album.
       if entry.album and Number.isSafeInteger(albumId) and albumId>0 and (row.trackCount or row.album?.nb_tracks)>1 and not / - Single$/i.test(entry.album)
         entry.albumUrl = storeUrl apple,'album',albumId
+        entry.release = albumInfo (if apple then row else row.album),apple,entry.album
     else
       artist = if apple then row.artistName else if kind is 'artist' then row.name else row.artist?.name
       title = if kind is 'album' then (if apple then row.collectionName else row.title)
@@ -177,16 +179,26 @@ export catalogChoices = (rows,label) ->
     break if results.size is 9
   [...results.values()]
 
-export librarySearch = (kind,term,signal) ->
-  catalogChoices (await searchCatalog kind,term,signal),({artist,title,count,year,format,apple,clean}) ->
+# Keep same-name editions separate. Borrow missing metadata only when the
+# other catalog has one unambiguous match for this edition.
+export albumRows = (hits) ->
+  seen = new Set
+  for hit in hits
+    others = hits.filter (other) -> equivalent hit,other
+    if others.length is 1
+      hit = {...hit,year:hit.year or others[0].year,count:hit.count or others[0].count}
+    key = JSON.stringify [hit.key,hit.year,hit.count,!!hit.clean]
+    continue if seen.has key
+    seen.add key
+    {...hit,key}
+
+export librarySearch = (kind,term,signal,formatAlbum=albumLabel) ->
+  hits = await searchCatalog kind,term,signal
+  return catalogChoices(hits,(row) -> row.artist) unless kind is 'album'
+  catalogChoices albumRows(hits),(row) ->
+    {title,artist,format} = row
     title += " - #{if format is 'ep' then 'EP' else 'Single'}" if format in ['single','ep'] and not / - (ep|single)$/i.test(title)
-    name = if title then "#{title} — #{artist}" else artist
-    if kind is 'album'
-      # Apple's collection count may include a booklet or a video.
-      detail = if apple then year else if count then "#{count} #{if count is 1 then 'track' else 'tracks'}"
-      detail = ['Clean',detail].filter(Boolean).join(' · ') if clean
-      name = name[...97-detail.length].toWellFormed()+' · '+detail if detail
-    name
+    formatAlbum "#{title} — #{artist}",row
 
 # Require the same metadata on a second service before linking a failed track.
 export listeningLinks = ({artist,title,duration,url},signal) ->

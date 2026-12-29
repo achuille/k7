@@ -62,7 +62,7 @@ lookup = (q,preferred,requestSignal) ->
   requestSignal.throwIfAborted()
   if request = youtubeRequest(q)
     if request.kind is 'track' and not request.trim
-      link = identifyExternalLink q
+      {link} = request
       return {tracks:[makeTrack(q)]} if findCatalogTrack(link,catalog)
       if (choice = selectedSong link.url)?.artist and choice.title and choice.duration
         return {tracks:[audio.fromCatalog {...choice,externalUrl:link.url,catalogUrl:link.url,direct:{url:link.url,duration:choice.duration}}]}

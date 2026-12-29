@@ -132,14 +132,16 @@ export youtubeRequest = (text) ->
   [,prefix='',url,trim] = parts
   if collection = collectionRequest(prefix+url)
     return unless collection.provider is 'extractor' and collection.value.startsWith('https://www.youtube.com/')
-    return {kind:'playlist',key:new URL(collection.value).searchParams.get('list')}
+    throw Error 'Invalid YouTube trim.' if trim
+    link = {service:'YouTube',url:collection.value}
+    return {link,kind:'playlist',key:new URL(link.url).searchParams.get('list')}
   link = identifyExternalLink url
   return unless link.service.startsWith 'YouTube'
-  {kind:'track',key:new URL(link.url).searchParams.get('v'),trim}
+  {link,kind:'track',key:new URL(link.url).searchParams.get('v'),trim}
 
-export lookupLink = (item,signal,audio) ->
-  ctx = {mode:item.kind,profile:''}
-  root = await provider.call {...ctx,op:'get',item},signal
+export lookupLink = ({kind,key,trim},signal,audio) ->
+  ctx = {mode:kind,profile:''}
+  root = await provider.call {...ctx,op:'get',item:{kind,key,trim}},signal
   expand ctx,root,signal,audio
 
 export searchYtm = (mode,query,signal,audio) ->

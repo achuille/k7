@@ -1,6 +1,7 @@
 import {LRUCache} from 'lru-cache'
 import {sharedMetadata,upTo} from './metadata.js'
-import {collectionRequest,identifyExternalLink,pageTitle} from './collections.js'
+import {pageTitle} from './collections.js'
+import {youtubeRequest} from './ytm.js'
 import {songMatches,cachedSong,searchCatalog,hasResults,librarySearch,catalogChoices} from './catalog-search.js'
 import {complete,promptKey} from './requests.js'
 import {albumText,rankAlbums} from './albums.js'
@@ -91,25 +92,19 @@ export exactChoice = (q) ->
   hit?.album or hit?.song
 
 linkChoice = (input) ->
-  try
-    list = collectionRequest(input)?.value
-    if list?.startsWith('https://www.youtube.com/playlist?list=')
-      return [] if list.length>100
-      link = {service:'YouTube',url:list}
-    else
-      link = identifyExternalLink input
-      return [] unless link.service in ['YouTube','YouTube Music']
-  catch then return []
+  try request = youtubeRequest input
+  return [] unless request and not request.trim and request.link.url.length<=100
+  {link,key,kind} = request
   caption = await pageTitle(link,AbortSignal.timeout(650)).catch(->)
-  label = if list then 'Playlist' else link.service
+  label = if kind is 'playlist' then 'Playlist' else link.service
   title = if caption and caption.artist is caption.title then caption.title else caption?.name
-  name = title?.replace(/[\r\n\t]+/g,' ') or new URL(link.url).searchParams.get(if list then 'list' else 'v')
+  name = title?.replace(/[\r\n\t]+/g,' ') or key
   [{name:clip("#{label} · #{name}",100),value:link.url}]
 
 export suggestions = (guild,value,current = (-> true),mixed=false) ->
-  return [] if /@[\dhms:]*-[\dhms:]*$/i.test(value.trim()) and http.test(value.trim())
-  return linkChoice(value.trim()) if mixed and /^(?:playlist\s+)?https?:/i.test(value.trim())
-  q = clip value.trim(),100
+  value = value.trim()
+  return linkChoice(value) if mixed and /^(?:playlist\s+)?https?:/i.test(value)
+  q = clip value,100
   if (m = /^(album|artiste?)\s+(.+)$/i.exec(q)) and not http.test(m[2])
     kind = m[1].toLowerCase().replace(/e$/,'')
     hits = await librarySearch kind,m[2],AbortSignal.timeout(850)

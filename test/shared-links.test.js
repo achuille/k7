@@ -36,6 +36,19 @@ test('malformed provider identifiers and disguised hosts never trigger a metadat
   assert.equal(fetch.mock.callCount(),0);
 });
 
+test('a time range can never expand to an entire playlist or be dropped from a pasted video',async t=>{
+  const {youtubeRequest}=await import('../dist/ytm.js');
+  const fetch=t.mock.method(globalThis,'fetch',async()=>assert.fail('unexpected request'));
+  const mixed='https://music.youtube.com/watch?v='+id+'&list=PLabc @10-40';
+  assert.equal(youtubeRequest(mixed).trim,'@10-40');
+  assert.deepEqual(await autocomplete(request,mixed,false),[]);
+  for(const input of ['playlist '+mixed,'https://youtube.com/playlist?list=PLabc @10-40']){
+    assert.throws(()=>youtubeRequest(input),/trim/i);
+    assert.deepEqual(await autocomplete(request,input,false),[]);
+  }
+  assert.equal(fetch.mock.callCount(),0);
+});
+
 test('Music Assistant instance IDs and browse prefixes stay out of public playlist URLs',async t=>{
   const instance='ytmusic_free--A2x8sRf0';
   const playlist='https://www.youtube.com/playlist?list=PLabc';

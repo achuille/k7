@@ -1,11 +1,13 @@
 import {Routes} from 'discord.js'
 export class VoiceStatus
   constructor: (@channel,@session) ->
-    @session.connection?.once? 'ready', => @start().catch(->)
+    @session.connection?.once? 'ready', @onReady
+  onReady: => @start().catch(->)
   observe: (status) ->
     return if (status or null) in [@written,@inFlight]
     Object.assign this, enabled:false,foreign:status,written:undefined,inFlight:undefined,timer:clearTimeout(@timer)
   update: ->
+    @session.connection?.off? 'ready',@onReady if @session.closed
     return unless @enabled and (not @timer or @session.closed)
     clearTimeout @timer
     @timer = setTimeout((=> @sync().catch(->)),(if @session.closed then 0 else 200)).unref()

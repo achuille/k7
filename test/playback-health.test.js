@@ -6,7 +6,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {execFileSync} from 'node:child_process';
 import {MusicSession} from '../dist/session.js';
 import {openAudio} from '../dist/audio.js';
-import {VoiceConnectionDisconnectReason as Reason} from '@discordjs/voice';
+import {VoiceConnectionDisconnectReason as Reason,joinVoiceChannel,getVoiceConnection} from '@discordjs/voice';
+import {VoiceStatus} from '../dist/status.js';
 
 class Voice extends EventEmitter {
   state={status:'ready'};
@@ -244,8 +245,28 @@ test('skipping and stopping during a handshake release the waiting voice listene
   await delay(10);
   assert.equal(c.listenerCount('ready'),count+1);
   s.close();
-  assert.equal(c.listenerCount('ready'),count);
+  assert.equal(c.listenerCount('ready'),0);
   assert.equal(s.stats.skipped,1);
+});
+
+test('closing a real voice adapter releases K7 listeners only, even before ready',t=>{
+  for(const manual of [true,false]){
+    const guildId='isolated-'+manual;
+    const destroyed=t.mock.fn(),other=t.mock.fn(),closed=t.mock.fn();
+    const c=joinVoiceChannel({channelId:'local',guildId,adapterCreator:()=>({sendPayload:()=>true,destroy:destroyed})});
+    t.after(()=>{if(c.state.status!=='destroyed') c.destroy(false);});
+    c.on('stateChange',other);
+    const s=new MusicSession(c,'local',closed,()=>status.update());
+    const status=new VoiceStatus({},s);
+    if(manual) s.close(); else c.destroy(false);
+    assert.equal(getVoiceConnection(guildId),undefined);
+    assert.equal(destroyed.mock.callCount(),1);
+    assert.equal(closed.mock.callCount(),1);
+    assert.equal(s.closed,true);
+    assert.deepEqual(c.listeners('stateChange'),[other]);
+    for(const key of ['ready','connecting','signalling','disconnected','destroyed']) assert.equal(c.listenerCount(key),0,key);
+    assert.doesNotThrow(()=>c.emit('error',networkError()));
+  }
 });
 
 test('an initially disconnected voice adapter waits for the session to be attached before joining',async t=>{

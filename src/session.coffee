@@ -26,20 +26,24 @@ problemFor = (track,code) ->
   track.problemCode = code
   track.problem = failureText.get(code) or 'Audio source unavailable'
 RETRY_MS = 45000
+# Late transport errors can outlive a session. No closure over the player.
+ignoreTransportError = ->
 export class MusicSession
   constructor: (@connection, @channelId, @onClose, @changed = ->) ->
     Object.assign this, player: new Mixer(@connection), queue: [], history: [], hasAudience: -> false
     @intros = new Map()
     @stats = {finished:0,recovered:0,skipped:0,failed:0,stalls:0,disconnects:0}
-    @connection.on Voice.Destroyed, @close
-    @connection.on 'stateChange', (before,after) =>
-      return if @closed
-      @stats.disconnects++ if before.status is Voice.Ready and after.status not in [Voice.Ready,Voice.Destroyed]
-      @changed()
-    @connection.on(Voice.Signalling, @watchVoice).on(Voice.Connecting, @watchVoice)
-    @connection.on(Voice.Disconnected, @recoverConnection).on(Voice.Ready, @voiceReady)
-    # The voice library can repair transport errors without tearing down the player.
-    @connection.on 'error', => @watchVoice() unless @connection.state.status is Voice.Ready
+    @voiceEvents =
+      [Voice.Disconnected]: @recoverConnection
+      [Voice.Ready]: @voiceReady
+      stateChange: ({status:before},{status:after}) =>
+        return @close() if after is Voice.Destroyed
+        if after isnt Voice.Ready
+          @stats.disconnects++ if before is Voice.Ready
+          @watchVoice()
+        @changed()
+    @connection.on name,fn for name,fn of @voiceEvents
+    @connection.on 'error',ignoreTransportError
     # Let the caller attach the player panel before rejoin emits stateChange.
     if @connection.state.status is Voice.Disconnected then queueMicrotask @recoverConnection
     else @watchVoice() unless @connection.state.status is Voice.Ready
@@ -345,6 +349,7 @@ export class MusicSession
     return if @closed
     @current?.report? resource.playbackDuration,false,false if (resource = @player?.state?.resource)?.playbackDuration
     Object.assign this, closed: true, current: undefined, pausedForAbsence:undefined
+    @connection.off name,fn for name,fn of @voiceEvents
     cancelRequests this
     @cancelTimers 'voiceTimer','rejoinTimer','idleTimer','retryTimer','introTimer'
     @takeIntro()

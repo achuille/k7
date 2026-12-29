@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import test from 'node:test';
 import { clearLimits, guarded, otherCut, rankSongs, recordingMatch, searchLimited } from '../dist/discovery.js';
 import { PublicAudio } from '../dist/external.js';
@@ -382,6 +383,33 @@ STUB
   assert.equal(await refreshExtractor(root,{env}),version);
   assert.ok(env.PATH.startsWith(root+'/'));
   assert.equal(requests.mock.callCount(),5);
+});
+
+test('shutdown cancels an active extractor installation without changing the working path',{timeout:6000},async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'k7-install-'));
+  const before=process.env.PATH,started=Promise.withResolvers();
+  const watch=({process:child})=>child.once('spawn',()=>{
+    if(child.spawnfile==='python3')started.resolve(child);
+  });
+  subscribe('child_process',watch);
+  t.after(async()=>{
+    unsubscribe('child_process',watch);
+    process.env.PATH=before;
+    await rm(dir,{recursive:true,force:true});
+  });
+  process.env.PATH=dir+':'+before;
+  await writeFile(join(dir,'yt-dlp'),'#!/bin/sh\necho 2026.1.1\n',{mode:0o700});
+  await writeFile(join(dir,'python3'),'#!/bin/sh\nexec sleep 1\n',{mode:0o700});
+  t.mock.method(globalThis,'fetch',async()=>Response.json({info:{version:'2026.2.1'}}));
+  const env={PATH:'original'},controller=new AbortController();
+  const pending=refreshExtractor(dir,{env,signal:controller.signal});
+  const child=await started.promise;
+  const ended=new Promise(resolve=>child.once('close',(_,signal)=>resolve(signal)));
+  controller.abort();
+  assert.equal(await ended,'SIGKILL');
+  assert.equal(await pending,undefined);
+  assert.equal(env.PATH,'original');
+  assert.equal(await refreshExtractor(dir,{env,signal:controller.signal}),undefined);
 });
 
 test('Bandcamp accepts the artist or label page and refuses fan pages', async t => {

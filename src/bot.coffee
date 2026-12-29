@@ -303,24 +303,25 @@ client.on Events.Raw,({t,d}) ->
   s.voiceStatus.observe d.status if t is 'VOICE_CHANNEL_STATUS_UPDATE' and (s = sessions.get(d.guild_id))?.channelId is d.id
 client.on Events.GuildDelete,(guild) -> sessions.get(guild.id)?.close()
 client.on Events.Error,(err) -> console.error 'Discord error.',code(err)
-stopping = false
+lifetime = new AbortController()
+export shutdownSignal = lifetime.signal
 startup = setTimeout (-> process.exit 1),60000
 client.once Events.ClientReady,(ready) ->
-  return if stopping
+  return if shutdownSignal.aborted
   clearTimeout startup
   console.log 'K7 online',ready.guilds.cache.size,'servers'
   console.log 'Invite:',ready.generateInvite(scopes:['bot','applications.commands'],permissions:PermissionFlagsBits.Administrator) unless ready.guilds.cache.size
   sync = -> syncCommands(ready.application).then ((n) -> console.log 'K7 commands updated',n),(err) ->
     console.warn 'Command sync failed',code(err)
-    startup = setTimeout(sync,60000).unref() unless stopping
+    startup = setTimeout(sync,60000).unref() unless shutdownSignal.aborted
   sync()
   if ready.application.emojis
     ready.application.emojis.fetch().then ((items) -> console.log 'K7 icons',items.filter((item) -> item.name.startsWith('k7_')).size),
       (err) -> console.warn 'Using standard controls',code(err)
   warmProvider()
 shutdown = ->
-  return if stopping
-  stopping = true
+  return if shutdownSignal.aborted
+  lifetime.abort()
   clearTimeout startup
   s.close() for s from sessions.values()
   stopStandby()
@@ -330,6 +331,6 @@ shutdown = ->
   client.destroy()
 process.once signal,shutdown for signal in ['SIGINT','SIGTERM']
 client.login(token).catch (err) ->
-  return if stopping
+  return if shutdownSignal.aborted
   console.error 'Discord login failed.',code(err)
   process.exit 1

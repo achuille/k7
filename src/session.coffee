@@ -17,7 +17,6 @@ failureText = new Map [
   ['K7_MATCH','No matching recording']
   ['K7_DURATION','Wrong track length']
   ['K7_SEARCH','Search temporarily limited']
-  ['K7_SOURCE','Audio source unavailable']
   ['K7_SHORT','Incomplete audio']
   ['K7_STALL','Audio stalled']
   ['K7_DECODE','Invalid audio file']
@@ -68,19 +67,20 @@ export class MusicSession
       @firstAudioAt ?= performance.now()
       @prime()
 
-  cancelTimers: (keys...) ->
-    for key in keys when this[key]
-      clearTimeout this[key]
+  # Keep a single deadline per event, including while Discord changes states.
+  later: (key,ms,callback) ->
+    this[key] ?= setTimeout((=>
       this[key] = undefined
+      callback()
+    ),ms).unref()
+  cancelTimers: (keys...) ->
+    this[key] = clearTimeout(this[key]) for key in keys when this[key]
     return
   pauseForAbsence: ->
     return false unless @current and @player.state.status is 'playing'
     @pausedForAbsence = @current if @player.pause()
-  waitForAudience: ->
-    @idleTimer ?= setTimeout((=>
-      @idleTimer = undefined
-      if @hasAudience() then @audienceChanged() else @close()
-    ),120000).unref()
+  waitForAudience: -> @later 'idleTimer',120000,=>
+    if @hasAudience() then @audienceChanged() else @close()
   audienceChanged: ->
     return if @closed
     @emptyRoom = not @hasAudience()
@@ -96,8 +96,7 @@ export class MusicSession
       @advance() unless @current
     @changed()
 
-  # One deadline across all steps of a handshake, even if Discord keeps changing states.
-  watchVoice: => @voiceTimer ?= setTimeout(@close,20000).unref() unless @closed
+  watchVoice: -> @later 'voiceTimer',20000,@close unless @closed
   voiceReady: =>
     @cancelTimers 'voiceTimer','rejoinTimer'
     @rejoins = 0
@@ -109,16 +108,12 @@ export class MusicSession
     return if closeCode in [4014,4021,4022] or @rejoinTimer
     # A rejected gateway payload can leave the connection in Disconnected
     # without another event. Never send a second join during a handshake.
-    @rejoins ?= 0
     return if @rejoins >= 4
-    @rejoins++
+    @rejoins = (@rejoins or 0)+1
     try accepted = @connection.rejoin()
     catch then @close()
     if accepted is false and not @closed and @connection.state.status is Voice.Disconnected and @rejoins < 4
-      @rejoinTimer = setTimeout((=>
-        @rejoinTimer = undefined
-        @recoverConnection()
-      ),1000 * 2**(@rejoins-1)).unref()
+      @later 'rejoinTimer',1000 * 2**(@rejoins-1),@recoverConnection
   # events.once (used by entersState) also rejects on a recoverable 'error'.
   waitForVoice: (signal) ->
     ready = Promise.withResolvers()
@@ -129,7 +124,7 @@ export class MusicSession
   releaseIntro: (entry,consume=false) ->
     return unless intro = @intros.get entry
     @intros.delete entry
-    clearTimeout @introTimer unless @intros.size
+    @cancelTimers 'introTimer' unless @intros.size
     clearTimeout intro.deadline
     @prepared = undefined if @prepared is intro
     if consume then intro else intro.controller.abort()
@@ -175,8 +170,8 @@ export class MusicSession
     defer = displaced and @intros.size < upcoming.length and not resource.complete and @current.duration*1000 > resource.playbackDuration+3000
     if defer
       # Wait for the last move. A skip consumes the chosen stream immediately.
-      clearTimeout @introTimer
-      @introTimer = setTimeout((=> @intros.get(entry)?.playStream.read(0) for entry in @queue[...2]),120).unref()
+      @cancelTimers 'introTimer'
+      @later 'introTimer',120,=> @intros.get(entry)?.playStream.read(0) for entry in @queue[...2]
     for entry in upcoming when not (@intros.has(entry) or failed.has(entry))
       @prefetch entry,defer
     @prepared = @intros.get upcoming[0]
@@ -281,33 +276,24 @@ export class MusicSession
   scheduleRetry: ->
     earliest = @nextRetry()
     return unless Number.isFinite earliest
-    @retryTimer = setTimeout((=>
+    @later 'retryTimer',Math.max(0,earliest-Date.now()),=>
       return if @closed or @current or not @hasAudience()
       # Split out only the due tracks. Keep other failures available for manual retry.
-      groups = new Map()
       now = Date.now()
-      for entry in @queue when retryAt(entry) <= now
-        batch = entry.batch
-        groups.set(batch,{catalog:true,automatic:true,failures:0}) unless groups.has batch
-        entry.batch = groups.get batch
-      if groups.size then @queueChanged() else @scheduleRetry()
-    ),Math.max(0,earliest-Date.now())).unref()
+      due = @queue.filter (entry) -> retryAt(entry) <= now
+      return @scheduleRetry() unless due.length
+      for group from Map.groupBy(due,(entry) -> entry.batch).values()
+        batch = {catalog:true,automatic:true,failures:0}
+        entry.batch = batch for entry in group
+      @queueChanged()
   deferRecording: (track,batch,problem) ->
     # The current track already passed admission, even if the queue just filled.
-    unless batch.retry?.held
-      batch.retry = {held:true,catalog:true,failures:0,automatic:batch.automatic}
     retry = batch.retry
+    retry = batch.retry = {held:true,catalog:true,failures:0,automatic:batch.automatic} unless retry?.held
     retry.failures++
-    track.issue = problem
-    track.retryAt = undefined
-    unless batch.automatic or track.problemCode in ['K7_MATCH','K7_DURATION']
-      track.retryAt = Date.now()+RETRY_MS
-    Object.assign track,batch:retry,id:crypto.randomUUID()
+    delay = Date.now()+RETRY_MS unless batch.automatic or track.problemCode in ['K7_MATCH','K7_DURATION']
+    Object.assign track,batch:retry,id:crypto.randomUUID(),issue:problem,retryAt:delay
     @queue.push track
-    # Give another request a turn during a run of failures, preserving both lists.
-    if batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry
-      @queue.sort (a,b) -> activeFirst(a,b) or (a.batch is batch) - (b.batch is batch)
-      @takeIntro() if @prepared and @prepared.metadata isnt @queue[0]
   finish: (track, outcome, seamless = false, resource = @player?.state?.resource) ->
     return unless track and track is @current
     track.report? resource.playbackDuration,outcome is 'finished',false if resource?.metadata is track and resource.playbackDuration
@@ -324,12 +310,15 @@ export class MusicSession
       notify = not batch.notified
       batch.notified = true
       # A missing recording says nothing about the next item in a catalog list.
-      if batch.catalog or outcome is 'voice'
-        @deferRecording track,batch,problem
-      else if batch.failures >= 3 or (batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry)
-        batch.held = true
-        @queue.sort activeFirst
-        @takeIntro() if @prepared?.metadata.batch is batch
+      deferred = batch.catalog or outcome is 'voice'
+      @deferRecording track,batch,problem if deferred
+      # On repeated failures give another request a turn, preserving both lists.
+      other = batch.failures >= 2 and @queue.some (entry) -> entry.batch isnt batch and not held entry
+      if other or (not deferred and batch.failures >= 3)
+        batch.held = true unless deferred
+        yieldToOthers = (a,b) -> activeFirst(a,b) or (a.batch is batch) - (b.batch is batch)
+        @queue.sort if deferred then yieldToOthers else activeFirst
+        @takeIntro() if @prepared and (held(@queue[0]) or @prepared.metadata isnt @queue[0])
     else
       @rememberTrack()
       @stats[outcome]++

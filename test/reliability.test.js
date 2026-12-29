@@ -426,6 +426,48 @@ test('one guild skipping cannot cancel a shared lookup for another guild',async 
   assert.equal(await remaining,meta);
 });
 
+test('predictions leave room for playback and shutdown cancels every outstanding request',async t=>{
+  const pending=new Map(), first=new AbortController();
+  const y=new YouTubeResolver((id,signal)=>{
+    const reply=Promise.withResolvers();
+    pending.set(id,{...reply,signal});
+    return reply.promise; // A provider can ignore AbortSignal.
+  });
+  t.after(()=>y.close());
+  const url=i=>'https://www.youtube.com/watch?v='+String(i).padStart(11,'0');
+  const guesses=Array.from({length:100},(_,i)=>y.resolve(url(i),true));
+  assert.ok(pending.size>0 && pending.size<=4);
+  const shared=y.resolve(url(0),false,first.signal);
+  assert.equal(guesses[0],shared);
+  const started=Array.from({length:12},(_,i)=>y.resolve(url(100+i),false,t.signal));
+  const id=url(111).slice(-11);
+  pending.get(id).resolve({id});
+  assert.deepEqual(await started.pop(),{id});
+  first.abort();
+  assert.equal(await shared,null);
+  y.close();
+  assert.ok([...pending.values()].every(job=>job.signal.aborted));
+  assert.ok((await Promise.all([...started,...guesses])).every(x=>x==null));
+  assert.equal(t.signal.aborted,false);
+});
+
+test('evicting a speculative intro releases its network stream',async t=>{
+  const y=new YouTubeResolver(async id=>({...meta,id,filesize:200000}));
+  t.after(()=>y.close());
+  const requests=[];
+  t.mock.method(globalThis,'fetch',(url,{signal})=>new Promise((resolve,reject)=>{
+    requests.push(signal);
+    signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+  }));
+  const predictions=[];
+  for(let i=0;i<20;i++) predictions.push(await y.resolve('https://www.youtube.com/watch?v='+String(i).padStart(11,'0'),true));
+  assert.ok(requests.length>0);
+  assert.ok(requests.filter(s=>!s.aborted).length<=8);
+  y.close();
+  assert.ok(requests.every(s=>s.aborted));
+  await Promise.all(predictions.map(row=>row.prefix));
+});
+
 test('unsupported player fields retry once without changing the requested video',async t=>{
   const y=new YouTubeResolver();
   t.after(()=>y.close());

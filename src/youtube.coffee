@@ -24,26 +24,30 @@ player = (videoId, signal) ->
   {id:videoId, title:v.title, uploader:v.author, duration, url:f.url, filesize:Number(f.contentLength)}
 export class YouTubeResolver
   constructor: (@lookup=player) ->
-    @records = new LRUCache max:8,ttl:90000,perf:{now: -> Date.now()+1},ttlResolution:0
+    @pending = new Map
+    @records = new LRUCache max:8,ttl:90000,perf:{now: -> Date.now()+1},ttlResolution:0,dispose:(job) -> job.controller.abort()
   close: ->
-    entry.controller.abort() for entry from @records.values()
+    job.controller.abort() for job from @pending.values()
+    @pending.clear()
     @records.clear()
   invalidate: (data) -> @records.delete data.id if @records.get(data.id)?.value is data
   resolve: (url, speculative=false, signal) ->
     signal?.throwIfAborted()
     return unless id = videoId(url)
-    return job.value if (job = @records.get id)?.value
-    unless job and not job.controller.signal.aborted
-      @records.set id,job = {controller:new AbortController(),users:0}
+    return hit.value if hit = @records.get id
+    unless (job = @pending.get id) and not job.controller.signal.aborted
+      # Leave two of the six HTTP connections free for actual playback.
+      return if speculative and @pending.size>=4
+      @pending.set id,job = {controller:new AbortController(),users:0}
       scope = within 1800,job.controller.signal
-      job.promise = @lookup(id,scope).catch(-> null).then (data) =>
-        if scope.aborted or data?.id isnt id
-          @records.delete id if @records.get(id) is job
-          return null
+      job.promise = interruptible(scope,=> @lookup id,scope).catch(-> null).then (data) =>
+        @pending.delete id if @pending.get(id) is job
+        return null if scope.aborted or data?.id isnt id
         if speculative and not job.users and data.filesize>PREFIX
           request = range data,url,within(1500,job.controller.signal),0,PREFIX
           data.prefix = request.then((r) -> r.arrayBuffer()).then((bytes) -> Buffer.from(bytes) if bytes.byteLength is PREFIX).catch(-> null)
-        job.value = data
+        @records.set id,{value:data,controller:job.controller}
+        data
     if signal
       job.users++
       leave = -> job.controller.abort() unless --job.users

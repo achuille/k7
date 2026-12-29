@@ -86,6 +86,65 @@ test('a late voice event for a previous room cannot close a new session',async t
   assert.equal(calls.filter(c=>c==='closed').length,2);
 });
 
+test('voice departures release listeners locally, preserving live members and the bot', async t=>{
+  const {client}=await offlineBot(t);
+  const member=(id,bot=false)=>({user:{id,username:'Test',avatar:null,discriminator:'0',bot},
+    joined_at:'2025-01-03T00:00:00.000Z',roles:[],flags:0});
+  const previous=client.user;
+  client.user=client.users._add(member('999',true).user);
+  const [a,b]=['100','200'].map(id=>client.guilds._add({id,name:'offline',channels:[],members:[],voice_states:[]}));
+  t.after(()=>{
+    client.user=previous;
+    client.users.cache.clear();
+    for (const guild of [a,b]) client.guilds.cache.delete(guild.id);
+  });
+  const update=(guild,id,channel_id,bot=false)=>client.actions.VoiceStateUpdate.handle({
+    guild_id:guild.id,user_id:id,channel_id,session_id:'x',member:member(id,bot)
+  });
+  for (const guild of [a,b]) {
+    update(guild,'999','111',true);
+    update(guild,'555','222');
+  }
+  update(a,'555',null);
+  update(a,'999',null,true);
+  for (let i=1000;i<2000;++i) {
+    update(a,String(i),'111');
+    update(a,String(i),null);
+  }
+  a.members._add(member('777')); // Interaction outside voice
+  assert.equal(client.sweepers.sweepGuildMembers(client.options.sweepers.guildMembers.filter()),1);
+  assert.equal(a.voiceStates.cache.size,0);
+  assert.deepEqual([...a.members.cache.keys()],['999']);
+  assert.equal(b.voiceStates.cache.get('555').member.user.bot,false);
+  assert.equal(b.voiceStates.cache.get('999').member.user.bot,true);
+  assert.equal(client.users.cache.get('999'),client.user);
+  assert.ok(client.users.cache.size<=128);
+  update(a,'555','333');
+  assert.equal(a.voiceStates.cache.get('555').member.voice.channelId,'333');
+  assert.equal(b.voiceStates.cache.get('555').channelId,'222');
+});
+
+test('Discord messages remain editable and deletable without caching old panels',async t=>{
+  const {client}=await offlineBot(t);
+  const previous=client.user;
+  client.user={id:'999'};
+  const guild=client.guilds._add({id:'100',name:'offline',channels:[]});
+  const channel=client.channels._add({id:'300',name:'test',type:0,guild_id:guild.id},guild);
+  t.after(()=>{client.user=previous;client.channels._remove('300');client.guilds.cache.delete(guild.id);client.users.cache.clear()});
+  const response=async (_, {body})=>({id:'444',channel_id:'300',content:body.content,
+    timestamp:'2025-01-03T00:00:00.000Z',author:{id:'999',username:'K7',bot:true,discriminator:'0'}});
+  t.mock.method(client.rest,'post',response);
+  t.mock.method(client.rest,'patch',response);
+  const remove=t.mock.method(client.rest,'delete',async()=>{});
+  const panel=await channel.send('playing');
+  assert.equal(channel.messages.cache.size,0);
+  const edited=await panel.edit('paused');
+  assert.equal(edited.content,'paused');
+  assert.equal(channel.messages.cache.size,0);
+  await edited.delete();
+  assert.equal(remove.mock.callCount(),1);
+});
+
 test('play takes the title first and never queues a default or a recent track', async t => {
   const [query, position] = commands.get('play').options;
   assert.equal(query.name, 'query');

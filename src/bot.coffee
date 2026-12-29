@@ -1,7 +1,7 @@
 import { provider } from './provider.js'
 import { editLibrary, lookupYtm, searchYtm, suggestYtm, youtubeRequest, lookupLink, ytmTrack } from './ytm.js'
 import { prepareDecoder } from './audio.js'
-import { ChannelType, Client, Events, GatewayIntentBits, PermissionFlagsBits } from 'discord.js'
+import { ChannelType, Client, Events, GatewayIntentBits, Options, PermissionFlagsBits } from 'discord.js'
 import { joinVoiceChannel } from '@discordjs/voice'
 import { songMatches } from './catalog-search.js'
 import { within } from './discovery.js'
@@ -22,7 +22,14 @@ throw Error 'Missing DISCORD_TOKEN.' unless token = DISCORD_TOKEN?.trim()
 catalog = buildCatalog MUSIC_CATALOG_FILE
 audio = new PublicAudio(undefined,provider)
 export sessions = new Map()
-export client = new Client intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildVoiceStates],allowedMentions:{parse:[],repliedUser:false}
+export client = new Client
+  intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildVoiceStates]
+  allowedMentions:{parse:[],repliedUser:false}
+  makeCache:Options.cacheWithLimits MessageManager:0,UserManager:{maxSize:128,keepOverLimit:(u) -> u.id is u.client.user?.id}
+  sweepers:{
+    ...Options.DefaultSweeperSettings
+    guildMembers:{interval:600,filter:-> (m) -> m.id isnt m.client.user?.id and not m.guild.voiceStates.cache.has(m.id)}
+  }
 voiceOf = (i) -> i.guild?.voiceStates.cache.get i.user.id
 warmProvider = ->
   return unless process.env.K7_YTM_WARM and not provider.child
@@ -278,7 +285,11 @@ client.on Events.InteractionCreate,(i) -> handleCommand(i).catch (err) ->
   return if i.isAutocomplete() or i.replied
   i[if i.deferred then 'editReply' else 'reply']('Command failed. Try again.').catch(->)
 client.on Events.VoiceStateUpdate,(before,after) ->
-  return unless before.channelId isnt after.channelId and s = sessions.get after.guild.id
+  {guild,id} = after
+  if not after.channelId and guild.voiceStates?.cache.get(id) is after
+    guild.voiceStates.cache.delete id
+    guild.members.cache.delete id unless id is client.user.id
+  return unless before.channelId isnt after.channelId and s = sessions.get guild.id
   return unless s.channelId in [before.channelId,after.channelId]
   return s.close() if after.id is client.user.id and before.channelId is s.channelId
   s.audienceChanged()

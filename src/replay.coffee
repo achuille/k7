@@ -3,7 +3,7 @@ import {LRUCache} from 'lru-cache'
 maxEntrySize = 8*1024*1024
 block = 64*1024
 export class ReplayCache extends LRUCache
-  constructor: -> super {maxSize:2*maxEntrySize,maxEntrySize,ttl:600000,ttlAutopurge:true}
+  constructor: -> super {max:128,maxSize:2*maxEntrySize,maxEntrySize,ttl:600000,ttlAutopurge:true}
   get: (key,signal,describe) ->
     signal.throwIfAborted()
     return unless item = super key

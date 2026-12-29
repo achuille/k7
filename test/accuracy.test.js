@@ -159,6 +159,20 @@ test('a replay owns only the bytes played, even if a source reuses its larger bu
   assert.equal(cache.calculatedSize,expected.length);
 });
 
+test('very short clips cannot fill the replay cache with unbounded entries and timers',async()=>{
+  const cache=new ReplayCache();
+  for(let i=0;i<256;i++){
+    const key='source-'+i,signal=new AbortController().signal;
+    await buffer(cache.capture(key,[Buffer.alloc(256,i)],signal,{duration:0.02,sourcePage:key}));
+  }
+  assert.equal(cache.size,128);
+  assert.equal(cache.calculatedSize,128*256);
+  const {signal}=new AbortController();
+  assert.equal(cache.get('source-0',signal),undefined);
+  assert.deepEqual(await buffer(cache.get('source-255',signal)),Buffer.alloc(256,255));
+  cache.clear();
+});
+
 test('a known oversized recording never enters the replay cache, even on early EOF',async t=>{
   const cache=new ReplayCache();
   const packet=Buffer.alloc(65536,55);

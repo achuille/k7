@@ -4,15 +4,17 @@ import json
 import logging
 import os
 import re
-import sys
 import sqlite3
 import struct
-from contextlib import aclosing
+import sys
+from contextlib import aclosing, closing
+from itertools import count, islice
 from pathlib import Path
 
 import aiohttp
 import ytmusic_free as ytm
 from music_assistant_models.enums import MediaType
+from host import use_cache
 
 TYPES = ('track', 'album', 'artist', 'playlist', 'podcast')
 TRACKS = ('track', 'podcast_episode')
@@ -57,6 +59,7 @@ class Accounts:
     def __init__(self, session):
         self.session = session
         self.instances = {}
+        self.serial = count()
         path = Path(os.getenv('K7_YTM_CONFIG', '/config/ytmusic.json'))
         self.config = json.loads(path.read_text()) if path.is_file() else {}
 
@@ -69,7 +72,7 @@ class Accounts:
             if not entry or not entry.get('cookie_header'):
                 raise PermissionError
             options.update(entry, auth_type='cookie')
-        p = Provider('ytmusic_free--' + str(len(self.instances)), self.session, options)
+        p = Provider(f'ytmusic_free--{next(self.serial)}', self.session, options)
         p.profile_key = json.dumps([owner, profile])
         await p.handle_async_init()
         if profile and not p._authenticated:
@@ -80,14 +83,12 @@ class Accounts:
         profile = req.get('profile', '')
         key = (req['owner'] if profile else '', profile)
         if key not in self.instances:
-            self.instances[key] = asyncio.create_task(self.load(*key))
-        task = self.instances[key]
-        try:
-            return await asyncio.shield(task)
-        except Exception:
-            if self.instances.get(key) is task:
-                self.instances.pop(key)
-            raise
+            def loaded(task):
+                if task.cancelled() or task.exception():
+                    self.instances.pop(key, None)
+            task = self.instances[key] = asyncio.create_task(self.load(*key))
+            task.add_done_callback(loaded)
+        return await asyncio.shield(self.instances[key])
 
 
 def item(obj):
@@ -112,41 +113,32 @@ def library_trims(p, video=None, key=None):
     path = os.getenv('K7_YTM_TRIMS')
     if not path:
         return {}
-    db = sqlite3.connect(path)
-    try:
-        with db:
-            db.execute('CREATE TABLE IF NOT EXISTS cuts (profile, video, item, PRIMARY KEY(profile,video))')
-            if video:
-                if key and '@' in key:
-                    db.execute('INSERT OR REPLACE INTO cuts VALUES (?,?,?)', (p.profile_key, video, key))
-                else:
-                    db.execute('DELETE FROM cuts WHERE profile=? AND video=?', (p.profile_key, video))
-                return {}
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('CREATE TABLE IF NOT EXISTS cuts (profile, video, item, PRIMARY KEY(profile,video))')
+        if not video:
             return dict(db.execute('SELECT video,item FROM cuts WHERE profile=?', (p.profile_key,)))
-    finally:
-        db.close()
+        if key and '@' in key:
+            db.execute('INSERT OR REPLACE INTO cuts VALUES (?,?,?)', (p.profile_key, video, key))
+        else:
+            db.execute('DELETE FROM cuts WHERE profile=? AND video=?', (p.profile_key, video))
 
 
+@use_cache(60, max_items=None)
 async def library(p, mode):
-    cached = await p.mass.cache.get(mode)
-    if cached is not None:
-        return cached
     if mode == 'home':
-        rows = [dict(kind='shelf', key=row.item_id, name=row.name) for row in await p.recommendations()]
-    elif mode == 'uploads':
-        rows = [item(t) for t in await p.get_playlist_tracks(ytm.UPLOADS_PLAYLIST_ID)]
-    else:
-        kind = mode.removeprefix('library_')
-        if kind not in TYPES:
-            raise ValueError
-        cuts = library_trims(p) if kind == 'track' else {}
-        rows = []
-        async for obj in getattr(p, 'get_library_' + kind + 's')():
-            if key := cuts.get(obj.item_id):
-                _, start, end = ytm._split_track_id(key)
-                obj = p._apply_trim(obj, key, start, end)
-            rows.append(item(obj))
-    await p.mass.cache.set(mode, rows, expiration=60)
+        return [dict(kind='shelf', key=row.item_id, name=row.name) for row in await p.recommendations()]
+    if mode == 'uploads':
+        return [item(t) for t in await p.get_playlist_tracks(ytm.UPLOADS_PLAYLIST_ID)]
+    kind = mode.removeprefix('library_')
+    if kind not in TYPES:
+        raise ValueError
+    cuts = await asyncio.to_thread(library_trims, p) if kind == 'track' else {}
+    rows = []
+    async for obj in getattr(p, 'get_library_' + kind + 's')():
+        if key := cuts.get(obj.item_id):
+            _, start, end = ytm._split_track_id(key)
+            obj = p._apply_trim(obj, key, start, end)
+        rows.append(item(obj))
     return rows
 
 
@@ -155,7 +147,8 @@ async def search(p, mode, query):
         if not p._authenticated:
             raise PermissionError
         rows = await library(p, mode)
-        return [r for r in rows if query.casefold() in r['name'].casefold()][:25]
+        term = query.casefold()
+        return list(islice((r for r in rows if term in r['name'].casefold()), 25)) if term else rows[:25]
     if not query:
         return []
     kind = {'radio': 'track', 'releases': 'artist'}.get(mode, mode)
@@ -226,7 +219,7 @@ async def dispatch(p, req):
     if result:
         if kind == 'track':
             video, _, _ = ytm._split_track_id(key)
-            library_trims(p, video, key if op in ('like', 'add') else None)
+            await asyncio.to_thread(library_trims, p, video, key if op in ('like', 'add') else None)
         await p.mass.cache.clear()
     return result
 

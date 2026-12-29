@@ -1,16 +1,127 @@
 """Private library behaviour with a fake YouTube account, no network."""
+import asyncio
 import os
 import sys
 import tempfile
+import threading
 import unittest
+from functools import partial
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'provider'))
-from worker import Provider, dispatch
+from host import Cache
+from worker import Accounts, Provider, dispatch, search
 
 
 class Library(unittest.IsolatedAsyncioTestCase):
+    async def test_parallel_filters_share_one_library_per_profile(self):
+        async def home(label):
+            await asyncio.sleep(.01)
+            return [SimpleNamespace(item_id=str(n), name=f'{label} № {n}') for n in range(600)]
+
+        one, two = (Provider(key, None, {}) for key in ('one', 'two'))
+        for p in (one, two):
+            p._authenticated = True
+            p.recommendations = AsyncMock(side_effect=partial(home, p.instance_id))
+        rows = await asyncio.gather(*(search(p, 'home', q) for p in (one, two) for q in ['', '№', '№ 57', '№ 3']))
+        self.assertEqual(len(rows[0]), 25)
+        self.assertEqual(rows[2][0]['name'], 'one № 57')
+        self.assertEqual(rows[6][0]['name'], 'two № 57')
+        for p in (one, two):
+            self.assertEqual((await search(p, 'home', '№ 592'))[0]['name'], f'{p.instance_id} № 592')
+            p.recommendations.assert_awaited_once()
+
+    async def test_library_change_during_a_slow_read_does_not_restore_stale_rows(self):
+        p = Provider('test', None, {})
+        p._authenticated = True
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def old():
+            started.set()
+            await release.wait()
+            return [SimpleNamespace(item_id='first', name='Old')]
+
+        p.recommendations = old
+        pending = asyncio.create_task(search(p, 'home', ''))
+        await started.wait()
+        await p.mass.cache.clear()
+        p.recommendations = AsyncMock(return_value=[SimpleNamespace(item_id='second', name='New')])
+        self.assertEqual((await search(p, 'home', ''))[0]['name'], 'New')
+        release.set()
+        self.assertEqual((await pending)[0]['name'], 'Old')
+        self.assertEqual((await search(p, 'home', ''))[0]['name'], 'New')
+
+    async def test_cancelled_loader_releases_the_next_reader_and_its_lock(self):
+        p = Provider('test', None, {})
+        p._authenticated = True
+        started = asyncio.Event()
+
+        async def stalled():
+            started.set()
+            await asyncio.Event().wait()
+
+        p.recommendations = stalled
+        pending = asyncio.create_task(search(p, 'home', ''))
+        await started.wait()
+        p.recommendations = AsyncMock(return_value=[SimpleNamespace(item_id='ok', name='Retry')])
+        other = asyncio.create_task(search(p, 'home', ''))
+        await asyncio.sleep(0)
+        pending.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending
+        self.assertEqual((await asyncio.wait_for(other, 1))[0]['name'], 'Retry')
+        self.assertFalse(p.mass.cache.loads)
+
+    async def test_expired_entries_are_freed_and_updated_keys_stay_recent(self):
+        cache = Cache()
+        await cache.set('large', 'expired', expiration=-1)
+        self.assertIsNone(await cache.get('large'))
+        self.assertNotIn('large', cache.items)
+        for n in range(256):
+            await cache.set(n, n, 60)
+        await cache.set(0, 'changed', 60)
+        await cache.set('new', 1, 60)
+        self.assertEqual(await cache.get(0), 'changed')
+        self.assertIsNone(await cache.get(1))
+
+    async def test_cancelled_sign_in_does_not_poison_the_next_attempt(self):
+        with patch.dict(os.environ, K7_YTM_CONFIG=os.devnull):
+            accounts = Accounts(None)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def failed(*args):
+            started.set()
+            await release.wait()
+            raise PermissionError
+
+        accounts.load = failed
+        pending = asyncio.create_task(accounts.get({}))
+        await started.wait()
+        pending.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await pending
+        release.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        accounts.load = AsyncMock(return_value='second attempt')
+        self.assertEqual(await accounts.get({}), 'second attempt')
+
+    async def test_saved_cut_storage_does_not_block_the_audio_event_loop(self):
+        p = Provider('test', None, {})
+        p._authenticated = True
+        p.get_library_tracks = MagicMock()
+        thread = threading.get_ident()
+
+        def read(_):
+            self.assertNotEqual(thread, threading.get_ident())
+            return {}
+
+        with patch('worker.library_trims', side_effect=read) as storage:
+            await search(p, 'library_track', '')
+            storage.assert_called_once()
+
     async def test_unavailable_rows_keep_their_places(self):
         p = Provider('test', None, {})
         p._ytmusic = Mock()

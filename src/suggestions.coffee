@@ -1,15 +1,15 @@
 import {LRUCache} from 'lru-cache'
 import {scheduler} from 'node:timers/promises'
 import {collectionRequest,identifyExternalLink,librarySearch,pageTitle} from './collections.js'
-import {songMatches,cachedSong,searchCatalog} from './catalog-search.js'
+import {songMatches,cachedSong,searchCatalog,hasResults} from './catalog-search.js'
+import {complete} from './requests.js'
 import {albumText,rankAlbums} from './albums.js'
 import {bandcampAlbums} from './bandcamp-search.js'
 import {songInfo} from './youtube.js'
 import {clock,clip,hasArtistPrefix} from './views.js'
 import {discover,rememberSuggestion,rankedChoices,trustedSong,isClip,asksForClip} from './discovery.js'
-selections = new LRUCache max:500
+selections = new LRUCache max:500,ttl:60000
 recent = new LRUCache max:200
-latest = new Map()
 shownSongs = new LRUCache max:500,ttl:60000
 shownAlbums = new LRUCache max:500,ttl:60000
 mixedResults = new LRUCache max:100,ttl:3000
@@ -88,7 +88,9 @@ playChoices = (q) ->
 mixedChoices = (q) ->
   key = q.toLowerCase()
   return hits if hits = mixedResults.get key
-  hits = playChoices(q).catch(-> [])
+  hits = playChoices(q).catch(-> []).then (rows) ->
+    mixedResults.delete(key) if not rows.length and mixedResults.peek(key) is hits
+    rows
   mixedResults.set key,hits
   hits
 exactSong = (q,url) ->
@@ -153,16 +155,15 @@ export suggestions = (guild,value,current = (-> true),mixed=false) ->
   {name,value:name} for name in [...new Set(items)][...9]
 export autocomplete = (i,q,next,resolver) ->
   key = listener i
-  latest.set key,turn = Symbol()
-  input = q.replace /^(album|playlist|artiste?)\s+/i,''
+  mixed = i.commandName is 'play'
+  [,kind='track',input] = /^(?:(album|playlist|artiste?)\s+)?(.*)$/is.exec q
   if q.length>=2 and input and not http.test(input)
-    await scheduler.wait 120
-  else await scheduler.yield()
-  choices = []
-  if latest.get(key) is turn and not (i.commandName in ['artist','album'] and q.trim() is i.commandName)
-    choices = await suggestions(i.guildId,q,(-> latest.get(key) is turn),i.commandName is 'play').catch(-> [])
-  return i.respond([]) unless latest.get(key) is turn
-  latest.delete key
+    warm = if mixed and kind is 'track' then mixedResults.has(q.toLowerCase()) else hasResults(kind.toLowerCase().replace(/e$/,''),input)
+    delay = (if input.length<5 then 120 else 45) unless warm
+  choices = await complete i,delay,(signal) ->
+    return [] if i.commandName in ['artist','album'] and q.trim() is i.commandName
+    suggestions i.guildId,q,(-> not signal.aborted),mixed
+  return i.respond([]) unless choices
   if i.commandName in ['artist','album']
     for choice in choices when choice.value.startsWith(i.commandName+' ')
       choice.value = choice.value.slice(i.commandName.length+1)

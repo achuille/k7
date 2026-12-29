@@ -1,4 +1,20 @@
 import {interruptible} from './metadata.js'
+import {scheduler} from 'node:timers/promises'
+
+# Answer superseded interactions promptly, even if a catalog ignores cancellation.
+turns = new Map()
+export complete = (i,delay,lookup) ->
+  key = "#{i.guildId}:#{i.user.id}:#{i.commandName}"
+  previous = turns.get key
+  previous?.abort()
+  turns.set key,turn = new AbortController()
+  signal = AbortSignal.any [turn.signal,AbortSignal.timeout(2300)]
+  try
+    if delay then await scheduler.wait (if previous then 120 else delay),{signal}
+    else await scheduler.yield()
+    await interruptible signal, -> lookup signal
+  catch then [] unless turn.signal.aborted
+  finally turns.delete key if turns.get(key) is turn
 
 # Accept Music Assistant's public item identifiers and the bare links people
 # paste into Discord. Only map known formats to the existing HTTPS parser.

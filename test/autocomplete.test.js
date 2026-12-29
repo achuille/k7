@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {setImmediate as tick} from 'node:timers/promises';
+import {autocomplete,exactChoice,suggestedAlbum} from '../dist/suggestions.js';
+
+const listener = (commandName='album',guildId='room') => ({commandName,guildId,user:{id:'me'},respond:rows=>rows});
+const album = {id:101,artist:{name:'Studio'},title:'Rivière',nb_tracks:4,record_type:'album'};
+const response = () => Response.json({results:[],data:[album]});
+
+test('a known release answers on the next turn without a second typing delay or network call',async t=>{
+  const fetch = t.mock.method(globalThis,'fetch',async()=>response());
+  const i = listener();
+  const [first] = await autocomplete(i,'album Studio Rivière',false);
+  assert.equal(first.value,'https://www.deezer.com/album/101');
+  let done = false;
+  const again = autocomplete(i,'album studio riviere',false).then(rows=>{done=true;return rows});
+  await tick();
+  await tick();
+  const immediate = done;
+  assert.deepEqual((await again)[0],first);
+  assert.equal(immediate,true);
+  assert.equal(fetch.mock.callCount(),2);
+});
+
+test('a fresh input releases a stalled autocomplete without losing its new selection',async t=>{
+  const started = Promise.withResolvers(), slow = Promise.withResolvers();
+  const replies = [];
+  const i = {...listener(),respond:rows=>replies.push(rows)};
+  t.mock.method(globalThis,'fetch',async input=>{
+    if (decodeURIComponent(String(input)).includes('Waiting')) {
+      started.resolve();
+      await slow.promise;
+    }
+    return response();
+  });
+  const first = autocomplete(i,'album Waiting Room',false);
+  await started.promise;
+  const second = autocomplete(i,'album Rivière Studio',false);
+  await tick();
+  await tick();
+  const released = replies.length;
+  slow.resolve();
+  await Promise.all([first,second]);
+  assert.equal(released,1);
+  assert.equal(replies.length,2);
+  assert.deepEqual(replies[0],[]);
+  assert.equal(suggestedAlbum(i,'album Rivière Studio'),replies[1][0].value);
+  assert.equal(suggestedAlbum(listener('album','other'),'album Rivière Studio'),undefined);
+});
+
+test('an empty mixed result is retried immediately after a provider recovers',async t=>{
+  let online = false;
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url = new URL(input);
+    const data = online && url.pathname==='/search/track'
+      ? [{artist:{name:'Studio'},title:'Zephyr',id:111,duration:234}] : [];
+    return Response.json({results:[],data});
+  });
+  assert.equal(await exactChoice('Studio Zephyr'),undefined);
+  online = true;
+  assert.equal(await exactChoice('Studio Zephyr'),'https://www.deezer.com/track/111');
+});

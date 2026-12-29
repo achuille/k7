@@ -6,6 +6,8 @@ import {fetchJson, normalize, fitsQuery, within, asksForClip, rankSongs, MAX_SEC
 
 # Retain only catalog metadata and cover art. Construct listening links from validated IDs.
 cache = new LRUCache max:160,ttl:120000
+searchText = (kind,term) -> if kind is 'album' then albumText(term) else normalize(term)
+export hasResults = (kind,term) -> cache.has "#{kind}:#{searchText(kind,term)}"
 pending = new Map()
 tracks = new LRUCache max:500,ttl:60000
 export cachedSong = (url) -> tracks.get url
@@ -91,7 +93,7 @@ ranked = (kind,term,rows) ->
 # the cache later without holding up a good result from the other provider.
 export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
   signal?.throwIfAborted()
-  query = if kind is 'album' then albumText(term) else normalize(term)
+  query = searchText kind,term
   key = fullKey = "#{kind}:#{query}"
   return [] unless query and appleFields[kind]
   if hits = cache.get key

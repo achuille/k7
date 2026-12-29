@@ -177,7 +177,7 @@ play = (i,modalNext,albumInput=false) ->
       if entry?.resolving and caption = await pageTitle(first.external).catch(->)
         s.describe entry,{...caption,resolving:false} if entry.resolving
       prefix+trackLabel(entry or first)
-    remember guild.id,q unless ytm or url q
+    remember guild.id,q unless ytm
     reply i,message,ack
   catch err then reply i,friendlyError(err,cmd),ack
 controls =

@@ -22,6 +22,8 @@ http = /^https?:/i
 export selectedSong = (url) -> selections.get url
 export lastSearch = (guild) -> recent.get(guild)?[0] or ''
 export remember = (guild,text) ->
+  # Recent searches can be shown to everyone, including from the Add modal.
+  return if /https?:|ytmusic_free(?:--[\w-]+)?:|\bytm:/i.test text
   value = clip text.trim(),100
   recent.set guild,[...new Set([value,...(recent.get(guild) or [])])][...8] if value
 songChoices = (songs) -> catalogChoices songs,({title,artist,duration}) ->

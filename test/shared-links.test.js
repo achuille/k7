@@ -2,11 +2,24 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {collectionRequest,identifyExternalLink,pageTitle} from '../dist/collections.js';
 import {parsePlayRequest} from '../dist/requests.js';
-import {autocomplete} from '../dist/suggestions.js';
+import {autocomplete,lastSearch,remember,suggestions} from '../dist/suggestions.js';
 
 const request={guildId:'links',user:{id:'me'},commandName:'play',respond:c=>c};
 const query=text=>parsePlayRequest(text,true).query;
 const id='abcdefghijk';
+
+test('links and private selection handles never become shared recent searches or modal defaults',async()=>{
+  const room='recent-links';
+  remember(room,'Previous search');
+  for(const text of ['https://youtu.be/'+id,'album https://music.apple.com/fr/album/sample/123?si=example',
+    'playlist https://open.spotify.com/playlist/abcdef?si=example','Artist HTTPS://www.deezer.com/artist/123',
+    'playlist ytmusic_free--example://playlist/VLPLabc','ytm:placeholder']){
+    remember(room,text);
+  }
+  assert.equal(lastSearch(room),'Previous search');
+  assert.deepEqual(await suggestions(room,''),[{name:'Previous search',value:'Previous search'}]);
+  assert.equal(lastSearch('another-room'),'');
+});
 
 test('Music Assistant links and bare YouTube links identify one item without search',()=>{
   const music='https://music.youtube.com/watch?v='+id;

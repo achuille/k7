@@ -71,10 +71,9 @@ lookup = (q,preferred,requestSignal) ->
   requestSignal.throwIfAborted()
   if request = youtubeRequest(q)
     if request.kind is 'track' and not request.trim
-      {link} = request
-      return {tracks:[makeTrack(q)]} if findCatalogTrack(link,catalog)
-      if (choice = selectedSong link.url)?.artist and choice.title and choice.duration
-        return {tracks:[directTrack(choice,link.url)]}
+      return {tracks:[makeTrack(q)]} if findCatalogTrack(request.link,catalog)
+      if (choice = selectedSong request.link.url)?.artist and choice.title and choice.duration
+        return {tracks:[directTrack(choice,request.link.url)]}
     try return await lookupLink request,within(8500,requestSignal),audio
     catch err
       requestSignal.throwIfAborted()

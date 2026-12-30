@@ -533,7 +533,10 @@ test('Discord /play sends typed and pasted provider selections through the share
     panel:{channel:{id:'text'},follow(){},show(){},bump(){}},
     playLabel:()=> 'Queued',enqueueMany:items=>queue.push(...items)});
   const song={kind:'track',key:'abcdefghijk',video:'abcdefghijk',name:'Original'};
-  const calls=t.mock.method(provider,'call',async r=>r.op==='get'?{...song,start:15,end:90,key:song.key+'@15-90'}:[song]);
+  const calls=t.mock.method(provider,'call',async r=>{
+    if(r.op!=='get')return [song];
+    return r.item.trim?{...song,start:15,end:90,key:song.key+'@15-90'}:song;
+  });
   const values={type:'track',query:'sample'};
   const base={guild,guildId:guild.id,user:{id:'me'},channel:{id:'text'},channelId:'text',commandName:'play',
     options:{getString:n=>values[n]||null,getFocused:()=>({name:'query',value:values.query})},
@@ -546,7 +549,25 @@ test('Discord /play sends typed and pasted provider selections through the share
   values.query='https://youtu.be/abcdefghijk @15-90';
   assert.match(await handleCommand({...base,commandName:'play'}),/Original/);
   assert.deepEqual(queue.shift().window,{start:15,end:90});
-  assert.equal(calls.mock.callCount(),2);
+  // A full video takes a different path from a cut, including after autocomplete.
+  t.mock.method(globalThis,'fetch',async()=>Response.json({title:'Original',author_name:'Artist'}));
+  values.query='https://youtu.be/abcdefghijk';
+  base.options.getFocused=full=>full?{name:'query',value:values.query}:values.query;
+  const [link]=await handleCommand({...base,isAutocomplete:()=>true,respond:c=>c});
+  assert.equal(link.value,'https://www.youtube.com/watch?v=abcdefghijk');
+  for(const url of [link.value,'https://music.youtube.com/watch?v=abcdefghijk']){
+    values.query=url;
+    assert.match(await handleCommand(base),/Original/);
+    const track=queue.shift();
+    assert.equal(track.ytm.item.key,song.key);
+    assert.equal(track.window,undefined);
+  }
+  assert.equal(calls.mock.callCount(),4);
+  calls.mock.mockImplementation(async()=>{throw Error('offline')});
+  sessions.get(guild.id).describe=Object.assign;
+  values.query='ytmusic_free://track/abcdefghijk';
+  assert.match(await handleCommand(base),/Original/);
+  assert.equal(queue.shift().externalUrl,'https://music.youtube.com/watch?v=abcdefghijk');
 });
 
 test('after idle, typing in voice starts the anonymous worker once without delaying autocomplete',async t=>{

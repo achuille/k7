@@ -103,15 +103,30 @@ export directAudio = (data,target,signal,describe) ->
       clearTimeout timer
       yield prefix
       timer = deadline()
-    r = await range data,target,scope,total,data.filesize
-    for await chunk from r.body
+    # A prefetched stream can outlive several connections. Resume the
+    # same file, requiring another MiB of progress before each further retry.
+    resumeAt = total+1
+    loop
+      r = await range data,target,scope,total,data.filesize
+      try
+        for await chunk from r.body
+          clearTimeout timer
+          scope.throwIfAborted()
+          announce() unless total
+          total += chunk.length
+          throw Error('Oversize audio') if total > data.filesize
+          yield Buffer.from chunk.buffer,chunk.byteOffset,chunk.byteLength
+          timer = deadline()
+        return if total is data.filesize
+        throw Error('Incomplete audio')
+      catch err
+        signal.throwIfAborted()
+        throw err unless r.status is 206 and resumeAt <= total < data.filesize
+        resumeAt = total+1024*1024
       clearTimeout timer
-      scope.throwIfAborted()
-      announce() unless total
-      total += chunk.length
-      yield Buffer.from chunk.buffer,chunk.byteOffset,chunk.byteLength
+      controller.abort()
+      scope = AbortSignal.any [signal,(controller = new AbortController).signal]
       timer = deadline()
-    throw Error('Incomplete audio') unless total is data.filesize
   finally
     clearTimeout timer
     controller.abort()

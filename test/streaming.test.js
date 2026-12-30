@@ -79,6 +79,91 @@ test('an outstanding CDN read still has a deadline',async t=>{
   await pending;
 });
 
+const partial = (start,body) => new Response(body,{status:206,headers:{
+  'content-type':'audio/mp4','content-range':`bytes ${start}-5/6`,'content-length':String(6-start)
+}});
+
+test('a broken partial response continues at the first missing byte without repeating the intro',async t=>{
+  const calls=[],describe=t.mock.fn();
+  t.mock.method(globalThis,'fetch',async (url,{headers,signal})=>{
+    calls.push([url.href,headers.Range,signal]);
+    if(calls.length===2)return partial(3,'def');
+    let first=true;
+    return partial(0,new ReadableStream({pull(out){
+      if(!first)return out.error(new TypeError('connection closed'));
+      first=false;
+      out.enqueue(Buffer.from('abc'));
+    }}));
+  });
+  const data=await Array.fromAsync(directAudio({...metadata},page,t.signal,describe));
+  assert.equal(Buffer.concat(data).toString(),'abcdef');
+  assert.deepEqual(calls.map(([url,range])=>[url,range]),[[metadata.url,'bytes=0-5'],[metadata.url,'bytes=3-5']]);
+  assert.ok(calls.every(([,,signal])=>signal.aborted));
+  assert.equal(describe.mock.callCount(),1);
+});
+
+test('a short response cannot loop on tiny fragments or append overlapping bytes',async t=>{
+  for(const [other,expected] of [[partial(0,'abcdef'),'abc'],[partial(3,'d'),'abcd'],[new Response('abcdef'),'abc']]){
+    const calls=[];
+    const fetch=t.mock.method(globalThis,'fetch',async (_,opts)=>{
+      calls.push(opts.headers.Range);
+      return calls.length===1?partial(0,'abc'):other;
+    });
+    const chunks=[];
+    await assert.rejects(async()=>{for await(const b of directAudio({...metadata},page,t.signal))chunks.push(b)});
+    assert.deepEqual(calls,['bytes=0-5','bytes=3-5']);
+    assert.equal(Buffer.concat(chunks).toString(),expected);
+    fetch.mock.restore();
+  }
+});
+
+test('a long prefetched file can continue after multiple dropped connections with sustained progress',async t=>{
+  const mib=1024*1024, size=2*mib+3, ranges=[];
+  t.mock.method(globalThis,'fetch',async (_,{headers})=>{
+    const start=Number(headers.Range.slice(6).split('-')[0]);
+    ranges.push(start);
+    return new Response(Buffer.alloc(Math.min(mib,size-start),ranges.length),{status:206,headers:{
+      'content-type':'audio/mp4','content-range':`bytes ${start}-${size-1}/${size}`,'content-length':String(size-start)
+    }});
+  });
+  const audio=Buffer.concat(await Array.fromAsync(directAudio({...metadata,filesize:size},page,t.signal)));
+  assert.deepEqual(ranges,[0,mib,2*mib]);
+  assert.equal(audio.length,size);
+  assert.deepEqual([audio[mib-1],audio[mib],audio[2*mib-1],audio[2*mib]],[1,2,2,3]);
+});
+
+test('a stalled tail after a cached intro resumes once with its own deadline',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async (_,{headers,signal})=>{
+    calls.push(headers.Range);
+    if(calls.length===2)return partial(3,'def');
+    return partial(2,new ReadableStream({start(out){
+      out.enqueue(Buffer.from('c'));
+      signal.addEventListener('abort',()=>out.error(signal.reason),{once:true});
+    }}));
+  });
+  const stream=directAudio({...metadata,prefix:Promise.resolve(Buffer.from('ab'))},page,t.signal);
+  assert.equal((await stream.next()).value.toString(),'ab');
+  assert.equal((await stream.next()).value.toString(),'c');
+  const tail=stream.next();
+  await tick();
+  t.mock.timers.tick(4100);
+  assert.equal((await tail).value.toString(),'def');
+  assert.equal((await stream.next()).done,true);
+  assert.deepEqual(calls,['bytes=2-5','bytes=3-5']);
+});
+
+test('stopping after a partial response does not request the tail',async t=>{
+  const ac=new AbortController();
+  const fetch=t.mock.method(globalThis,'fetch',async()=>partial(0,'abc'));
+  const stream=directAudio({...metadata},page,ac.signal);
+  assert.equal((await stream.next()).value.toString(),'abc');
+  ac.abort();
+  await assert.rejects(stream.next(),{name:'AbortError'});
+  assert.equal(fetch.mock.callCount(),1);
+});
+
 test('a missing catalog recording does not launch a decoder',async t=>{
   const children = [];
   const spawn = channel('child_process');

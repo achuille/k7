@@ -3555,6 +3555,22 @@ class YoutubeMusicFreeProvider(MusicProvider):
             podcast_id or episode_obj.get("playlistId") or "unknown",
         )
 
+    async def _fetch_playlist_obj(self, key: str, *, preview: bool = False) -> dict:
+        # A link requests the title, then the tracks. Even limit=1 can return
+        # the entire first page. Keep at most one complete public page for that handoff.
+        eligible = not self._authenticated and key.startswith("PL")
+        if eligible and not preview:
+            page = await self.mass.cache.get("public_playlist_page")
+            if page and page.get("id") == key:
+                await self.mass.cache.delete("public_playlist_page")
+                return page
+        page = await asyncio.to_thread(self._ytmusic.get_playlist, key, limit=1 if preview else None)
+        if eligible and preview and page and page.get("id") == key and page.get("privacy") == "PUBLIC":
+            size = len(page.get("tracks") or [])
+            if size and size == page.get("trackCount"):
+                await self.mass.cache.set("public_playlist_page", page, expiration=5)
+        return page
+
     @use_cache(
         PLAYLIST_TRACKS_CACHE_TTL,
         allow_expired_cache=True,
@@ -3567,9 +3583,7 @@ class YoutubeMusicFreeProvider(MusicProvider):
                 raise MediaNotFoundError(f"Playlist {prov_playlist_id} not found")
             return self._uploads_playlist()
         try:
-            playlist_obj = await asyncio.to_thread(
-                self._ytmusic.get_playlist, prov_playlist_id, limit=1
-            )
+            playlist_obj = await self._fetch_playlist_obj(prov_playlist_id, preview=True)
             if not playlist_obj:
                 raise MediaNotFoundError(f"Playlist {prov_playlist_id} not found")
             # Search rows hand us the browse form ("VLPL..."), while payloads
@@ -3761,15 +3775,11 @@ class YoutubeMusicFreeProvider(MusicProvider):
             # No hints for a mix: they come from the endpoint that just failed.
             if prefer_atv and not watch_first:
                 playlist_obj, watch_hints = await asyncio.gather(
-                    asyncio.to_thread(
-                        self._ytmusic.get_playlist, prov_playlist_id, limit=None
-                    ),
+                    self._fetch_playlist_obj(prov_playlist_id),
                     self._editorial_watch_hints(prov_playlist_id),
                 )
             else:
-                playlist_obj = await asyncio.to_thread(
-                    self._ytmusic.get_playlist, prov_playlist_id, limit=None
-                )
+                playlist_obj = await self._fetch_playlist_obj(prov_playlist_id)
             if not playlist_obj or "tracks" not in playlist_obj:
                 raise ValueError("No tracks in playlist response")
             tracks_raw = playlist_obj["tracks"] or []

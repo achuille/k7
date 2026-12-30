@@ -162,6 +162,48 @@ class Library(unittest.IsolatedAsyncioTestCase):
             await search(p, 'library_track', '')
             storage.assert_called_once()
 
+    async def test_public_playlist_link_reuses_one_complete_page(self):
+        p = Provider('test', None, {})
+        p._ytmusic = Mock()
+        songs = [dict(title=name, artists=[dict(name='Demo')], duration_seconds=180,
+                      videoId=key) for name, key in [('One', 'abcdefghijk'), ('Two', 'abcdefghijl')]]
+        first = dict(id='PLtest', title='Demo', privacy='PUBLIC', trackCount=2, tracks=songs)
+        p._ytmusic.get_playlist.return_value = first
+        root = await dispatch(p, dict(op='get', item=dict(key='PLtest', kind='playlist')))
+        rows = await dispatch(p, dict(op='children', mode='playlist', item=root))
+        self.assertEqual([row['video'] for row in rows], [t['videoId'] for t in songs])
+        p._ytmusic.get_playlist.assert_called_once_with('PLtest', limit=1)
+        self.assertIsNone(await p.mass.cache.get('public_playlist_page'))
+
+        # A cancelled import must not provide stale tracks to a later request.
+        await p.mass.cache.clear()
+        with patch('host.time') as clock:
+            clock.monotonic.return_value = 10
+            await p.get_playlist('PLtest')
+            clock.monotonic.return_value = 20
+            p._ytmusic.get_playlist.return_value = dict(first, tracks=songs[::-1])
+            rows = await p.get_playlist_tracks('PLtest')
+            self.assertEqual([row.item_id for row in rows], [t['videoId'] for t in reversed(songs)])
+
+    async def test_playlist_preview_never_replaces_other_or_partial_lists(self):
+        song = dict(title='One', artists=[dict(name='Demo')], duration_seconds=180, videoId='abcdefghijk')
+        first = dict(id='PLtest', title='Demo', privacy='PUBLIC', trackCount=1, tracks=[song])
+        for key, auth, changes in [
+            ('PLother', False, {}), ('PLtest', True, {}), ('PLtest', False, {'trackCount': 2}),
+            ('PLtest', False, {'trackCount': None}), ('PLtest', False, {'privacy': 'PRIVATE'}),
+            ('PLtest', False, {'id': None}), ('PLtest', False, {'privacy': 'UNLISTED'}),
+        ]:
+            with self.subTest(key=key, authenticated=auth, changes=changes):
+                p = Provider('test', None, {})
+                p._authenticated = auth
+                p._ytmusic = Mock()
+                full = dict(first, id=key, tracks=[dict(song, title='Two', videoId='abcdefghijl')])
+                p._ytmusic.get_playlist.side_effect = [dict(first, **changes), full]
+                await p.get_playlist('PLtest')
+                rows = await p.get_playlist_tracks(key)
+                self.assertEqual([t.item_id for t in rows], ['abcdefghijl'])
+                p._ytmusic.get_playlist.assert_called_with(key, limit=None)
+
     async def test_unavailable_rows_keep_their_places(self):
         p = Provider('test', None, {})
         p._ytmusic = Mock()

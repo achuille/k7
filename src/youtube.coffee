@@ -103,8 +103,9 @@ export directAudio = (data,target,signal,describe) ->
       clearTimeout timer
       yield prefix
       timer = deadline()
-    # A prefetched stream can outlive several connections. Resume the
-    # same file, requiring another MiB of progress before each further retry.
+    # A prefetch can outlive several connections. Allow the first resume,
+    # then one more per MiB delivered, with at least an intro between drops.
+    resumes = 0
     resumeAt = total+1
     loop
       r = await range data,target,scope,total,data.filesize
@@ -122,7 +123,7 @@ export directAudio = (data,target,signal,describe) ->
       catch err
         signal.throwIfAborted()
         throw err unless r.status is 206 and resumeAt <= total < data.filesize
-        resumeAt = total+1024*1024
+        resumeAt = Math.max(total+PREFIX,++resumes*1024*1024)
       clearTimeout timer
       controller.abort()
       scope = AbortSignal.any [signal,(controller = new AbortController).signal]

@@ -117,19 +117,20 @@ test('a short response cannot loop on tiny fragments or append overlapping bytes
   }
 });
 
-test('a long prefetched file can continue after multiple dropped connections with sustained progress',async t=>{
-  const mib=1024*1024, size=2*mib+3, ranges=[];
+test('a long prefetched file can continue through multiple drops including one in the last MiB',async t=>{
+  // The third connection delivered 704 KiB, just under half of the remaining audio.
+  const size=9046117, ranges=[], cuts=[4308960,7520208,8241104,8912832,size];
   t.mock.method(globalThis,'fetch',async (_,{headers})=>{
     const start=Number(headers.Range.slice(6).split('-')[0]);
     ranges.push(start);
-    return new Response(Buffer.alloc(Math.min(mib,size-start),ranges.length),{status:206,headers:{
+    return new Response(Buffer.alloc(cuts[ranges.length-1]-start,ranges.length),{status:206,headers:{
       'content-type':'audio/mp4','content-range':`bytes ${start}-${size-1}/${size}`,'content-length':String(size-start)
     }});
   });
   const audio=Buffer.concat(await Array.fromAsync(directAudio({...metadata,filesize:size},page,t.signal)));
-  assert.deepEqual(ranges,[0,mib,2*mib]);
+  assert.deepEqual(ranges,[0,...cuts.slice(0,-1)]);
   assert.equal(audio.length,size);
-  assert.deepEqual([audio[mib-1],audio[mib],audio[2*mib-1],audio[2*mib]],[1,2,2,3]);
+  assert.deepEqual(cuts.map(end=>audio[end-1]),[1,2,3,4,5]);
 });
 
 test('a stalled tail after a cached intro resumes once with its own deadline',async t=>{

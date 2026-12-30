@@ -4,6 +4,7 @@ import {commands} from '../dist/commands.js';
 import {provider} from '../dist/provider.js';
 import {editLibrary,lookupYtm,suggestYtm,youtubeRequest,ytmTrack} from '../dist/ytm.js';
 import {parsePlayRequest} from '../dist/requests.js';
+import {trackLabel} from '../dist/views.js';
 
 const song={name:'One',kind:'track',key:'abcdefghijk',video:'abcdefghijk',duration:120};
 const other={...song,name:'Two',key:'12345678901',video:'12345678901'};
@@ -26,6 +27,20 @@ test('YouTube commands register with the right mode and preserve video vs playli
   assert.equal(youtubeRequest(parsePlayRequest('ytmusic_free://track/abcdefghijk@15-90').query).trim,'@15-90');
   assert.equal(youtubeRequest('https://www.deezer.com/track/1'),undefined);
   assert.throws(()=>youtubeRequest('https://www.youtube.com.example/watch?v=abcdefghijk'));
+});
+
+test('long cuts keep their time range visible in links, history and the skip button',()=>{
+  const title='A long recital '.repeat(9).trim();
+  for(const [range,start,end] of [['0:11–0:12',11,12],['–0:32',undefined,32],['1:00:00–',3600,undefined]]){
+    const item={...song,start,end,title:title+' ['+range+']',name:'Artist — '+title+' ['+range+']'};
+    const t=ytmTrack({},item);
+    assert.equal(t.name,range+' · Artist — '+title);
+    assert.equal(t.title,range+' · '+title);
+    assert.ok(trackLabel(t).startsWith('['+range+' · Artist'));
+    assert.equal(t.ytm.item.name,item.name);
+    assert.deepEqual(t.window,{start:start??0,end});
+  }
+  assert.equal(ytmTrack({},{...song,name:'Song [0:11–0:12]'}).name,'Song [0:11–0:12]');
 });
 
 test('autocomplete pins one release and one track without a second search',async t=>{

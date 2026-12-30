@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {setImmediate as tick} from 'node:timers/promises';
+import {setImmediate as tick,setTimeout as wait} from 'node:timers/promises';
 import {autocomplete,exactChoice,suggestedAlbum} from '../dist/suggestions.js';
 import {collectionRequest,resolveCollection} from '../dist/collections.js';
 import {complete} from '../dist/requests.js';
@@ -129,6 +129,29 @@ test('pasting an album into play or album shows the same release details',async 
     assert.deepEqual(choice,{name:'Album · Rivière — Studio  [1997 · 4 tracks]',value:url});
   }
   assert.equal(fetch.mock.callCount(),1);
+});
+
+test('a slower artist page fills the Bandcamp year and count once for both commands',async t=>{
+  const url='https://johnoestmannmusic.bandcamp.com/album/disk-drive-ambient';
+  const query='John Oestmann Disk Drive Ambient', artist='John Oestmann Music R+D', title='Disk Drive Ambient';
+  let pages=0;
+  t.mock.method(globalThis,'fetch',async(input,{signal})=>{
+    if(new URL(input).hostname==='bandcamp.com')
+      return Response.json({auto:{results:[{type:'a',name:title,band_name:artist,item_url_path:url}]}});
+    if(String(input)!==url)return Response.json({data:[],results:[]});
+    pages++;
+    await wait(410,null,{signal});
+    const data={artist,current:{title,release_date:'01 Jun 2026 00:00:00 GMT'},
+      trackinfo:['DDA01','DDA02','DDA03','goals.txt'].map((title,i)=>({title,title_link:'/track/'+i}))};
+    return new Response(`<div data-tralbum="${JSON.stringify(data).replaceAll('"','&quot;')}">`);
+  });
+  const [picked]=await autocomplete(listener(),'album '+query);
+  assert.deepEqual(picked,{name:title+' — '+artist+'  [2026 · 4 tracks]',value:url});
+  const [mixed]=await autocomplete(listener('play'),query);
+  assert.deepEqual(mixed,{...picked,name:'Album · '+picked.name});
+  assert.equal(await exactChoice(query,t.signal),url);
+  assert.equal((await resolveCollection(collectionRequest(url),t.signal)).total,4);
+  assert.equal(pages,1);
 });
 
 test('refining an album keeps only the matching preview and reuses it on submit',async t=>{

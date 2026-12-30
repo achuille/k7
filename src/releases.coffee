@@ -1,4 +1,6 @@
-import {fold,recordingMatch,searchLimited,soundtrackTitle,youtubeApi,renderers,column,line,seconds} from './discovery.js'
+import {fold,recordingMatch,sameEditionTags,searchLimited,soundtrackTitle,youtubeApi,renderers,column,line,seconds} from './discovery.js'
+import {bandcampAlbums} from './bandcamp-search.js'
+import {collectionRequest,loadCollection} from './collections.js'
 import {sharedMetadata,within} from './metadata.js'
 
 # Resolve once per import. Cache identifiers only, never signed audio URLs.
@@ -46,6 +48,13 @@ rowSong = (album,track,row,playlist) ->
   return unless title and artist and duration
   song = {title,artist,duration,provider:'video',url:"https://www.youtube.com/watch?v=#{id}"}
   song.artist = track.artist if artistKey(artist) is artistKey(track.artist)
+  # Deezer can cut a decorated title mid-word at 130 characters. Only the
+  # same album position can complete that word, never add an edition label.
+  if not playlist and track.title?.length is 130 and track.catalogUrl?.startsWith('https://www.deezer.com/track/') and
+      song.artist is track.artist and duration is track.duration
+    prefix = track.title.normalize 'NFD'
+    full = title.normalize 'NFD'
+    return song if full.startsWith(prefix) and /^\p{M}+\p{L}[\p{L}\p{M}]*$/u.test(full.slice(prefix.length))
   song if recordingMatch({track...,albumArtist:album.artist},song) >= 2
 
 # Validate each position. A few missing rows leave gaps, a different edition is refused.
@@ -57,6 +66,32 @@ export matchRelease = (album,rows,playlist=false) ->
   return unless new Set(found.map((song) -> song.url)).size is found.length
   songs
 
+# Stores repeat the work before each movement. An artist's page may omit
+# that prefix. Require the whole performance to line up to one audio frame.
+workListing = ({name,artist,tracks},signal) ->
+  return unless tracks.length>=5 and (prefix = /^(.{3,100}): /.exec tracks[0].title)
+  work = prefix[1].replace /^the /i,''
+  subject = " #{key work} "
+  namesWork = (s) -> " #{key s} ".includes subject
+  return unless /\d/.test(work) and namesWork(name) and tracks.every((t) -> t.artist is artist and t.title.startsWith(prefix[0]))
+  rows = await bandcampAlbums "#{artist} #{work}",signal
+  hit = rows.find (r) -> artistKey(r.artist) is artistKey(artist) and namesWork(r.title)
+  return unless hit
+  copy = await loadCollection collectionRequest(hit.url),signal
+  return unless copy.total is tracks.length and artistKey(copy.artist) is artistKey(artist) and
+    namesWork(copy.name) and sameEditionTags({title:name},{title:copy.name})
+  # Allow spelling differences, never a different movement number or edit.
+  movement = (s) -> [s.split(' ',2)...,(s.match(/\d+/g) or [])...].join ' '
+  exact = 0
+  for track,i in tracks
+    song = copy.tracks[i]
+    return unless Math.abs(track.duration-song.duration)<=0.02 and sameEditionTags(track,song)
+    a = key track.title.slice(prefix[0].length)
+    b = key song.title
+    return unless a and b and movement(a) is movement(b)
+    exact++ if a is b
+  copy.tracks if exact>=0.8*tracks.length and new Set(copy.tracks.map((t) -> t.url)).size is tracks.length
+
 resolve = (album,signal) ->
   soundtrack = /\bsoundtrack\b/i.test album.name
   for playlist in (if soundtrack then [true,false] else [false,true])
@@ -67,7 +102,7 @@ resolve = (album,signal) ->
       shelf = if playlist then 'musicPlaylistShelfRenderer' else 'musicShelfRenderer'
       for list from renderers(data,shelf)
         return songs if songs = matchRelease(album,list.contents,playlist)
-  return
+  workListing album,signal
 
 export releaseTrack = (album,index,signal) ->
   return unless album?.artist and album.name and album.tracks.length is album.total

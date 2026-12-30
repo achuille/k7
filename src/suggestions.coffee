@@ -69,7 +69,7 @@ playChoices = (q,signal) ->
   song = first and nameMatch(q,first.artist,first.title)
   seen = new Set
   for hit in albumRows(albums) when hit.format isnt 'single' and hit.count isnt 1 and hit.url.length<=100 and not seen.has(hit.key)
-    match = nameMatch q,hit.artist,hit.title
+    match = nameMatch(q,hit.artist,hit.title) or nameMatch(q,hit.alias,hit.title)
     continue if song is 'both' and albumText(hit.artist) isnt albumText(first.artist)
     related = song is 'both' and albumText(hit.title).includes(albumText(first.title))
     continue if not (match or related) and hit.score < 60
@@ -108,7 +108,9 @@ linkChoice = (input,signal) ->
   name = title?.replace(/[\r\n\t]+/g,' ') or key
   [{name:clip("#{label} · #{name}",100),value:link.url}]
 
-catalogSignal = (kind,term,signal) -> if hasResults(kind,term) then signal else within 850,signal
+catalogSignal = (kind,term,signal) ->
+  return signal if hasResults kind,term
+  within (if kind is 'album' then 1250 else 850),signal
 export suggestions = (guild,value,current = (-> true),mixed=false,signal) ->
   value = value.trim()
   return linkChoice(value,signal) if mixed and /^(?:playlist\s+)?https?:/i.test(value)
@@ -173,10 +175,13 @@ fillAlbums = (results,pending,signal) ->
   if pending.size
     discard pending,(link) -> missing.some (row) -> row.value is link
     missing.sort (a,b) -> pending.has(b.value)-pending.has(a.value)
-  budget = AbortSignal.timeout ALBUM_PREVIEW_MS
-  expires = performance.now()+ALBUM_PREVIEW_MS
+  # Bandcamp needs a full artist page after the stores miss. Leave space
+  # for it in the same 2.3 s interaction without slowing store previews.
+  limit = if /\.bandcamp\.com\/album\//.test(missing[0].value) then 800 else ALBUM_PREVIEW_MS
+  budget = AbortSignal.timeout limit
+  expires = performance.now()+limit
   cursor = 0
-  fastest = ALBUM_PREVIEW_MS
+  fastest = limit
   fill = ->
     while cursor < missing.length and not signal.aborted and not budget.aborted
       # Avoid sending a new request that even the fastest listing cannot finish.
@@ -206,7 +211,7 @@ export autocomplete = (i,q,next,resolver) ->
     warm = if mixed and kind is 'track' then mixedResults.has("mixed:#{q.toLowerCase()}") else hasResults(kind.toLowerCase().replace(/e$/,''),input)
     uncached = input unless warm
   # Transfer only the listings that can still match. They keep the first
-  # turn's 320 ms budget and never decide the order of the new results.
+  # turn's budget and never decide the order of the new results.
   pending = previews.get(key)?.pending or new Map()
   if pending.size
     matches = queryFilter albumText input if kind.toLowerCase() is 'album' and input

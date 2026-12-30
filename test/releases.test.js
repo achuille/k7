@@ -43,6 +43,26 @@ test('a same-position song still needs the correct symbolic title and edition',(
   assert.ok(check('† (2011 Remaster)'));
 });
 
+test('a Deezer title cut inside a decorated word can match only the same album slot',()=>{
+  const a=album();
+  const title='A\u0301'.repeat(62)+' musts';
+  assert.equal(title.length,130);
+  const full=(title+'\u0323hine').normalize('NFC');
+  Object.assign(a.tracks[1],{title,duration:299,catalogUrl:'https://www.deezer.com/track/27'});
+  const check=(name=full,duration='4:59',owner=artist,playlist=false)=>
+    matchRelease(a,[first,row(name,'NXXyIYXmu_M',duration,owner)],playlist)?.[1];
+  assert.equal(check()?.title,full);
+  for(const name of [title+'Live',full+' (Remix)',full+' Live',full+' 2',full.replace('Á','B')])
+    assert.equal(check(name),undefined);
+  assert.equal(check(full,'5:01'),undefined);
+  assert.equal(check(full,'4:59','Tribute Band'),undefined);
+  assert.equal(check(full,'4:59',artist,true),undefined);
+  a.tracks[1].catalogUrl='https://music.apple.com/fr/song/27';
+  assert.equal(check(),undefined);
+  Object.assign(a.tracks[1],{title:'Short',catalogUrl:'https://www.deezer.com/track/27'});
+  assert.equal(check('Shorter'),undefined);
+});
+
 test('one lookup serves the whole album and skips wrong editions and owners',async t=>{
   const a=album();
   a.name='Original';
@@ -69,6 +89,33 @@ test('one lookup serves the whole album and skips wrong editions and owners',asy
   const urls=await Promise.all(tracks.map(track=>text(track.openSource(t.signal))));
   assert.deepEqual(urls,['https://www.youtube.com/watch?v=PoH5hC5PzSQ','https://www.youtube.com/watch?v=NXXyIYXmu_M']);
   assert.deepEqual(calls,['River Boy Original','MPREright']);
+});
+
+test('a numbered work can use one artist listing only if the whole performance lines up',async t=>{
+  const name='Bach: The Book of Pieces, BWV 123', work='The Book of Pieces, BWV 123';
+  const tracks=Array.from({length:5},(_,i)=>({artist,title:work+': Piece '+i+' in D sharp',duration:66.125+i}));
+  const album={name,artist,total:tracks.length,tracks};
+  const base='https://riverboy.bandcamp.com';
+  const listing=tracks.map((t,i)=>({title:t.title.split(': ')[1],duration:t.duration,title_link:'/track/piece-'+i}));
+  listing[1].title='Piece 1 in E flat';
+  let pages=0;
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);
+    if(url.hostname==='bandcamp.com')return Response.json({auto:{results:[
+      {type:'a',band_name:artist,name:'Book of Pieces, BWV 123 (piano)',item_url_path:base+'/album/pieces'}
+    ]}});
+    if(url.origin!==base)return Response.json({contents:[]});
+    pages++;
+    const data={artist,current:{title:'Book of Pieces, BWV 123 (piano)'},trackinfo:listing};
+    return new Response(`<div data-tralbum="${JSON.stringify(data).replaceAll('"','&quot;')}">`);
+  });
+  const check=patch=>releaseTrack({...album,tracks:tracks.map((s,i)=>i===1?{...s,...patch}:s)},1,t.signal);
+  for(const patch of [{duration:69},{artist:'Cover Band'},{title:work+': Piece 1 live'},
+    {title:work+': Piece 10 in E flat'},{title:'Other book: Piece 1 in E flat'}])
+    assert.equal(await check(patch),undefined);
+  const found=await Promise.all(tracks.map((_,i)=>releaseTrack(album,i,t.signal)));
+  assert.deepEqual(found.map(r=>r?.url),listing.map(s=>base+s.title_link));
+  assert.equal(pages,1);
 });
 
 test('a blocked album stream falls back before the first byte',async t=>{

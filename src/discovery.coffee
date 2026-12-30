@@ -181,12 +181,13 @@ editionPair = (a,b) ->
   titles = [baseTitle(a),baseTitle(b)]
   return titles unless /remaster/i.test b.title
   title.replace(/ \d{4} (?:digital(?:ly)? )?remaster(?:ed)?$/, '') for title in titles
+export sameEditionTags = (a,b) ->
+  compatibleEdition(a,b) and mask(normalize(a.title)) is mask(normalize(b.title))
 export sameEdition = (a,b) ->
   return true if a.url and a.url is b.url
-  return false unless Math.abs(a.duration-b.duration)<=2 and compatibleEdition(a,b)
+  return false unless Math.abs(a.duration-b.duration)<=2 and sameEditionTags(a,b)
   [x,y] = editionPair a,b
-  x is y and normalize(a.artist) is normalize(b.artist) and isClip(a) is isClip(b) and
-    mask(normalize(a.title)) is mask(normalize(b.title))
+  x is y and normalize(a.artist) is normalize(b.artist) and isClip(a) is isClip(b)
 # A film or game upload often puts the album before the track name.
 export soundtrackTitle = (name) -> name.replace /\s*\(original (?:game |motion picture )?soundtrack\)$/i,''
 export albumUpload = (record,song) ->

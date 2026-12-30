@@ -90,6 +90,10 @@ export ytmTrack = (ctx,item,audio) ->
     start ?= 0
     throw Error 'Invalid YouTube trim.' if start>=MAX_SECONDS or end? and end<=start
     track.window = {start,end}
+    # Keep the cut visible even in Discord's shortest button and menu labels.
+    rangeFirst = (s) -> s?.replace /^(.*) \[([\d:]*–[\d:]*)\]$/,'$2 · $1'
+    track.name = rangeFirst name
+    track.title = rangeFirst title
   # Only an uncut public song may substitute the same recording from another source.
   if publicSong and not track.window
     direct = {url:sourcePage,duration,ytm:item}

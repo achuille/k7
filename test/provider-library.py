@@ -177,6 +177,37 @@ class Library(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(rows[1]['catalogOnly'])
             self.assertNotIn('video', rows[1])
 
+    async def test_incomplete_playlist_recovers_only_public_video_ids_in_one_pass(self):
+        p = Provider('test', None, {})
+        p._ytmusic = Mock()
+
+        def song(key, available=True):
+            return dict(title='Lesson '+key, artists=[dict(name='Demo')], duration_seconds=180,
+                        videoId=key if available else None, isAvailable=available,
+                        thumbnails=[dict(url=f'https://i.ytimg.com/vi/{key}/hqdefault.jpg')])
+
+        first, second, third = 'abcdefghi01', 'abcdefghi02', 'abcdefghi03'
+        tracks = [song(first), song(second, False), song(third, False)]
+        p._ytmusic.get_playlist.return_value = dict(tracks=tracks, trackCount=5)
+        p._get_playlist_tracks_via_ytdlp = AsyncMock(return_value=[
+            p._parse_track(song(first)), p._parse_track(song(second))])
+        rows = await dispatch(p, dict(op='children', mode='playlist', item=dict(key='PLtest', kind='playlist')))
+        self.assertEqual([row.get('video') for row in rows], [first, second, None])
+        self.assertTrue(rows[2]['catalogOnly'])
+        p._get_playlist_tracks_via_ytdlp.assert_awaited_once()
+        self.assertTrue(p._get_playlist_tracks_via_ytdlp.await_args.kwargs['hide_unavailable'])
+
+    async def test_incomplete_private_playlist_stays_private(self):
+        p = Provider('test', None, {})
+        p._authenticated = True
+        p._ytmusic = Mock()
+        track = dict(title='One', artists=[dict(name='Demo')], duration_seconds=180, videoId='abcdefghijk')
+        p._ytmusic.get_playlist.return_value = dict(tracks=[track], trackCount=3, privacy='PRIVATE')
+        p._get_playlist_tracks_via_ytdlp = AsyncMock(return_value=[])
+        rows = await p.get_playlist_tracks('PLprivate')
+        self.assertEqual([row.item_id for row in rows], ['abcdefghijk'])
+        p._get_playlist_tracks_via_ytdlp.assert_not_awaited()
+
     async def test_saved_cut_and_ratings(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, K7_YTM_TRIMS=folder+'/db'):
             p = Provider('test', None, {})

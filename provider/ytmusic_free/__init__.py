@@ -3810,7 +3810,10 @@ class YoutubeMusicFreeProvider(MusicProvider):
             # same videos: all 42 episodes of the playlist in issue #103. The
             # raw count then matches trackCount, so the undercount test alone
             # never fired and the playlist stayed empty.
-            if not _is_private_playlist_id(prov_playlist_id) and (
+            private = _is_private_playlist_id(prov_playlist_id) or playlist_obj.get("privacy") == "PRIVATE"
+            radio = _is_radio_playlist_id(prov_playlist_id)
+            shown = None
+            if not private and (
                 not result
                 or (expected_count is not None and len(tracks_raw) < expected_count)
             ):
@@ -3818,26 +3821,17 @@ class YoutubeMusicFreeProvider(MusicProvider):
                 # already parsed a track, hand its id over so the fallback has
                 # a usable URL instead of a guaranteed failure.
                 seed = _split_track_id(result[0].item_id)[0] if result else None
-                if prefer_atv:
-                    ytdlp_result = await self._get_playlist_tracks_via_ytdlp(
-                        prov_playlist_id, seed, prefer_atv=True
-                    )
-                else:
-                    ytdlp_result = await self._get_playlist_tracks_via_ytdlp(
-                        prov_playlist_id, seed
-                    )
-                if len(ytdlp_result) > len(result):
-                    result = self._merge_playlist_track_results(listed, ytdlp_result)
-            # yt-dlp cannot read a private playlist, nor open a radio id as a playlist page.
-            elif not (
-                _is_private_playlist_id(prov_playlist_id)
-                or _is_radio_playlist_id(prov_playlist_id)
-                or playlist_obj.get("privacy") == "PRIVATE"
-            ):
-                # A failed video lookup must not discard the known song metadata.
+                shown = await self._get_playlist_tracks_via_ytdlp(
+                    prov_playlist_id, seed, prefer_atv=prefer_atv, hide_unavailable=not radio
+                )
+            # A playlist can be short and have greyed-out entries at the same time.
+            # Reuse the public listing even when both services returned the same count.
+            if not private and not radio:
                 with suppress(Exception):
-                    await self._add_playable_greyed_out(prov_playlist_id, parse_items, listed)
+                    await self._add_playable_greyed_out(prov_playlist_id, parse_items, listed, shown)
                 result = [track for track in listed if track]
+            if shown and len(shown) > len(result):
+                result = self._merge_playlist_track_results(listed, shown)
             # Music Assistant 2.11 sorts a playlist by position.
             for index, track in enumerate(result, 1):
                 track.position = index
@@ -3923,12 +3917,12 @@ class YoutubeMusicFreeProvider(MusicProvider):
         return None
 
     async def _add_playable_greyed_out(
-        self, playlist_id: str, entries: list[dict[str, Any]], listed: list[Track | None]
+        self, playlist_id: str, entries: list[dict[str, Any]], listed: list[Track | None],
+        shown: list[Track] | None = None,
     ) -> None:
         """Fill in the entries YouTube Music greys out although their video can be played.
 
-        ``listed`` holds None in their places. youtube.com hides the videos that cannot
-        be played from here, so one read of its list shows which ones can.
+        Only restore an exact video ID present in the public list for this region.
         """
         greyed_out = {
             index: video_id
@@ -3937,7 +3931,8 @@ class YoutubeMusicFreeProvider(MusicProvider):
         }
         if not greyed_out:
             return
-        shown = await self._get_playlist_tracks_via_ytdlp(playlist_id, hide_unavailable=True)
+        if shown is None:
+            shown = await self._get_playlist_tracks_via_ytdlp(playlist_id, hide_unavailable=True)
         playable = {track.item_id for track in shown}
         for index, video_id in greyed_out.items():
             if video_id in playable:

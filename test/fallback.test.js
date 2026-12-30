@@ -174,6 +174,20 @@ test("an album missing from both catalogs is found on the artist's own Bandcamp 
   assert.equal(hit.url,page('godspeedyoublackemperor'));
 });
 
+test('a Bandcamp Music storefront can add a subtitle without losing its exact artist and album', async t => {
+  const url = site => `https://${site}.bandcamp.com/album/disk-drive-ambient`;
+  const row = site => ({type:'a',name:'Disk Drive Ambient',band_name:'John Oestmann Music R+D',item_url_path:url(site)});
+  t.mock.method(globalThis,'fetch',async input => new URL(input).hostname === 'bandcamp.com'
+    ? Response.json({auto:{results:['someone','johnoestmannmusic-fans','johnoestmannmusic'].map(row)}})
+    : Response.json({data:[],results:[]}));
+  for (const q of ['John Oestmann Disk Drive Ambient','Disk Drive Ambient John Oestmann Music R+D']) {
+    const hits = await searchCatalog('album',q,t.signal);
+    assert.deepEqual(hits.map(hit=>hit.url),[url('johnoestmannmusic')]);
+  }
+  for (const q of ['Disk Drive Ambient','Oestmann Disk Drive Ambient','Other John Oestmann Disk Drive','John Oestmann Covers'])
+    assert.deepEqual(await bandcampAlbums(q,t.signal),[]);
+});
+
 test('an edition missing from the stores falls back to the usual album', async t => {
   t.mock.method(globalThis,'fetch',async input => String(input).includes('deezer')
     ? Response.json({data:[{id:7,title:'channel ORANGE',artist:{name:'Frank Ocean'},nb_tracks:17,record_type:'album'}]})

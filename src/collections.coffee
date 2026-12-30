@@ -182,8 +182,9 @@ load = ({provider, kind, value, country, url}, signal) ->
         total = audioCount if tracks.length is audioCount
       {name:rows[0]?.collectionName,artist:rows[0]?.artistName,year:releaseYear(rows[0]?.releaseDate),total,tracks}
 
-export cachedAlbum = (url,{year,count}) ->
+export cachedAlbum = (url,{year,count,verifyCount}) ->
   saved = albumEditions.get url
+  return if verifyCount and not saved?.checked
   return saved if saved and (saved.year or not year) and (saved.count or not count)
   return unless year and count
   albumEditions.set url,{year,count}
@@ -195,7 +196,7 @@ export previewAlbum = (url,{year,count},signal) ->
     year = album.year or year
     count = album.total
   catch then signal.throwIfAborted()
-  albumEditions.set url,{year,count},(if year and count then {} else {ttl:15000})
+  albumEditions.set url,{year,count,checked:true},(if album and year and count then {} else {ttl:15000})
   {year,count}
 
 export loadCollection = (request,signal) ->
@@ -211,6 +212,7 @@ readCollection = (request,signal) ->
   if kind is 'album'
     t.album = name for t in tracks
     artist ?= tracks[0].artist
+    albumEditions.set request.url,{year,count:total,checked:true} if year and request.provider is 'apple album'
   {kind,artist,tracks,total,year,name:name or 'Collection',url:request.url or request.value}
 
 # Accept a complete listing only if the existing songs are a subsequence

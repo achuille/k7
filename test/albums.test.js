@@ -214,6 +214,9 @@ test('edition details survive long titles and distinguish reissues without guess
   const c={key:'blue',apple:false,count:12};
   assert.deepEqual(albumRows([a,b,c]).map(r=>r.year),['1999','2020',undefined]);
   assert.deepEqual(albumRows([c,a]).map(r=>r.year),['1999']);
+  assert.equal(albumRows([a,c])[0].verifyCount,false);
+  assert.equal(albumRows([{...a,clean:true}])[0].verifyCount,true);
+  assert.equal(albumRows([a,{...c,count:11}])[0].verifyCount,true);
 });
 
 test('visible albums share bounded lookups, including results below the first two',async t=>{
@@ -242,4 +245,28 @@ test('visible albums share bounded lookups, including results below the first tw
   assert.equal((await resolveCollection(collectionRequest(choices[4].value),t.signal)).year,'2021');
   assert.equal(calls,6);
   assert.ok(peak<=3);
+});
+
+test('conflicting totals use the actual Apple audio list and reuse it on selection',async t=>{
+  const apple={artistName:'Twin Suns',collectionName:'Horizon',collectionId:88981,
+    releaseDate:'2018-03-01',collectionExplicitness:'cleaned',trackCount:4};
+  let lookups=0;
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);
+    if(url.pathname==='/search/album')return Response.json({data:[{id:88982,artist:{name:'Twin Suns'},
+      title:'Horizon',nb_tracks:2,release_date:'2018-03-01'}]});
+    if(url.pathname==='/search')return Response.json({results:[apple]});
+    assert.equal(url.pathname,'/lookup');
+    lookups++;
+    return Response.json({results:[apple,...[1,2,3].map(n=>({kind:'song',trackNumber:n,
+      artistName:'Twin Suns',trackName:'Song '+n,trackId:89300+n,trackCount:3}))]});
+  });
+  const i={guildId:'g',user:{id:'u'},commandName:'album',respond:c=>c};
+  const query='album twin suns horizon';
+  const choices=await autocomplete(i,query,false);
+  const picked=choices.find(c=>c.value.endsWith('/88981'));
+  assert.equal(picked.name,'Horizon — Twin Suns  [2018 · 3 tracks · Clean]');
+  assert.equal((await resolveCollection(collectionRequest(picked.value),t.signal)).total,3);
+  assert.deepEqual(await autocomplete(i,query,false),choices);
+  assert.equal(lookups,1);
 });

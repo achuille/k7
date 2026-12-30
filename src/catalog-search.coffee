@@ -216,7 +216,11 @@ export albumRows = (hits) ->
     key = JSON.stringify [hit.key,hit.year,hit.count,!!hit.clean]
     continue if seen.has key
     seen.add key
-    {...hit,key}
+    # Apple can include a booklet. Verify conflicting totals and unmatched
+    # clean editions against their own songs, never another edition's list.
+    verifyCount = hit.apple and not others.length and hit.count > 1 and
+      (hit.clean or hits.some (r) -> not r.apple and r.key is hit.key and 0 < r.count < hit.count)
+    {...hit,key,verifyCount}
 
 export librarySearch = (kind,term,signal,withDetails=false) ->
   hits = await searchCatalog kind,term,signal

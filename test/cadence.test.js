@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Readable } from 'node:stream';
 import { createAudioPlayer, createAudioResource, StreamType, AudioPlayerStatus } from '@discordjs/voice';
 
@@ -38,6 +39,33 @@ test('the first payload leaves in the same clock tick as preparation', {timeout:
     {inputType:StreamType.Opus,silencePaddingFrames:0}));
   await end;
   assert.deepEqual(order.slice(0,3),['prepare','dispatch','next']);
+});
+
+test('a manual pause sends its five silent packets then stops ticking until resume',{timeout:3000},async t=>{
+  const player=createAudioPlayer(), quiet=Promise.withResolvers(), audio=[];
+  t.after(()=>player.stop(true));
+  let dispatches=0, silence=0;
+  player.subscribe({state:{status:'ready'},setSpeaking(){},
+    prepareAudioPacket(packet){
+      if(packet.length===3)silence++;
+      else audio.push(packet[1]);
+    },
+    dispatchAudio(){
+      dispatches++;
+      if(dispatches===1)player.pause();
+      if(silence===5)quiet.resolve(dispatches);
+    }
+  });
+  const input=Array.from({length:8},(_,n)=>Buffer.from([0xf8,n]));
+  const end=once(player,'idle',{signal:t.signal});
+  player.play(createAudioResource(Readable.from(input),{inputType:StreamType.Opus,silencePaddingFrames:0}));
+  const parked=await quiet.promise;
+  await delay(100);
+  assert.equal(dispatches,parked);
+  assert.equal(silence,5);
+  assert.ok(player.unpause());
+  await end;
+  assert.deepEqual(audio,input.map(p=>p[1]));
 });
 
 test('repeated short stalls do not slow playback or bunch subsequent packets', {timeout: 6500}, async t => {

@@ -114,6 +114,23 @@ test('typing can reuse strong cached matches while both catalogs are slow', asyn
   assert.equal(await first(q+' Emerald',AbortSignal.timeout(250)),'685');
 });
 
+test('a fast deluxe reissue cannot displace the exact album already found while typing',async t=>{
+  const artist='Moon Bay', term=artist+' Coast', late=Promise.withResolvers();
+  const base={artistName:artist,collectionName:'Coast',collectionId:690,trackCount:10,releaseDate:'2003-01-01'};
+  const deluxe={artist:{name:artist},title:'Coast (Deluxe)',id:691,nb_tracks:15,release_date:'2020-01-01'};
+  t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);
+    if(url.searchParams.get('term')===term)await late.promise;
+    return Response.json({data:[deluxe],results:[base]});
+  });
+  assert.equal(await first(artist+' Coas',t.signal),'690');
+  try{
+    const choices=await librarySearch('album',term,t.signal);
+    assert.deepEqual(choices.map(c=>c.name),[
+      'Coast — Moon Bay  [2003 · 10 tracks]','Coast (Deluxe) — Moon Bay  [2020 · 15 tracks]']);
+  }finally{late.resolve()}
+});
+
 test('one user submitting the exact suggested search keeps the album shown before a late result',async t=>{
   const q='album Low Lights Sun';
   const request={guildId:'g',user:{id:'listener'},commandName:'album',respond:choices=>choices};

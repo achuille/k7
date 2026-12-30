@@ -102,4 +102,4 @@ On amd64, copy a clean checkout into [`/local_apps/k7`](https://contributors.hom
 
 K7 checks PyPI daily for a newer yt-dlp and switches after it starts correctly. Turn off `update_extractor` to keep the bundled version.
 
-K7 releases the Python provider after ten minutes without requests or streams. Typing a search in the connected voice channel starts it again in the background. Paused and preloaded tracks keep the provider alive while they need it.
+K7 releases the Python provider after two minutes of inactivity outside voice channels, or ten minutes while connected. Typing a search in the connected voice channel starts it again in the background. Paused and preloaded tracks keep the provider alive while they need it.

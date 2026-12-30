@@ -182,16 +182,19 @@ load = ({provider, kind, value, country, url}, signal) ->
         total = audioCount if tracks.length is audioCount
       {name:rows[0]?.collectionName,artist:rows[0]?.artistName,year:releaseYear(rows[0]?.releaseDate),total,tracks}
 
-export previewAlbum = (url,info,signal) ->
+export cachedAlbum = (url,{year,count}) ->
   saved = albumEditions.get url
-  return saved if saved and (saved.year or not info.year)
-  {year,count} = info
-  unless year and count
-    try
-      album = await loadCollection collectionRequest(url),signal
-      year = album.year or year
-      count = album.total
-    catch then signal.throwIfAborted()
+  return saved if saved and (saved.year or not year) and (saved.count or not count)
+  return unless year and count
+  albumEditions.set url,{year,count}
+  {year,count}
+
+export previewAlbum = (url,{year,count},signal) ->
+  try
+    album = await loadCollection collectionRequest(url),signal
+    year = album.year or year
+    count = album.total
+  catch then signal.throwIfAborted()
   albumEditions.set url,{year,count},(if year and count then {} else {ttl:15000})
   {year,count}
 

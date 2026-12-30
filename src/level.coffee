@@ -3,23 +3,32 @@ import {samples} from './mixer.js'
 
 export BLOCK_FRAMES = 20 # 400 ms
 
-# ITU-R BS.1770-4 K-weighting at 48 kHz, two interleaved biquad states.
+# ITU-R BS.1770-4 K-weighting at 48 kHz. Each channel has two biquads.
+weightedPower = (k,c,value) ->
+  x = value / 32768
+  s = 1.53512485958697 * x + k[c]
+  k[c] = -2.69169618940638 * x + 1.69065929318241 * s + k[c + 1]
+  k[c + 1] = 1.19839281085285 * x - 0.73248077421585 * s
+  y = s + k[c + 2]
+  k[c + 2] = -2 * s + 1.99004745483398 * y + k[c + 3]
+  k[c + 3] = s - 0.99007225036621 * y
+  y * y
+
+limit = (sample) ->
+  over = Math.abs(sample) - 26500
+  sample = Math.sign(sample) * (26500 + 6200 * over / (6200 + over)) if over > 0
+  Math.round sample
+
 export class TrackLevel
   constructor: -> Object.assign this, k: new Float64Array(8), energy: 0, blocks: 0, desired: 1, gain: 1
   measure: (frames) ->
     power = pairs = 0
     for frame from frames
       pairs += frame.length / 4
-      for value,i in samples frame
-        c = (i & 1) * 4
-        x = value / 32768
-        s = 1.53512485958697 * x + @k[c]
-        @k[c] = -2.69169618940638 * x + 1.69065929318241 * s + @k[c + 1]
-        @k[c + 1] = 1.19839281085285 * x - 0.73248077421585 * s
-        y = s + @k[c + 2]
-        @k[c + 2] = -2 * s + 1.99004745483398 * y + @k[c + 3]
-        @k[c + 3] = s - 0.99007225036621 * y
-        power += y * y
+      input = samples frame
+      for i in [0...input.length] by 2
+        power += weightedPower @k,0,input[i]
+        power += weightedPower @k,4,input[i+1]
     power /= pairs
     return if power < 0.000035 or power < @energy * 0.1
     @energy += (power - @energy) / Math.min(++@blocks, 40)
@@ -35,11 +44,10 @@ export class TrackLevel
     start = @gain
     @gain += (@desired - start) * (if @desired < start then 0.12 else 0.012)
     slope = (@gain - start) / output.length
-    for value,i in input
-      sample = value * (start + ((i & ~1) + 2) * slope)
-      over = Math.abs(sample) - 26500
-      sample = Math.sign(sample) * (26500 + 6200 * over / (6200 + over)) if over > 0
-      output[i] = Math.round sample
+    for i in [0...input.length] by 2
+      gain = start + (i+2) * slope
+      output[i] = limit input[i] * gain
+      output[i+1] = limit input[i+1] * gain
     out
 
 export levelFrames = (source, resource) ->

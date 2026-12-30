@@ -7,8 +7,10 @@ import {normalize,queryFilter,asksForClip,rankSongs} from './discovery.js'
 # Retain only catalog metadata and cover art. Construct listening links from validated IDs.
 cache = new LRUCache max:160,ttl:120000
 searchText = (kind,term) -> if kind is 'album' then albumText(term) else normalize(term)
-export hasResults = (kind,term) -> cache.has "#{kind}:#{searchText(kind,term)}"
 pending = new Map()
+export hasResults = (kind,term) ->
+  key = "#{kind}:#{searchText(kind,term)}"
+  cache.has(key) or pending.get(key)?.preview?
 details = new LRUCache max:500,ttl:60000
 export cachedSong = (url) -> details.get url
 export lookupDetails = (key,signal,lookup) ->
@@ -118,8 +120,8 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
         seed = rankAlbums term,prior
         break if seed.length
     return seed if pending.size>=16
-    job = {kind,rows:[],hits:[],seed,grace:90,ready:Promise.withResolvers()}
-    scope = AbortSignal.timeout 2200
+    job = {kind,rows:[],hits:[],seed,grace:90,ready:Promise.withResolvers(),users:0,controller:new AbortController()}
+    scope = within 2200,job.controller.signal
     append = (rows) ->
       return unless rows.length
       if kind is 'album'
@@ -140,6 +142,7 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
           broader = await Promise.allSettled [lookup(kind,prefix,false,scope),lookup(kind,suffix,true,scope)]
           append broader.flatMap (result) -> result.value or []
         append await bandcampAlbums(term,scope).catch(-> []) unless scope.aborted or job.hits.length
+      return if job.controller.signal.aborted
       complete = results.every((r) -> r.status is 'fulfilled')
       # Full searches broaden only on a miss. The same positive response
       # from both stores is safe to reuse, unlike an older prefix suggestion.
@@ -152,14 +155,37 @@ export searchCatalog = (kind,term,signal,waitForBoth=false,quick=false) ->
         rememberEditions hits,ttl if kind is 'album'
         cache.set target,hits,{ttl}
     .catch((err) -> console.warn 'Catalog unavailable',err.name).finally ->
-      pending.delete key
+      pending.delete key if pending.get(key) is job
       job.ready.resolve()
     pending.set key,job
-  job.ready.resolve() if job.seed[0]?.score>=170
+  # Apply the grace period once per lookup. A submit can use the rows just
+  # displayed while edition recovery still waits for the other catalog.
+  return job.preview if job.preview and not waitForBoth
+  strong = job.seed[0]?.score>=170
+  job.ready.resolve() if strong
   deadline = within 2000,signal
-  await upTo null,job.ready.promise,deadline
-  await upTo (job.grace unless waitForBoth),job.done,deadline
-  if job.hits.length then job.hits else job.seed
+  job.users++
+  # Detach synchronously so an immediate retry cannot inherit an abandoned
+  # lookup. Keep the second store running if we already have a usable match.
+  cancel = ->
+    job.users--
+    return if job.users or job.hits.length or pending.get(key) isnt job
+    pending.delete key
+    job.controller.abort()
+  signal?.addEventListener 'abort',cancel,once:true
+  try
+    await upTo null,job.ready.promise,deadline
+    await upTo (job.grace unless waitForBoth),job.done,deadline
+  finally
+    signal?.removeEventListener 'abort',cancel
+    job.users-- unless signal?.aborted
+  # The first store may only list a deluxe edition. Until both stores
+  # answer, don't displace a better exact match from the preceding input.
+  hits = if job.hits.length then job.hits else job.seed
+  if pending.get(key) is job and not signal?.aborted
+    hits = job.seed if strong and job.seed[0].score >= (hits[0]?.score or 0)
+    job.preview = hits if hits.length
+  hits
 
 export songMatches = (q,signal,strict=false) ->
   hits = await searchCatalog 'track',q,signal
@@ -192,13 +218,16 @@ export albumRows = (hits) ->
     seen.add key
     {...hit,key}
 
-export librarySearch = (kind,term,signal,formatAlbum=albumLabel) ->
+export librarySearch = (kind,term,signal,withDetails=false) ->
   hits = await searchCatalog kind,term,signal
   return catalogChoices(hits,(row) -> row.artist) unless kind is 'album'
-  catalogChoices albumRows(hits),(row) ->
-    {title,artist,format} = row
+  for info in albumRows(hits)[...9]
+    {title,artist,format} = info
     title += " - #{if format is 'ep' then 'EP' else 'Single'}" if format in ['single','ep'] and not / - (ep|single)$/i.test(title)
-    formatAlbum "#{title} — #{artist}",row
+    name = "#{title} — #{artist}"
+    choice = {name:albumLabel(name,info),value:info.url}
+    choice.album = {name,info} if withDetails
+    choice
 
 # Require the same metadata on a second service before linking a failed track.
 export listeningLinks = ({artist,title,duration,url},signal) ->

@@ -183,6 +183,34 @@ test('a known oversized recording never enters the replay cache, even on early E
   assert.equal(cache.calculatedSize,0);
 });
 
+test('unfinished replays share a budget and running out never interrupts playback',async t=>{
+  const cache=new ReplayCache(), packet=Buffer.alloc(1024*1024,23);
+  const meta={sourcePage:'demo',duration:300};
+  for(const fail of [true,false]){
+    const ready=Promise.withResolvers(), release=Promise.withResolvers();
+    let active=0;
+    async function* source(){
+      for(let i=0;i<8;i++)yield packet;
+      if(++active===2)ready.resolve();
+      await release.promise;
+      if(fail)throw Error('offline');
+    }
+    const tasks=['left','right'].map(async key=>{
+      let n=0;
+      for await(const part of cache.capture(key,source(),t.signal,meta))n+=part.length;
+      return n;
+    });
+    await ready.promise;
+    const extra=await buffer(cache.capture('extra',[packet],t.signal,meta));
+    release.resolve();
+    assert.deepEqual(extra,packet);
+    assert.equal(cache.has('extra'),false);
+    if(fail)await Promise.all(tasks.map(p=>assert.rejects(p,/offline/)));
+    else assert.deepEqual(await Promise.all(tasks),[8*packet.length,8*packet.length]);
+  }
+  assert.equal(cache.calculatedSize,16*packet.length);
+});
+
 test('finishing an exact artist and title can reuse an album suggestion without another lookup',async t=>{
   const { discover, rememberSuggestion }=await import('../dist/discovery.js');
   const song={artist:'Aphex Twin',title:'Windowlicker',rank:0,provider:'music',videoType:'MUSIC_VIDEO_TYPE_ATV',url:'first'};

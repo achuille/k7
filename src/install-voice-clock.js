@@ -10,6 +10,8 @@ const clock = `function audioCycleStep() {
   for (const player of audioPlayers.filter(p => p.checkPlayable())) {
     player._stepPrepare();
     player._stepDispatch();
+    // Unpause re-registers the player. Auto-pause still polls for a voice reconnect.
+    if (player.state.status === "paused" && !player.state.silencePacketsRemaining) deleteAudioPlayer(player);
   }
   if (nextTime < 0 || tick !== audioCycleInterval) return;
   // Recover at most 4 ms per packet. Keep the 16 ms floor even after a long stall.

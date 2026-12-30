@@ -121,12 +121,15 @@ connect = ({guild,channel:output},channel) ->
   voice = joinVoiceChannel guildId:guild.id,channelId:channel.id,adapterCreator:guild.voiceAdapterCreator,selfDeaf:true
   remove = ->
     sessions.delete guild.id if sessions.get(guild.id) is s
-    stopStandby() unless sessions.size
+    unless sessions.size
+      stopStandby()
+      provider.updateIdle false
   s = new MusicSession voice,channel.id,remove, -> [s.panel,s.voiceStatus].forEach (widget) -> widget.update()
   s.panel = new VoicePanel output,s
   s.voiceStatus = new VoiceStatus channel,s
   s.hasAudience = -> guild.voiceStates.cache.some (state) -> state.channelId is channel.id and state.id isnt client.user.id and not state.member?.user.bot
   sessions.set guild.id,s
+  provider.updateIdle true if sessions.size is 1
   s.advance()
   s
 reply = (i,text,ack) ->
@@ -159,7 +162,7 @@ play = (i,modalNext,albumInput=false) ->
       return lookupYtm(i,signal,audio) if ytm
       preferred = suggestedAlbum i,q
       return lookup(q,preferred,signal) if /^album /i.test(q)
-      selected = preferred or suggestedSong(i,q) or await exactChoice(q)
+      selected = preferred or suggestedSong(i,q) or await exactChoice(q,signal)
       lookup (selected or q),undefined,signal
     confirmed = (signal) ->
       accepted = ack.then (ok) -> throw Error(requestExpired) unless ok

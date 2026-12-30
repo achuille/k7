@@ -220,7 +220,7 @@ export class PublicAudio
     args = [
       '--ignore-config','--no-plugin-dirs','--no-remote-components','--no-js-runtimes','--js-runtimes',"node:#{process.execPath}"
       '--no-playlist','--playlist-items','1','--no-progress','--quiet','--socket-timeout','5','--retries','2','--fragment-retries','6','--retry-sleep','fragment:0.3'
-      '--match-filter',filters,'--print','before_dl:K7%(.{title,track,artist,uploader,duration,thumbnail})j','--no-simulate'
+      '--match-filter',filters,'--print','before_dl:K7%(.{title,track,artist,uploader,duration,thumbnail,filesize})j','--no-simulate'
       '-f',AUDIO_FORMATS,'-o','-','--',target]
     cwd = await mkdtemp join(tmpdir(),'k7-stream-')
     try
@@ -241,7 +241,7 @@ export class PublicAudio
         return unless info and not signal.aborted and line.startsWith('K7{')
         try
           data = JSON.parse line.slice(2)
-          info {...songInfo(data,target),artwork:data.thumbnail} if data.title
+          info {...songInfo(data,target),artwork:data.thumbnail,filesize:data.filesize} if data.title
         catch err then child.stdout.destroy err
       yield from child.stdout
       signal.throwIfAborted()

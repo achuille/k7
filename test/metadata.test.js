@@ -79,6 +79,28 @@ test('a quick suggestion and a full search share only the common catalog request
   assert.equal(calls.length,4);
 });
 
+test('only the last listener cancels an empty catalog search, including on an immediate retry',async t=>{
+  const signals=[], late=Promise.withResolvers();
+  t.mock.method(globalThis,'fetch',async (_, {signal})=>{
+    const old=signals.push(signal)<=2;
+    if(old)await late.promise;
+    return Response.json({data:[{...album,title:'Landing',id:old?2101:2102}],results:[]});
+  });
+  const find=signal=>searchCatalog('album','North River Landing',signal);
+  const a=new AbortController(), b=new AbortController();
+  const pending=[find(a.signal),find(b.signal)];
+  await tick();
+  a.abort();
+  assert.deepEqual(signals.map(s=>s.aborted),[false,false]);
+  b.abort();
+  const retry=find(t.signal);
+  await tick();
+  late.resolve();
+  await Promise.all(pending);
+  assert.equal((await retry)[0].url,address(2102));
+  assert.deepEqual(signals.map(s=>s.aborted),[true,true,false,false]);
+});
+
 test('leaving a shared lookup releases just that listener and the last cancellation frees its slot',async t=>{
   const pending=[];
   t.mock.method(globalThis,'fetch',async (url,{signal})=>{

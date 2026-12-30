@@ -43,6 +43,13 @@ export class ProviderClient
             @jobs.get(seq)?.finish (providerError(error) if error),result
       catch then fail()
     child
+  # Keep a warm fallback between tracks, but release the worker sooner when
+  # the last room closes. Streams (including paused intros) always take priority.
+  updateIdle: (connected = @connected) ->
+    @connected = connected
+    clearTimeout @idle
+    return if @jobs.size or not @child
+    @idle = setTimeout(@close,if connected then 600000 else 120000).unref()
   close: =>
     clearTimeout @idle
     child = @child
@@ -68,7 +75,7 @@ export class ProviderClient
     finish = (err,result) =>
       return unless @jobs.delete seq
       signal?.removeEventListener 'abort',abort
-      @idle = setTimeout(@close,600000).unref() if @child is child and not @jobs.size
+      @updateIdle() if @child is child and not @jobs.size
       done err,result
     cancel = (err) ->
       send 'cancel'

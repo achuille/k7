@@ -49,3 +49,16 @@ test('owned decoder frames and borrowed PCM level identically, even with an odd 
   assert.equal(output[1],copy[1]);
   assert.deepEqual(output,reference);
 });
+
+test('either stereo channel can drive the gain without bleeding into the other',async()=>{
+  const left=[...tone(.05,20),...tone(.95,21)];
+  const right=left.map(frame=>{
+    const copy=Buffer.from(frame), a=samples(frame), b=samples(copy);
+    for(let i=0;i<a.length;i+=2)a[i+1]=b[i]=0;
+    return copy;
+  });
+  const a=samples(Buffer.concat(await Array.fromAsync(levelFrames(left))));
+  const b=samples(Buffer.concat(await Array.fromAsync(levelFrames(right))));
+  assert.ok(a.some(value=>value!==0));
+  assert.ok(a.every((value,i)=>i%2 ? value===0 && b[i]===a[i-1] : b[i]===0));
+});

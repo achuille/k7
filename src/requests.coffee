@@ -7,11 +7,18 @@ export promptKey = ({guildId,user,commandName}) -> "#{guildId}:#{user.id}:#{comm
 export complete = (i,uncached,lookup) ->
   key = promptKey i
   previous = turns.get key
-  previous?.abort()
-  turns.set key,turn = new AbortController()
+  previous?.controller.abort()
+  turns.set key,turn = {controller:new AbortController(),started:performance.now()}
   try
-    await timedLookup turn,2300,(signal) ->
-      if uncached? then await scheduler.wait (if previous or uncached.length<5 then 120 else 45),{signal}
+    await timedLookup turn.controller,2300,(signal) ->
+      # Only a recent keystroke indicates a burst. A slow listing may still
+      # be outstanding long after the listener has stopped typing.
+      if uncached?
+        delay = if uncached.length<5 then 120 else 45
+        if previous and delay < 120
+          gap = turn.started-previous.started
+          delay = Math.min(120,Math.max(90,gap+10)) if gap < 120
+        await scheduler.wait delay,{signal}
       else await scheduler.yield()
       signal.throwIfAborted()
       lookup signal

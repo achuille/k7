@@ -211,3 +211,23 @@ test('an album with no count reuses the visible listing when selected',async t=>
   assert.equal(collection.total,2);
   assert.equal(calls.mock.callCount(),2);
 });
+
+test('slow album previews never hide a cached count or exceed three public lookups',async t=>{
+  const rows=Array.from({length:6},(_,n)=>({kind:'album',key:'winter-'+n,name:'Winter '+n}));
+  const children=[];
+  t.mock.method(provider,'call',async (req,signal)=>{
+    if(req.op==='search')return req.query==='Winter 5'?[rows[5]]:rows;
+    children.push(req.item.key);
+    if(req.item===rows[5])return [{...song,albumYear:2007},other];
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  });
+  const suggest=(query,profile)=>suggestYtm(interaction({query,type:'album',profile}));
+  const [cached]=await suggest('Winter 5');
+  assert.equal(cached.name,'Winter 5  [2007 · 2 tracks]');
+  const choices=await suggest('Winter');
+  assert.equal(choices.length,6);
+  assert.equal(choices[5].name,cached.name);
+  const personal=await suggest('Winter','account');
+  assert.equal(personal[5].name,'Winter 5');
+  assert.deepEqual(children,['winter-5','winter-0','winter-1','winter-2']);
+});

@@ -50,6 +50,31 @@ test('the idle timer only releases a worker with no active streams and restarts 
   assert.notEqual(client.child,first);
 });
 
+test('idle warmup expires sooner outside voice, even after the last room closes',async t=>{
+  const client=setup(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const tick=ms=>t.mock.timers.tick(ms);
+  await client.call({op:'echo',value:true});
+  const child=client.child;
+  tick(119999);
+  assert.equal(client.child,child);
+  client.updateIdle(true);
+  tick(599999);
+  assert.equal(client.child,child);
+  const stream=client.stream({}, {fill:9}, t.signal);
+  await once(stream,'readable',{signal:t.signal});
+  client.updateIdle(false);
+  tick(600000);
+  assert.equal(client.child,child);
+  await buffer(stream);
+  tick(119999);
+  assert.equal(client.child,child);
+  const closed=once(child,'close');
+  tick(1);
+  assert.equal(client.child,undefined);
+  await closed;
+});
+
 test('excess work and oversized requests never take down the shared worker',{timeout:5000},async t=>{
   const client = setup(t);
   const pending = Array.from({length:32},()=>{

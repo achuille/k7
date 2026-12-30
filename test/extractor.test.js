@@ -14,6 +14,26 @@ const alive = pid=>{
   catch (error) { assert.equal(error.code,'ESRCH'); return false; }
 };
 
+test('fallback replay respects the selected format size even when metadata arrives late',{skip:process.platform==='win32'},async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'k7-replay-'));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const file=join(folder,'extractor');
+  await writeFile(file,`#!${process.execPath}
+const args=process.argv, size=Number(args.at(-1).split('=').at(-1));
+if(!args[args.indexOf('--print')+1].includes('filesize'))process.exit(1);
+process.stdout.write('signal',()=>console.error('K7'+JSON.stringify({title:'Signal',duration:180,filesize:size})));
+`,{mode:0o700});
+  const player=new PublicAudio(file);
+  for(const size of [6,12,12*1024*1024]){
+    const url='https://www.youtube.com/watch?v='+String(size).padStart(11,'0');
+    let details;
+    const audio=player.openResolved(url,t.signal,data=>{details=data});
+    assert.equal(Buffer.concat(await Array.fromAsync(audio)).toString(),'signal');
+    assert.equal(details.filesize,size);
+    assert.equal(player.replays.has(url),size===6);
+  }
+});
+
 test('metadata subprocesses release their signal and stop even if SIGTERM is ignored',{timeout:5000,skip:process.platform==='win32'},async t=>{
   const controller=new AbortController(),{signal}=controller;
   const echo=await run(process.execPath,['-e','process.stdin.pipe(process.stdout)'],{signal,input:Buffer.from('cover')});

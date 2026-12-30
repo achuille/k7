@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as tick} from 'node:timers/promises';
 import {autocomplete,exactChoice,suggestedAlbum} from '../dist/suggestions.js';
+import {collectionRequest,resolveCollection} from '../dist/collections.js';
 import {complete} from '../dist/requests.js';
 
 const listener = (commandName='album',guildId='room') => ({commandName,guildId,user:{id:'me'},respond:rows=>rows});
@@ -128,4 +129,118 @@ test('pasting an album into play or album shows the same release details',async 
     assert.deepEqual(choice,{name:'Album · Rivière — Studio  [1997 · 4 tracks]',value:url});
   }
   assert.equal(fetch.mock.callCount(),1);
+});
+
+test('refining an album keeps only the matching preview and reuses it on submit',async t=>{
+  const ready=Promise.withResolvers(), release=Promise.withResolvers(), calls=[];
+  const artist={name:'Paper Planes'};
+  const rows=['Solar','Summer'].map((title,i)=>({artist,title,id:610+i,nb_tracks:1,record_type:'album'}));
+  t.mock.method(globalThis,'fetch',async(input,{signal})=>{
+    const path=new URL(input).pathname;
+    if(path.startsWith('/search'))return Response.json({results:[],data:rows});
+    calls.push({path,signal});
+    if(calls.length===2)ready.resolve();
+    await release.promise;
+    return Response.json({...rows[1],release_date:'1991-04-03',
+      tracks:{data:[{id:614,title:'First',artist,duration:185}]}});
+  });
+  const i=listener(), query='album Paper Planes Summer';
+  const old=autocomplete(i,'album Paper Planes S',false);
+  await ready.promise;
+  const latest=autocomplete(i,query,false);
+  assert.deepEqual(await old,[]);
+  assert.deepEqual(calls.map(c=>[c.path,c.signal.aborted]),[['/album/610',true],['/album/611',false]]);
+  release.resolve();
+  const [picked]=await latest;
+  assert.equal(picked.name,'Summer — Paper Planes  [1991 · 1 track]');
+  assert.equal(suggestedAlbum(i,query),picked.value);
+  const album=await resolveCollection(collectionRequest(query),t.signal,picked.value);
+  assert.equal(album.url,picked.value);
+  assert.equal(album.tracks[0].title,'First');
+  assert.equal(calls.length,2);
+});
+
+for(const command of ['album','play']){
+  test('replacing a stalled /'+command+' stops both searches before any fallback',async t=>{
+    const ready=Promise.withResolvers(), finish=Promise.withResolvers(), calls=[];
+    t.mock.method(globalThis,'fetch',async(input,{signal})=>{
+      calls.push(signal);
+      if(calls.length===2)ready.resolve();
+      await finish.promise;
+      return Response.json({results:[],data:[]});
+    });
+    const i=listener(command);
+    const old=autocomplete(i,(command==='album'?'album ':'')+'Long Empty Query',false);
+    await ready.promise;
+    const empty=autocomplete(i,'',false);
+    assert.deepEqual(await old,[]);
+    await empty;
+    finish.resolve();
+    await tick();
+    assert.deepEqual(calls.map(s=>s.aborted),[true,true]);
+  });
+}
+
+test('a concurrent submit keeps a shared mixed search alive after typing moves on',async t=>{
+  const ready=Promise.withResolvers(), finish=Promise.withResolvers();
+  const query='Sidewalk Echo', i=listener('play');
+  const fetch=t.mock.method(globalThis,'fetch',async(input,{signal})=>{
+    ready.resolve();
+    await finish.promise;
+    signal.throwIfAborted();
+    return Response.json({results:[],data:[{id:662,title:'Echo',artist:{name:'Sidewalk'},duration:185}]});
+  });
+  const old=autocomplete(i,query,false);
+  await ready.promise;
+  const submit=exactChoice(query,t.signal);
+  await autocomplete(i,'',false);
+  assert.deepEqual(await old,[]);
+  finish.resolve();
+  assert.equal(await submit,'https://www.deezer.com/track/662');
+  assert.equal(fetch.mock.callCount(),2);
+});
+
+test('a displayed match pays the grace period once even if the second catalog is still pending',async t=>{
+  const late=Promise.withResolvers(), i=listener(), query='album Studio East';
+  const release={...album,id:665,title:'East',nb_tracks:1};
+  const fetch=t.mock.method(globalThis,'fetch',async input=>{
+    const url=new URL(input);
+    if(url.hostname==='itunes.apple.com'){
+      await late.promise;
+      return Response.json({results:[]});
+    }
+    if(url.pathname==='/search/album')return Response.json({data:[release]});
+    return Response.json({...release,tracks:{data:[{id:666,title:'First',artist:album.artist,duration:185}]}});
+  });
+  const [picked]=await autocomplete(i,query,false);
+  let loaded, repeated;
+  const submit=resolveCollection(collectionRequest(query),t.signal,picked.value).then(a=>loaded=a.url);
+  const again=autocomplete(i,query,false).then(([row])=>repeated=row);
+  await tick();
+  await tick();
+  const early=[loaded,repeated];
+  late.resolve();
+  await Promise.all([submit,again]);
+  assert.deepEqual(early,[picked.value,picked]);
+  assert.equal(fetch.mock.callCount(),3);
+});
+
+test('slow first previews cannot hide cached dates later in the menu',async t=>{
+  const artist={name:'Still Lake'};
+  const rows=['A','B','C','River'].map((title,i)=>({artist,title,id:670+i,nb_tracks:7}));
+  const pending=[];
+  t.mock.method(globalThis,'fetch',async(input,{signal})=>{
+    const path=new URL(input).pathname;
+    if(path.startsWith('/search'))return Response.json({data:rows,results:[]});
+    if(path==='/album/673')return Response.json({...rows[3],release_date:'1997-01-01',
+      tracks:{data:[{id:679,title:'First',artist,duration:185}]}});
+    pending.push(signal);
+    return new Promise(()=>{});
+  });
+  const i=listener();
+  const [river]=await autocomplete(i,'album Still Lake River',false);
+  assert.match(river.name,/1997 · 7 tracks/);
+  const choices=await autocomplete(i,'album Still Lake',false);
+  assert.deepEqual(choices[3],river);
+  assert.deepEqual(pending.map(s=>s.aborted),[true,true,true]);
 });

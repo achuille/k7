@@ -1,8 +1,8 @@
-import {albumLabel,fillAlbums} from './albums.js'
+import {albumLabel,ALBUM_PREVIEW_MS} from './albums.js'
 import {LRUCache} from 'lru-cache'
 import {provider} from './provider.js'
 import {collectionRequest,identifyExternalLink} from './collections.js'
-import {MAX_SECONDS,checkLength,sharedMetadata} from './metadata.js'
+import {MAX_SECONDS,checkLength,sharedMetadata,within} from './metadata.js'
 import {complete} from './requests.js'
 import {clip,clock} from './views.js'
 
@@ -61,15 +61,16 @@ export suggestYtm = (i) ->
     owner = scope i,ctx,parent
     visible = [...rows.take(25)]
     if not ctx.profile and visible.some((r) -> r.kind is 'album' and not r.count)
+      albumCtx = {...ctx,mode:'album'}
       remaining = 3
-      await fillAlbums visible,signal,(row,deadline) ->
-        return row unless row.kind is 'album' and not row.count
-        albumCtx = {...ctx,mode:'album'}
-        unless listings.has listKey(albumCtx,row)
-          return row unless remaining
+      deadline = within ALBUM_PREVIEW_MS,signal
+      fill = (row,index) ->
+        unless songs = listings.get listKey(albumCtx,row)
+          return unless remaining
           remaining--
-        songs = await providerRows albumCtx,row,deadline
-        {...row,count:songs.length,year:row.year or songs[0]?.albumYear}
+          songs = await providerRows albumCtx,row,deadline
+        visible[index] = {...row,count:songs.length,year:row.year or songs[0]?.albumYear}
+      await Promise.allSettled (fill row,i for row,i in visible when row.kind is 'album' and not row.count)
     for row in visible
       token = 'ytm:'+crypto.randomUUID()
       choices.set token,{scope:owner,row}

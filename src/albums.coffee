@@ -1,5 +1,6 @@
-import {within} from './metadata.js'
 import {normalize, queryFilter} from './discovery.js'
+
+export ALBUM_PREVIEW_MS = 320
 
 # Keep symbols that are meaningful release names, including when typed alone.
 symbols = {'†':' cross ','✝':' cross ','♡':' heart ','♥':' heart ','∞':' infinity '}
@@ -21,21 +22,7 @@ export albumLabel = (name,info) ->
   limit = 100-suffix.length
   if name.length>limit
     name = name[...limit-1].replace(/[\uD800-\uDBFF]$/,'').trimEnd()+'…'
-  name+suffix
-
-# Only enrich visible rows. Stop promptly when the user types again, and
-# keep the original label if a catalog is slow or its listing is missing.
-export fillAlbums = (rows,signal,lookup) ->
-  deadline = within 320,signal
-  cursor = 0
-  fill = ->
-    while cursor < rows.length and not deadline.aborted
-      i = cursor++
-      try rows[i] = await lookup rows[i],deadline
-      catch then continue
-    return
-  await Promise.all (fill() for i in [0...Math.min(3,rows.length)])
-  rows
+  name.toWellFormed()+suffix
 
 export albumInfo = (row,apple,title) ->
   count = if apple then row.trackCount else row.nb_tracks
